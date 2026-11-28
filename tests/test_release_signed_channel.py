@@ -23,16 +23,16 @@ class SignedChannel(unittest.TestCase):
         publisher.cdn.publish(storage, 'zone', 'cli-github', staged, latest, prefix,
                               public_check=check, signed_manifest=self.release_id + '.manifest.json')
 
-    def test_exact_eleven_assets_flat_aliases_and_last_signed_pointer_preserve_others(self):
+    def test_exact_thirteen_assets_flat_aliases_and_last_signed_pointer_preserve_others(self):
         staged, latest, prefix = self.prepare()
         storage = Storage()
         untouched = {'cli/releases/manifest.json': b'old signed manifest',
                      'cli/releases/old.tar.gz': b'old installer', 'desktop/latest.json': b'unrelated'}
         storage.objects.update(untouched)
         self.publish(storage, staged, latest, prefix)
-        self.assertEqual(len(staged), 11)
+        self.assertEqual(len(staged), 13)
         aggregate = staged['sha256sums'].read_text().splitlines()
-        self.assertEqual(len(aggregate), 10)
+        self.assertEqual(len(aggregate), 12)
         for line in aggregate:
             checksum, name = line.split('  ./')
             self.assertEqual(checksum, hashlib.sha256(staged[name].read_bytes()).hexdigest())
@@ -103,7 +103,7 @@ class SignedChannel(unittest.TestCase):
                 callback = lambda: self.publish(storage, staged, latest, prefix)
                 github.publish(api, self.version, self.revision, staged, latest['files'], tag_prefix='v', before_publish=callback)
                 self.assertFalse(api.releases[0]['draft'])
-                self.assertEqual(len(api.assets), 11)
+                self.assertEqual(len(api.assets), 13)
                 writes = len(api.writes)
                 github.publish(api, self.version, self.revision, staged, latest['files'], tag_prefix='v', before_publish=callback)
                 self.assertEqual(len(api.writes), writes)

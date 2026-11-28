@@ -12,8 +12,8 @@ Both packages are licensed under Apache-2.0; see LICENSE.
 
 Download native packages from [GitHub Releases](https://github.com/GhostRack-io/ghost-cli/releases/latest)
 or the [CDN catalog](https://apps.ghostrack.io/cli-github/latest.json).
-The CLI releases Action builds and checks Linux x64 (static musl), Windows x64,
-macOS arm64 and macOS x64. Matching `v<package version>` tags publish;
+The CLI releases Action builds and checks Linux x64 and arm64 (static musl),
+Windows x64, macOS arm64 and macOS x64. Matching `v<package version>` tags publish;
 manual runs default to checking only. Select `publish` to publish both destinations.
 
 Set the Actions secrets `CDN_STORAGE_PASSWORD` and `CLI_RELEASE_SIGNING_KEY`
@@ -30,7 +30,7 @@ contains only `bin/ghost` (`bin/ghost.exe` on Windows),
 `lib/ghostrack/cli-release`, `LICENSE` and `build.json`. Extract the whole archive
 into one directory and add its `bin` directory to `PATH`; keep `lib` beside `bin`.
 The release identity comes from the source commit's UTC timestamp and hash and
-is identical across the four native targets. The Action runs the extracted
+is identical across the native targets. The Action runs the extracted
 binary's version/help checks with that release marker in place.
 
 Publication uses identical frozen assets for GitHub and CDN. It verifies a GitHub
@@ -38,7 +38,7 @@ draft, immutable CDN objects and public downloads, writes and verifies
 `latest.json`, then writes the signed
 [installer manifest](https://apps.ghostrack.io/cli-github/releases/manifest.json)
 last on the CDN, then publishes GitHub. The Linux installer archive contains only
-`VERSION` and `ghost`; its binary is identical to the native Linux package.
+`VERSION` and `ghost`; its binary is identical to the native Linux x64 package.
 Signing verifies the secret against `config/release-public.pem` before any upload. Rerun the failed publish job
 with the same artifacts to resume; never rebuild to replace conflicting assets.
 An identical published GitHub release still reconciles CDN state. CDN can succeed

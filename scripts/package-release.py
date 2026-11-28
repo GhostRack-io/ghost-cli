@@ -20,10 +20,15 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = {
     'x86_64-unknown-linux-musl': ('linux_x64', 'tar.gz', 'ghost'),
+    'aarch64-unknown-linux-musl': ('linux_arm64', 'tar.gz', 'ghost'),
     'x86_64-pc-windows-msvc': ('windows_x64', 'zip', 'ghost.exe'),
     'aarch64-apple-darwin': ('macos_arm64', 'tar.gz', 'ghost'),
     'x86_64-apple-darwin': ('macos_x64', 'tar.gz', 'ghost'),
 }
+# The signed installer channel carries one Linux build, read by installed
+# clients and the backend; the other Linux targets ship as packages only.
+INSTALLER_TARGET = 'x86_64-unknown-linux-musl'
+ELF_MACHINES = {'x86_64': 62, 'aarch64': 183}
 
 
 def json_bytes(value):
@@ -88,9 +93,10 @@ def architecture(data, target):
         raise ValueError('Unknown target or empty binary')
     try:
         if target.endswith('linux-musl'):
-            if (data[:7] != b'\x7fELF\x02\x01\x01' or struct.unpack_from('<H', data, 18)[0] != 62 or
+            arch = target.split('-')[0]
+            if (data[:7] != b'\x7fELF\x02\x01\x01' or struct.unpack_from('<H', data, 18)[0] != ELF_MACHINES[arch] or
                     struct.unpack_from('<H', data, 16)[0] not in (2, 3)):
-                raise ValueError('Expected x86_64 ELF executable')
+                raise ValueError(f'Expected {arch} ELF executable')
             offset = struct.unpack_from('<Q', data, 32)[0]
             size, count = struct.unpack_from('<HH', data, 54)
             if size < 56 or not count or offset + size * count > len(data):
@@ -143,7 +149,7 @@ def validate(directory, target, version, revision):
     _, extension, executable = TARGETS[target]
     name = archive_name(version, target)
     required = {name, 'build.json', 'sha256sums'}
-    if target.endswith('linux-musl'):
+    if target == INSTALLER_TARGET:
         required.add(release_id(revision) + '.tar.gz')
     if set(p.name for p in directory.iterdir()) != required or any(p.is_symlink() or not p.is_file() for p in directory.iterdir()):
         raise ValueError('Artifact directory must contain exactly archive, build.json and sha256sums')
@@ -183,7 +189,7 @@ def validate(directory, target, version, revision):
     if record['sha256'][executable] != sha(members['bin/' + executable]):
         raise ValueError('Executable hash differs')
     architecture(members['bin/' + executable], target)
-    if target.endswith('linux-musl'):
+    if target == INSTALLER_TARGET:
         validate_install(directory / (record['release_id'] + '.tar.gz'), record['release_id'], members['bin/' + executable])
     return path, record_bytes
 
@@ -209,7 +215,7 @@ def validate_install(path, identity, binary):
             members[info.name] = archive.extractfile(info).read()
     if members != {'VERSION': (identity + '\n').encode(), 'ghost': binary}:
         raise ValueError('Installer archive identity or binary differs')
-    architecture(members['ghost'], 'x86_64-unknown-linux-musl')
+    architecture(members['ghost'], INSTALLER_TARGET)
 
 
 def package(binary, target, directory, version, revision):
@@ -231,7 +237,7 @@ def package(binary, target, directory, version, revision):
                 archive.writestr(info, value)
     else:
         write_tar(path, members, 'bin/' + executable)
-    if target.endswith('linux-musl'):
+    if target == INSTALLER_TARGET:
         write_tar(directory / (release_id(revision) + '.tar.gz'),
                   {'VERSION': (release_id(revision) + '\n').encode(), 'ghost': data}, 'ghost')
     (directory / 'build.json').write_bytes(record)

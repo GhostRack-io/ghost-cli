@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate four native artifacts and publish identical GitHub/CDN release bytes."""
+"""Validate the native artifacts and publish identical GitHub/CDN release bytes."""
 import argparse
 import importlib.util
 import os
@@ -26,7 +26,7 @@ def prepare(packages, directory, version, revision, prefix, public_base, private
         raise ValueError('Invalid CDN prefix')
     public_base = cdn.validate_url(public_base, 'Public base URL')
     if set(p.name for p in packages.iterdir()) != set(package.TARGETS):
-        raise ValueError('Exactly four native target artifacts are required')
+        raise ValueError('Exactly one artifact per native target is required')
     staged = {}; downloads = {}
     for target, (platform, _, _) in package.TARGETS.items():
         source_dir = packages / target
@@ -44,7 +44,7 @@ def prepare(packages, directory, version, revision, prefix, public_base, private
         (directory / name).write_bytes(record)
         staged[name] = directory / name
         downloads[platform] = [source.name]
-        if target.endswith('linux-musl'):
+        if target == package.INSTALLER_TARGET:
             install = frozen / (package.release_id(revision) + '.tar.gz')
             staged[install.name] = install
     if private_pem is not None:

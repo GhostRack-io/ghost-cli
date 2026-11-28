@@ -23,7 +23,7 @@ def binary(target):
     data = bytearray(512)
     if 'linux' in target:
         data[:7] = b'\x7fELF\x02\x01\x01'
-        struct.pack_into('<HHI', data, 16, 2, 62, 1)
+        struct.pack_into('<HHI', data, 16, 2, 183 if target.startswith('aarch64') else 62, 1)
         struct.pack_into('<Q', data, 32, 64)
         struct.pack_into('<HH', data, 54, 56, 1)
         struct.pack_into('<I', data, 64, 1)
@@ -97,7 +97,7 @@ class Packages(unittest.TestCase):
     def test_unsigned_dry_preparation_and_fixed_channel(self):
         out = self.root / 'unsigned'; out.mkdir()
         staged, _, _ = publisher.prepare(self.inputs, out, self.version, self.revision, 'cli-github', 'https://cdn.example')
-        self.assertEqual(len(staged), 10)
+        self.assertEqual(len(staged), 12)
         self.assertFalse(any(n.endswith('.manifest.json') for n in staged))
         with self.assertRaises(ValueError):
             publisher.prepare(self.inputs, out, self.version, self.revision, 'cli', 'https://cdn.example')
@@ -106,10 +106,12 @@ class Packages(unittest.TestCase):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 publisher.prepare(self.inputs, out, self.version, self.revision, 'cli-github', url)
 
-    def test_all_four_native_archives_and_eleven_frozen_assets(self):
+    def test_all_five_native_archives_and_thirteen_frozen_assets(self):
         staged, latest, prefix = self.prepare()
-        self.assertEqual(len(staged), 11)
-        self.assertEqual(len(latest['downloads']), 4)
+        self.assertEqual(len(staged), 13)
+        self.assertEqual(len(latest['downloads']), 5)
+        self.assertEqual([n for n in staged if n.startswith('ghost_') and 'linux' in n],
+                         ['ghost_0.1.0_linux_x64.tar.gz', 'ghost_0.1.0_linux_arm64.tar.gz'])
         self.assertTrue(prefix.startswith('cli-github/releases/0.1.0-' + self.revision[:12]))
         for target in pkg.TARGETS:
             archive, record = pkg.validate(self.inputs / target, target, self.version, self.revision)
@@ -121,6 +123,18 @@ class Packages(unittest.TestCase):
         original = archive.read_bytes()
         (self.inputs / 'x86_64-pc-windows-msvc' / archive.name).write_bytes(b'replaced')
         self.assertEqual(archive.read_bytes(), original)
+
+    def test_arm64_linux_is_a_package_only_and_checks_its_architecture(self):
+        target = 'aarch64-unknown-linux-musl'
+        self.assertEqual({p.name for p in (self.inputs / target).iterdir()},
+                         {'ghost_0.1.0_linux_arm64.tar.gz', 'build.json', 'sha256sums'})
+        for wrong, right in ((target, 'x86_64-unknown-linux-musl'), ('x86_64-unknown-linux-musl', target)):
+            with self.subTest(target=right), self.assertRaisesRegex(ValueError, 'ELF executable'):
+                pkg.architecture(binary(wrong), right)
+        staged, _, _ = self.prepare()
+        manifest = json.loads(staged[self.release_id + '.manifest.json'].read_bytes())
+        self.assertEqual(manifest['release']['sha256'],
+                         pkg.sha((self.inputs / pkg.INSTALLER_TARGET / (self.release_id + '.tar.gz')).read_bytes()))
 
     def test_missing_extra_target_and_bad_metadata_hash_source_version(self):
         for key, value in [('cli', {'commit': self.revision, 'dirty': True}), ('version', '9.0.0'),
