@@ -15,6 +15,7 @@ mod ghostd;
 mod keys;
 mod nixos;
 mod pretty;
+mod radicle;
 mod recover;
 mod vpn;
 
@@ -222,6 +223,11 @@ enum Command {
     Nixos {
         #[command(subcommand)]
         command: nixos::NixosCommand,
+    },
+    /// Link your Radicle identity and enable paid Radicle CI.
+    Radicle {
+        #[command(subcommand)]
+        command: radicle::RadicleCommand,
     },
     /// Generate or inspect the single account key and its purpose-specific keys.
     Key {
@@ -4032,6 +4038,7 @@ async fn execute_command(cli: &Cli) -> Result<Value> {
                 .await
         }
         Command::Nixos { command } => Box::pin(nixos::execute(&api_client(cli)?, command)).await,
+        Command::Radicle { command } => radicle::execute(&api_client(cli)?, command).await,
         Command::Key {
             command: KeyCommand::Import { from, replace },
         } => execute_key_import(cli, from.as_deref(), *replace).await,
