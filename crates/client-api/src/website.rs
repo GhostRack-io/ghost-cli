@@ -479,6 +479,9 @@ pub enum LedgerKind {
     AppCharge,
     AppHold,
     AppHoldRelease,
+    /// A platform app's recurring charge, such as its storage, paid by the
+    /// balance or a live trial's credit (item 323d24 of the platform).
+    AppRecurringCharge,
     /// A variant of a newer release, which this one does not know.
     #[serde(other)]
     #[cfg_attr(feature = "clap", value(skip))]
