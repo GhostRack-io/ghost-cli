@@ -185,7 +185,7 @@ async fn output(program: &str, args: &[&str], what: &str) -> Result<String> {
     let ran = match ran {
         Ok(ran) => ran,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            bail!("{program} is not installed: it needs {what}")
+            bail!("{program} is not installed; ghost radicle link needs {what}")
         }
         Err(error) => return Err(error).with_context(|| format!("{program} did not run")),
     };
@@ -258,7 +258,9 @@ pub(crate) async fn sign(
             .await;
         match through_agent {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                bail!("{ssh_keygen} is not installed: it needs OpenSSH's ssh-keygen")
+                bail!(
+                    "{ssh_keygen} is not installed; ghost radicle link needs OpenSSH's ssh-keygen"
+                )
             }
             Ok(status) if status.success() => {
                 return Ok(std::fs::read_to_string(&signature)?);
@@ -289,7 +291,7 @@ pub(crate) async fn sign(
         .await;
     match with_file {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            bail!("{ssh_keygen} is not installed: it needs OpenSSH's ssh-keygen")
+            bail!("{ssh_keygen} is not installed; ghost radicle link needs OpenSSH's ssh-keygen")
         }
         Ok(status) if status.success() => Ok(std::fs::read_to_string(&signature)?),
         Ok(status) => bail!("ssh-keygen -Y sign failed ({status})"),
@@ -424,7 +426,9 @@ mod tests {
     async fn a_missing_rad_or_ssh_keygen_is_named() {
         let error = own_did("rad-missing-328b").await.unwrap_err().to_string();
         assert!(
-            error.contains("rad-missing-328b is not installed: it needs Radicle's CLI"),
+            error.contains(
+                "rad-missing-328b is not installed; ghost radicle link needs Radicle's CLI"
+            ),
             "{error}"
         );
         let error = sign(
@@ -438,7 +442,7 @@ mod tests {
         .to_string();
         assert!(
             error.contains(
-                "ssh-keygen-missing-328b is not installed: it needs OpenSSH's ssh-keygen"
+                "ssh-keygen-missing-328b is not installed; ghost radicle link needs OpenSSH's ssh-keygen"
             ),
             "{error}"
         );
