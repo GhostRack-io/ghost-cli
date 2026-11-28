@@ -15,8 +15,9 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use clap::{Subcommand, ValueEnum};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 
-use crate::ApiClient;
+use crate::{ApiClient, fresh_idempotency_key, parse_idempotency_key};
 
 /// The app's name.
 pub(crate) const APP: &str = "radicle_ci";
@@ -27,13 +28,20 @@ pub(crate) const NAMESPACE: &str = "ghostrack-radicle-link";
 #[derive(Subcommand)]
 pub(crate) enum RadicleCommand {
     /// Link this device's Radicle identity to your account.
-    Link,
+    Link {
+        /// Signed request key. Generated when omitted.
+        #[arg(long, value_parser = parse_idempotency_key)]
+        idempotency_key: Option<String>,
+    },
     /// Your linked Radicle identities.
     Ids,
     /// Unlink a Radicle identity.
     Unlink {
         /// The identity's DID (`did:key:z6Mk…`).
         did: String,
+        /// Signed request key. Generated when omitted.
+        #[arg(long, value_parser = parse_idempotency_key)]
+        idempotency_key: Option<String>,
     },
     /// Paid CI for your repositories.
     Ci {
@@ -74,11 +82,17 @@ pub(crate) enum CiCommand {
         /// The builders' tier its runs take.
         #[arg(long, value_enum, default_value = "4k")]
         tier: Tier,
+        /// Signed request key. Generated when omitted.
+        #[arg(long, value_parser = parse_idempotency_key)]
+        idempotency_key: Option<String>,
     },
     /// Disable paid CI for a repository.
     Disable {
         /// The repository ID (`rad:z…`).
         rid: String,
+        /// Signed request key. Generated when omitted.
+        #[arg(long, value_parser = parse_idempotency_key)]
+        idempotency_key: Option<String>,
     },
     /// Your repositories with paid CI.
     List,
@@ -100,33 +114,51 @@ fn segment<'a>(text: &'a str, prefix: &str, what: &str) -> Result<&'a str> {
 
 pub(crate) async fn execute(api: &ApiClient, command: &RadicleCommand) -> Result<Value> {
     match command {
-        RadicleCommand::Link => link(api, "rad", "ssh-keygen").await,
+        RadicleCommand::Link { idempotency_key } => {
+            link(api, "rad", "ssh-keygen", idempotency_key.as_deref()).await
+        }
         RadicleCommand::Ids => api.app(APP, "GET", "/links", None, None).await,
-        RadicleCommand::Unlink { did } => {
+        RadicleCommand::Unlink {
+            did,
+            idempotency_key,
+        } => {
             let segment = segment(did, "did:key:", "a DID")?;
-            api.app(APP, "DELETE", &format!("/links/{segment}"), None, None)
-                .await
+            api.app(
+                APP,
+                "DELETE",
+                &format!("/links/{segment}"),
+                None,
+                idempotency_key.as_deref(),
+            )
+            .await
         }
         RadicleCommand::Ci { command } => match command {
-            CiCommand::Enable { rid, tier } => {
+            CiCommand::Enable {
+                rid,
+                tier,
+                idempotency_key,
+            } => {
                 let segment = segment(rid, "rad:", "a repository ID")?;
                 api.app(
                     APP,
                     "POST",
                     &format!("/repositories/{segment}/enable"),
                     Some(&json!({ "tier": tier.key() })),
-                    None,
+                    idempotency_key.as_deref(),
                 )
                 .await
             }
-            CiCommand::Disable { rid } => {
+            CiCommand::Disable {
+                rid,
+                idempotency_key,
+            } => {
                 let segment = segment(rid, "rad:", "a repository ID")?;
                 api.app(
                     APP,
                     "POST",
                     &format!("/repositories/{segment}/disable"),
                     None,
-                    None,
+                    idempotency_key.as_deref(),
                 )
                 .await
             }
@@ -265,13 +297,33 @@ pub(crate) async fn sign(
     }
 }
 
-async fn link(api: &ApiClient, rad: &str, ssh_keygen: &str) -> Result<Value> {
+/// The key of a link's challenge request, derived from the link's own: a
+/// retry under the link's key gets the same challenge back, and the same
+/// key signs it the same way (Ed25519 signatures are deterministic), so
+/// the link request is the same too.
+pub(crate) fn challenge_key(key: &str) -> String {
+    format!("radicle-link-challenge-{:x}", Sha256::digest(key))
+}
+
+async fn link(
+    api: &ApiClient,
+    rad: &str,
+    ssh_keygen: &str,
+    idempotency_key: Option<&str>,
+) -> Result<Value> {
     let did = own_did(rad).await?;
     let public_key = output(rad, &["self", "--ssh-key"], "Radicle's CLI")
         .await
         .ok();
+    let key = idempotency_key.map_or_else(fresh_idempotency_key, str::to_owned);
     let challenge = api
-        .app(APP, "POST", "/links/challenge", Some(&json!({})), None)
+        .app(
+            APP,
+            "POST",
+            "/links/challenge",
+            Some(&json!({})),
+            Some(&challenge_key(&key)),
+        )
         .await?;
     let Some(message) = challenge["message"].as_str() else {
         bail!("the challenge has no message");
@@ -293,7 +345,7 @@ async fn link(api: &ApiClient, rad: &str, ssh_keygen: &str) -> Result<Value> {
                 "did": did,
                 "signature": signature,
             })),
-            None,
+            Some(&key),
         )
         .await?;
     Ok(json!({ "did": linked["did"], "linked_at": linked["linked_at"] }))
@@ -390,6 +442,16 @@ mod tests {
             ),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_link_s_challenge_key_is_its_own_and_valid() {
+        let key = challenge_key("a-stable-radicle-key");
+        assert_eq!(key, challenge_key("a-stable-radicle-key"));
+        assert_ne!(key, challenge_key("another-radicle-key"));
+        assert_eq!(parse_idempotency_key(&key), Ok(key.clone()));
+        let longest = challenge_key(&"k".repeat(128));
+        assert_eq!(parse_idempotency_key(&longest), Ok(longest.clone()));
     }
 
     #[test]

@@ -18488,6 +18488,57 @@ mod tests {
         assert!(error.to_string().contains("within this app's retry window, repeat the exact request with --idempotency-key a-stable-app-key"));
     }
 
+    /// `ghost radicle`'s mutations take the `--idempotency-key` their retry
+    /// hint names, and send it.
+    #[tokio::test]
+    async fn radicle_mutations_send_the_idempotency_key_their_retry_hint_names() {
+        let (url, _, heads) = canned_server_recording_heads(
+            (0..3)
+                .map(|_| (200, String::new(), "{}".to_owned()))
+                .collect(),
+        )
+        .await;
+        let api =
+            ApiClient::new(&url, Some(keys::authentication_identity(&[3; 32]).unwrap())).unwrap();
+        let rid = "rad:z12dPTxbQDyLdo8LYURqVH3jJHmy";
+        let did = "did:key:z6MkpC9SyYtvzEu24hyfBUfiLyT6j8aesxgeMnCEiNjMFA1e";
+        for arguments in [
+            &["unlink", did][..],
+            &["ci", "enable", rid, "--tier", "8k"],
+            &["ci", "disable", rid],
+        ] {
+            let mut all = vec!["ghost", "radicle"];
+            all.extend_from_slice(arguments);
+            all.extend_from_slice(&["--idempotency-key", "a-stable-radicle-key"]);
+            let cli = Cli::try_parse_from(all).unwrap();
+            let Command::Radicle { command } = cli.command else {
+                panic!("a radicle command");
+            };
+            radicle::execute(&api, &command).await.unwrap();
+        }
+        let heads = heads.lock().unwrap();
+        assert_eq!(heads.len(), 3);
+        for head in heads.iter() {
+            let key = head
+                .lines()
+                .filter_map(|line| line.split_once(": "))
+                .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+                .unwrap()
+                .1;
+            assert_eq!(key, "a-stable-radicle-key", "{head}");
+        }
+        assert!(
+            Cli::try_parse_from([
+                "ghost",
+                "radicle",
+                "link",
+                "--idempotency-key",
+                "a-stable-radicle-key"
+            ])
+            .is_ok()
+        );
+    }
+
     async fn canned_api(responses: Vec<(u16, String)>) -> ApiClient {
         let (url, _) = canned_server(responses).await;
         let identity = keys::authentication_identity(&[3_u8; 32]).unwrap();
