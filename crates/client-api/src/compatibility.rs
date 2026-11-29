@@ -54,6 +54,7 @@ pub const CLIENT_DECODED_ENUMS: &[&str] = &[
     "MeshPath",
     "ProviderAgentState",
     "ProviderDisplayNameStatus",
+    "ProviderHostBackupStoreKind",
     "ProviderIncidentSeverity",
     "ProviderIncidentState",
     "ProviderPayoutState",
