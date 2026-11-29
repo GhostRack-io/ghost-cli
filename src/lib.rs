@@ -4717,6 +4717,13 @@ pub fn render_result(cli: &Cli, output: &Value, terminal: Terminal) -> String {
     {
         return text;
     }
+    // `radicle ci log` prints the run's log as it is.
+    if format == OutputFormat::Readable
+        && let Command::Radicle { command } = &cli.command
+        && let Some(text) = radicle::raw_output(command, output)
+    {
+        return text;
+    }
     // A console's output is shown as the lines the guest wrote.
     if format == OutputFormat::Readable
         && let Command::Instance {
@@ -6861,7 +6868,7 @@ fn is_bidi_control(character: char) -> bool {
 /// [`escape_control`] for a message that spans lines: the line feed stays,
 /// as it injects no sequence, and every other control character, the
 /// carriage return too, is escaped.
-fn escape_control_keeping_lines(text: &str) -> Cow<'_, str> {
+pub(crate) fn escape_control_keeping_lines(text: &str) -> Cow<'_, str> {
     escape_matching(text, |character| {
         character != '\n' && (character.is_control() || is_bidi_control(character))
     })
@@ -18486,6 +18493,63 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("within this app's retry window, repeat the exact request with --idempotency-key a-stable-app-key"));
+    }
+
+    /// `ghost radicle ci runs|run|log` read the app's run routes, and print
+    /// terse facts; a log for reading is its text.
+    #[tokio::test]
+    async fn radicle_ci_runs_read_the_run_routes() {
+        let run = json!({"id": "0190a000-0000-7000-8000-000000000001", "event": "push",
+                         "commit": "e676f3f830ba0cf5b15df37d90cd3a3de0b18247", "state": "done",
+                         "outcome": "success", "reason": null, "tier": "4k", "seconds": 52,
+                         "amount_microusd": 723, "received_at": "2026-11-29T10:00:00Z", "steps": []});
+        let log = json!({"id": run["id"], "outcome": "success", "reason": null,
+                         "steps": [{"number": 2, "name": "test", "log": "ok\n"}]});
+        let (url, _, heads) = canned_server_recording_heads(vec![
+            (200, String::new(), json!({"runs": [run]}).to_string()),
+            (200, String::new(), run.to_string()),
+            (200, String::new(), log.to_string()),
+        ])
+        .await;
+        let api =
+            ApiClient::new(&url, Some(keys::authentication_identity(&[3; 32]).unwrap())).unwrap();
+        let id = "0190a000-0000-7000-8000-000000000001";
+        let mut outputs = Vec::new();
+        for arguments in [
+            &["runs", "rad:z12dPTxbQDyLdo8LYURqVH3jJHmy", "--limit", "5"][..],
+            &["run", id],
+            &["log", id, "--step", "2"],
+        ] {
+            let mut all = vec!["ghost", "radicle", "ci"];
+            all.extend_from_slice(arguments);
+            let cli = Cli::try_parse_from(all).unwrap();
+            let Command::Radicle { command } = &cli.command else {
+                panic!("a radicle command");
+            };
+            let output = radicle::execute(&api, command).await.unwrap();
+            outputs.push((render_result(&cli, &output, Terminal::plain()), output));
+        }
+        let heads = heads.lock().unwrap();
+        let lines: Vec<&str> = heads
+            .iter()
+            .map(|head| head.lines().next().unwrap())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "GET /v1/apps/radicle_ci/runs?rid=rad:z12dPTxbQDyLdo8LYURqVH3jJHmy&limit=5 HTTP/1.1",
+                "GET /v1/apps/radicle_ci/runs/0190a000-0000-7000-8000-000000000001 HTTP/1.1",
+                "GET /v1/apps/radicle_ci/runs/0190a000-0000-7000-8000-000000000001/log?step=2 HTTP/1.1",
+            ]
+        );
+        assert_eq!(outputs[0].1[0]["commit"], "e676f3f");
+        assert_eq!(outputs[1].1["outcome"], "success");
+        assert_eq!(outputs[2].0, "== 2 test\nok");
+        assert!(
+            Cli::try_parse_from(["ghost", "radicle", "ci", "runs", "rad:z1", "--limit", "0"])
+                .is_err()
+        );
+        assert!(Cli::try_parse_from(["ghost", "radicle", "ci", "run", "not-a-uuid"]).is_err());
     }
 
     /// `ghost radicle`'s mutations take the `--idempotency-key` their retry

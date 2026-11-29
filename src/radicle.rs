@@ -1,6 +1,6 @@
 //! `ghost radicle` (item 328b): link this device's Radicle identity to the
 //! account and enable paid CI for a repository, through the Radicle CI
-//! app (`radicle_ci`).
+//! app (`radicle_ci`); read its runs (item 328c1).
 //!
 //! `ghost radicle link` reads the DID with `rad self --did`, asks for a
 //! challenge, signs its exact message with OpenSSH's `ssh-keygen -Y sign
@@ -98,6 +98,120 @@ pub(crate) enum CiCommand {
     List,
     /// Our CI node's DID and NID.
     Node,
+    /// A repository's runs, newest first.
+    Runs {
+        /// The repository ID (`rad:z…`).
+        rid: String,
+        /// How many.
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=100))]
+        limit: u32,
+    },
+    /// A run's status and steps.
+    Run {
+        /// The run's ID.
+        id: uuid::Uuid,
+    },
+    /// A run's log.
+    Log {
+        /// The run's ID.
+        id: uuid::Uuid,
+        /// Only this step.
+        #[arg(long)]
+        step: Option<u32>,
+    },
+}
+
+/// The first 7 digits of a commit.
+fn short(value: &Value) -> Value {
+    value.as_str().map_or(Value::Null, |commit| {
+        json!(commit.get(..7).unwrap_or(commit))
+    })
+}
+
+/// A run as `ghost radicle ci runs` lists it.
+fn run_row(run: &Value) -> Value {
+    let mut row = json!({
+        "id": run["id"],
+        "event": run["event"],
+        "commit": short(&run["commit"]),
+        "outcome": if run["outcome"].is_null() { run["state"].clone() } else { run["outcome"].clone() },
+        "reason": run["reason"],
+        "tier": run["tier"],
+        "seconds": run["seconds"],
+        "received_at": run["received_at"],
+    });
+    if !run["amount_microusd"].is_null() {
+        row["amount_microusd"] = run["amount_microusd"].clone();
+    }
+    row
+}
+
+/// A run as `ghost radicle ci run` shows it: its facts and its steps.
+fn run_view(run: &Value) -> Value {
+    let mut view = run_row(run);
+    view["commit"] = run["commit"].clone();
+    view["rid"] = run["rid"].clone();
+    view["patch"] = run["patch"].clone();
+    view["state"] = run["state"].clone();
+    view["image"] = run["image"].clone();
+    view["image_digest"] = run["image_digest"].clone();
+    view["started_at"] = run["started_at"].clone();
+    view["ended_at"] = run["ended_at"].clone();
+    view["steps"] = Value::Array(
+        run["steps"]
+            .as_array()
+            .map(|steps| {
+                steps
+                    .iter()
+                    .map(|step| {
+                        json!({
+                            "number": step["number"],
+                            "name": step["name"],
+                            "exit_code": step["exit_code"],
+                            "timed_out": step["timed_out"],
+                            "started_at": step["started_at"],
+                            "ended_at": step["ended_at"],
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    );
+    view
+}
+
+/// A run's log as its text: each step's kept output under its name, or
+/// the reason it did not run.
+pub(crate) fn log_text(output: &Value) -> Option<String> {
+    use std::fmt::Write as _;
+
+    let steps = output["steps"].as_array()?;
+    let mut text = String::new();
+    for step in steps {
+        let number = step["number"].as_i64().unwrap_or_default();
+        let name = step["name"].as_str().unwrap_or_default();
+        let _ = writeln!(text, "== {number} {name}");
+        let log = step["log"].as_str().unwrap_or_default();
+        text.push_str(log);
+        if !log.is_empty() && !log.ends_with('\n') {
+            text.push('\n');
+        }
+    }
+    if let Some(reason) = output["reason"].as_str() {
+        text.push_str(reason);
+        text.push('\n');
+    }
+    Some(crate::escape_control_keeping_lines(text.trim_end()).into_owned())
+}
+
+/// The text `ghost radicle ci log` prints for reading.
+pub(crate) fn raw_output(command: &RadicleCommand, output: &Value) -> Option<String> {
+    match command {
+        RadicleCommand::Ci {
+            command: CiCommand::Log { .. },
+        } => log_text(output),
+        _ => None,
+    }
 }
 
 /// An identifier's route segment: its `z…`, checked.
@@ -163,6 +277,37 @@ pub(crate) async fn execute(api: &ApiClient, command: &RadicleCommand) -> Result
                 .await
             }
             CiCommand::List => api.app(APP, "GET", "/repositories", None, None).await,
+            CiCommand::Runs { rid, limit } => {
+                let segment = segment(rid, "rad:", "a repository ID")?;
+                let listed = api
+                    .app(
+                        APP,
+                        "GET",
+                        &format!("/runs?rid=rad:{segment}&limit={limit}"),
+                        None,
+                        None,
+                    )
+                    .await?;
+                Ok(Value::Array(
+                    listed["runs"]
+                        .as_array()
+                        .map(|runs| runs.iter().map(run_row).collect())
+                        .unwrap_or_default(),
+                ))
+            }
+            CiCommand::Run { id } => {
+                let run = api
+                    .app(APP, "GET", &format!("/runs/{id}"), None, None)
+                    .await?;
+                Ok(run_view(&run))
+            }
+            CiCommand::Log { id, step } => {
+                let path = match step {
+                    Some(step) => format!("/runs/{id}/log?step={step}"),
+                    None => format!("/runs/{id}/log"),
+                };
+                api.app(APP, "GET", &path, None, None).await
+            }
             CiCommand::Node => {
                 let node = api.app(APP, "GET", "/node", None, None).await?;
                 Ok(json!({
@@ -456,6 +601,52 @@ mod tests {
         assert_eq!(parse_idempotency_key(&key), Ok(key.clone()));
         let longest = challenge_key(&"k".repeat(128));
         assert_eq!(parse_idempotency_key(&longest), Ok(longest.clone()));
+    }
+
+    #[test]
+    fn runs_are_listed_tersely_and_a_log_reads_as_its_text() {
+        let run = json!({
+            "id": "0190a000-0000-7000-8000-000000000001", "rid": "rad:z12dPTxbQDyLdo8LYURqVH3jJHmy",
+            "event": "push", "commit": "e676f3f830ba0cf5b15df37d90cd3a3de0b18247",
+            "state": "done", "outcome": "failure", "reason": "Step 2 (test) failed (exit 101).",
+            "tier": "4k", "seconds": 52, "amount_microusd": 723, "received_at": "2026-11-29T10:00:00Z",
+            "image": "rust:1.91", "image_digest": "sha256:ab", "patch": null,
+            "started_at": "2026-11-29T10:00:05Z", "ended_at": "2026-11-29T10:00:57Z",
+            "steps": [{"number": 1, "name": "build", "exit_code": 0, "timed_out": false,
+                       "started_at": null, "ended_at": null, "log_bytes": 9}],
+        });
+        let row = run_row(&run);
+        assert_eq!(row["commit"], "e676f3f");
+        assert_eq!(row["outcome"], "failure");
+        assert_eq!(row["amount_microusd"], 723);
+        assert!(row.get("image").is_none());
+        // Another account's: no amount; unfinished: its state.
+        let mut theirs = run.clone();
+        theirs["amount_microusd"] = Value::Null;
+        theirs["outcome"] = Value::Null;
+        theirs["state"] = json!("running");
+        let row = run_row(&theirs);
+        assert!(row.get("amount_microusd").is_none());
+        assert_eq!(row["outcome"], "running");
+        let view = run_view(&run);
+        assert_eq!(view["commit"], "e676f3f830ba0cf5b15df37d90cd3a3de0b18247");
+        assert_eq!(view["steps"][0]["name"], "build");
+        assert!(view["steps"][0].get("log_bytes").is_none());
+        let log = json!({
+            "id": run["id"], "outcome": "failure", "reason": "Step 2 (test) failed (exit 101).",
+            "steps": [{"number": 1, "name": "build", "log": "Compiling x\n"},
+                      {"number": 2, "name": "test", "log": "test a ... FAILED\u{1b}[0m"}],
+        });
+        assert_eq!(
+            log_text(&log).unwrap(),
+            "== 1 build\nCompiling x\n== 2 test\ntest a ... FAILED\\u{1b}[0m\nStep 2 (test) failed (exit 101)."
+        );
+        let not_run =
+            json!({"outcome": "not_run", "reason": "Not run: free runs start soon.", "steps": []});
+        assert_eq!(
+            log_text(&not_run).unwrap(),
+            "Not run: free runs start soon."
+        );
     }
 
     #[test]
