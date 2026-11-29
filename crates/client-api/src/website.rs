@@ -8174,6 +8174,9 @@ pub struct ProviderHostDetailView {
     pub hardware: ProviderHostHardwareView,
     pub numa_nodes: Vec<ProviderHostNumaNodeView>,
     pub storage_pools: Vec<ProviderHostStoragePoolView>,
+    /// The provider's shared backup store as this host sees it.
+    #[serde(default)]
+    pub backup_store: Option<ProviderHostBackupStoreView>,
     /// The latest current metrics, in the shape of one `current` item of
     /// the host metrics page; absent before the first host sample.
     pub current: Option<serde_json::Value>,
@@ -8372,6 +8375,25 @@ pub struct ProviderHostStoragePoolView {
     /// older backends.
     #[serde(default)]
     pub rotational: Option<bool>,
+}
+
+/// The shared store's capacity and this host's access to it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ProviderHostBackupStoreView {
+    pub id: String,
+    pub kind: ProviderHostBackupStoreKind,
+    pub used_bytes: u64,
+    pub capacity_bytes: u64,
+    pub available: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderHostBackupStoreKind {
+    S3,
+    Sftp,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
