@@ -142,7 +142,13 @@ fn hostile_targets_are_refused() {
 fn the_remote_command_is_fixed() {
     assert_eq!(
         REMOTE_COMMAND,
-        r#"sh -c 'for g in "$HOME/.local/bin/ghostd" /usr/local/bin/ghostd; do [ -x "$g" ] && exec "$g" stdio --client ghost; done; echo "ghostd is not installed" >&2; exit 127'"#
+        concat!(
+            "sh -c 'for g in /run/current-system/sw/bin/ghostd ",
+            r#""$HOME/.local/bin/ghostd" /usr/local/bin/ghostd "#,
+            r#""$HOME/.nix-profile/bin/ghostd" "${XDG_STATE_HOME:-$HOME/.local/state}/nix/profile/bin/ghostd"; "#,
+            r#"do [ -x "$g" ] && exec "$g" stdio --client ghost; done; "#,
+            r#"echo "ghostd is not installed" >&2; exit 127'"#,
+        )
     );
     // Single quotes only, around the script, and no backslashes, so any
     // login shell passes it to sh unchanged.

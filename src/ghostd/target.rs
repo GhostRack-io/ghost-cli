@@ -28,13 +28,19 @@ use uuid::Uuid;
 use crate::{InstanceReference, InstanceUse, api::ApiClient};
 
 /// The one command run on the far side of an SSH connection: it starts the
-/// installed `ghostd stdio` by its full path, since a non-login `ssh host
-/// cmd` may not have `~/.local/bin` on `PATH`. It holds no user data, ever,
-/// and only single quotes, so a fish or csh login shell passes it to `sh`
-/// unchanged.
-pub(crate) const REMOTE_COMMAND: &str = r#"sh -c 'for g in "$HOME/.local/bin/ghostd" /usr/local/bin/ghostd; do [ -x "$g" ] && exec "$g" stdio --client ghost; done; echo "ghostd is not installed" >&2; exit 127'"#;
+/// installed daemon by its full path because non-login SSH sessions may
+/// omit installation directories from PATH. The fixed command checks the
+/// active NixOS generation first, then the installer and Nix profile paths.
+/// Single quotes pass the script to sh unchanged through fish and csh.
+pub(crate) const REMOTE_COMMAND: &str = concat!(
+    "sh -c 'for g in /run/current-system/sw/bin/ghostd ",
+    r#""$HOME/.local/bin/ghostd" /usr/local/bin/ghostd "#,
+    r#""$HOME/.nix-profile/bin/ghostd" "${XDG_STATE_HOME:-$HOME/.local/state}/nix/profile/bin/ghostd"; "#,
+    r#"do [ -x "$g" ] && exec "$g" stdio --client ghost; done; "#,
+    r#"echo "ghostd is not installed" >&2; exit 127'"#,
+);
 
-/// What [`REMOTE_COMMAND`] says when neither binary is there.
+/// What [`REMOTE_COMMAND`] says when no candidate is executable.
 pub(crate) const NOT_INSTALLED: &str = "ghostd is not installed";
 
 /// The exit status of [`REMOTE_COMMAND`] when ghostd is not installed.
