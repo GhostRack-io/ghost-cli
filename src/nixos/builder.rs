@@ -522,6 +522,10 @@ mod native_tests {
                     "user.email=fixture@example.org",
                 ])
                 .args(args)
+                // Never the repository of a hook that runs the tests.
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
                 .current_dir(directory),
             "git",
         )
@@ -599,8 +603,9 @@ mod native_tests {
         Ok(())
     }
 
+    /// Needs only Git, which the test image and CI have.
+    #[cfg(unix)]
     #[tokio::test]
-    #[ignore = "requires Git"]
     async fn git_lists_a_branch_a_tag_and_the_default_branch() -> Result<()> {
         let repository = fixture().await?;
         let path = repository.path();
