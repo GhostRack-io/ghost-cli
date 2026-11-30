@@ -3225,7 +3225,7 @@ async fn ghostd_an_instance_s_new_host_id_is_put_to_the_api() {
     // Reinstalled: a new ghostd state at the same address.
     first_daemon.wipe();
     let pool = Pool::new("web", target.clone(), None, Arc::clone(&resolver));
-    let (ran, notices) = conn::collecting(ops::exec(&pool, marking(&marker))).await;
+    let (ran, notices) = Box::pin(conn::collecting(ops::exec(&pool, marking(&marker)))).await;
     ran.unwrap();
     assert_eq!(lines_in(&marker), 3, "it ran once");
     assert_eq!(received.lock().unwrap().len(), 4);
@@ -3241,7 +3241,7 @@ async fn ghostd_an_instance_s_new_host_id_is_put_to_the_api() {
 
     // Moved: the API has it at another address, whose ghostd runs it.
     first_daemon.wipe();
-    let (ran, notices) = conn::collecting(ops::exec(&pool, marking(&marker))).await;
+    let (ran, notices) = Box::pin(conn::collecting(ops::exec(&pool, marking(&marker)))).await;
     ran.unwrap();
     assert_eq!(received.lock().unwrap().len(), 6);
     assert_eq!(lines_in(&marker), 4, "it ran once");
@@ -3340,7 +3340,7 @@ async fn ghostd_a_forgotten_instance_s_new_host_id_is_put_to_the_api() {
 
     target::forget_instance_in(&cache, web.instance_id);
     daemon.wipe();
-    let (ran, notices) = conn::collecting(ops::exec(&pool, marking(&marker))).await;
+    let (ran, notices) = Box::pin(conn::collecting(ops::exec(&pool, marking(&marker)))).await;
     ran.unwrap();
     assert_eq!(received.lock().unwrap().len(), 4, "the API was not asked");
     assert_eq!(lines_in(&marker), 2, "it ran once");
@@ -3641,7 +3641,7 @@ async fn ghostd_version_1_where_a_host_id_is_known_is_refused_or_put_to_the_api(
     assert!(resolver.store_host_id(&key, known));
     let target = Target::Instance(InstanceReference::Name("web".to_owned()));
     let pool = Pool::new("web", target.clone(), None, Arc::clone(&resolver));
-    let (ran, notices) = conn::collecting(ops::exec(&pool, marking(&marker))).await;
+    let (ran, notices) = Box::pin(conn::collecting(ops::exec(&pool, marking(&marker)))).await;
     ran.unwrap();
     assert_eq!(lines_in(&marker), 2);
     assert_eq!(received.lock().unwrap().len(), 4, "the API was not asked");
@@ -3656,7 +3656,7 @@ async fn ghostd_version_1_where_a_host_id_is_known_is_refused_or_put_to_the_api(
     // The next `ghost x web` runs unchecked, at the address the API gives:
     // without a host ID, a cached address is not used unasked.
     let pool = Pool::new("web", target, None, Arc::clone(&resolver));
-    let (ran, notices) = conn::collecting(ops::exec(&pool, marking(&marker))).await;
+    let (ran, notices) = Box::pin(conn::collecting(ops::exec(&pool, marking(&marker)))).await;
     ran.unwrap();
     assert_eq!(lines_in(&marker), 3);
     assert_eq!(received.lock().unwrap().len(), 6);
