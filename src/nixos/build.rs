@@ -100,12 +100,11 @@ pub(super) struct Locked {
     roots: tempfile::TempDir,
 }
 
-/// The flags every evaluation of a locked flake runs with.
-const LOCK_FLAGS: [&str; 3] = [
-    "--no-write-lock-file",
-    "--no-update-lock-file",
-    "--no-use-registries",
-];
+/// The flags every evaluation of a locked flake runs with. Without
+/// `--no-write-lock-file`: with it, Nix only warns about an input missing
+/// from flake.lock and resolves it anew, unrecorded. A complete lock file
+/// is never written.
+const LOCK_FLAGS: [&str; 2] = ["--no-update-lock-file", "--no-use-registries"];
 
 /// What a local flake needs and Nix is not there.
 pub(super) const NO_NIX: &str = "Nix was not found: a local flake needs it (also --local); --flake-ref builds a hosted flake without it";

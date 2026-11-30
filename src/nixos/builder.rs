@@ -600,6 +600,16 @@ mod native_tests {
             error.to_string().contains("nix flake metadata"),
             "{error:#}"
         );
+        // A local or uploaded flake with that lock file fails the same way.
+        git(path, &["checkout", "--quiet", "incomplete"]).await?;
+        let error = build::lock(path)
+            .await
+            .err()
+            .context("an incomplete lock file was accepted")?;
+        assert!(
+            error.to_string().contains("nix flake metadata"),
+            "{error:#}"
+        );
         Ok(())
     }
 
