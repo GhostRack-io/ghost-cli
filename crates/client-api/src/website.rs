@@ -408,6 +408,48 @@ pub struct HistoryPage {
     pub projection: Option<InstanceProjectionView>,
 }
 
+/// A session pool owned by the authenticated account.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SessionPoolView {
+    pub pool_id: Uuid,
+    pub name: String,
+    pub offering_id: String,
+    pub state: SessionPoolState,
+    pub vcpu_count: u32,
+    pub memory_bytes: u64,
+    pub disk_bytes: u64,
+    pub router_size: SessionPoolRouterSize,
+    pub created_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+/// The state of a session pool.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionPoolState {
+    PendingPayment,
+    Provisioning,
+    Ready,
+    Deleting,
+    Deleted,
+    Failed,
+    /// A state added by a newer backend.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The size of a session pool's router.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionPoolRouterSize {
+    Small,
+    Medium,
+    Large,
+    /// A size added by a newer backend.
+    #[serde(other)]
+    Unknown,
+}
+
 /// What a ledger transaction records, as each item of the account history
 /// names it (`kind`) and the history's `kind` filter takes it.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

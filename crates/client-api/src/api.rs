@@ -30,17 +30,17 @@ use crate::website::{
     ReleaseChannelsView, RemoveAccountSshKeyRequest, RenameInstanceRequest,
     RequestAccountCloseRequest, RequestProviderDisplayNameRequest, ReserveCreditLinkRequest,
     RestoreBackupRequest, RotateGatewayKeysRequest, ScheduleHostRetirementRequest,
-    ScheduleInstanceRetirementRequest, SessionCodeRequest, SessionCodeView, SessionRevocationView,
-    SetAgentUpdatePolicyRequest, SetBackupScheduleRequest, SetHostPrivateRequest,
-    SetHostRentalPauseRequest, SetHostUplinkRequest, SetInstanceBandwidthLimitRequest,
-    SetNotificationReadRequest, SetPortForwardsRequest, SetPowerStateRequest,
-    SetProtectedBalanceRequest, SetProviderIncidentStateRequest, SetProviderPayoutAddressRequest,
-    SetSupportTicketStateRequest, SetTagRedundantRequest, SetWebsitePasswordRequest,
-    StartAgentUpdateSequenceRequest, SupportTicketSummaryView, SupportTicketView,
-    TagInstanceRequest, TotpDisabled, TotpView, TrialClaimStatusView, TrialClaimView,
-    UpdateHostPricingRequest, UpdateInstanceRequest, UpgradeInstanceRequest, UserNotificationView,
-    WebsitePasswordRemoved, WebsitePasswordView, WithdrawProviderSecurityDepositRequest,
-    WriteProviderReviewRequest,
+    ScheduleInstanceRetirementRequest, SessionCodeRequest, SessionCodeView, SessionPoolView,
+    SessionRevocationView, SetAgentUpdatePolicyRequest, SetBackupScheduleRequest,
+    SetHostPrivateRequest, SetHostRentalPauseRequest, SetHostUplinkRequest,
+    SetInstanceBandwidthLimitRequest, SetNotificationReadRequest, SetPortForwardsRequest,
+    SetPowerStateRequest, SetProtectedBalanceRequest, SetProviderIncidentStateRequest,
+    SetProviderPayoutAddressRequest, SetSupportTicketStateRequest, SetTagRedundantRequest,
+    SetWebsitePasswordRequest, StartAgentUpdateSequenceRequest, SupportTicketSummaryView,
+    SupportTicketView, TagInstanceRequest, TotpDisabled, TotpView, TrialClaimStatusView,
+    TrialClaimView, UpdateHostPricingRequest, UpdateInstanceRequest, UpgradeInstanceRequest,
+    UserNotificationView, WebsitePasswordRemoved, WebsitePasswordView,
+    WithdrawProviderSecurityDepositRequest, WriteProviderReviewRequest,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -460,6 +460,14 @@ endpoints! {
         user GET "/v1/account/provider-reviews/{provider_id}" => Option<Value>;
     WriteProviderReview { provider_id: Uuid } =
         user PUT "/api/mut/v1/providers/{provider_id}/review" (WriteProviderReviewRequest) => Value;
+
+    // Session pools
+    /// The account's session pools that are not deleted, newest first.
+    /// Each item of the page is a [`SessionPoolView`].
+    ListSessionPools = user GET "/v1/session-pools" => HistoryPage;
+    /// One of the account's session pools, including deleted pools.
+    GetSessionPool { pool_id: Uuid } =
+        user GET "/v1/session-pools/{pool_id}" => SessionPoolView;
 
     // Instances, backups, and jobs
     /// The account's instances that are not deleted, newest first, or as
