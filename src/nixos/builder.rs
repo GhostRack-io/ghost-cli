@@ -130,26 +130,35 @@ pub(super) async fn fetch(reference: &str, out: &Path, allow_local: bool) -> Res
     let scratch = tempfile::Builder::new()
         .prefix("ghost-nixos-fetch-")
         .tempdir()?;
+    // A GitHub branch is resolved by Git, not by Nix: Nix asks GitHub's REST
+    // API, which allows 60 requests an hour per address without a token,
+    // shared by the builders behind one gateway. A commit's archive is not
+    // counted against that limit.
+    let (reference, wanted) = match GithubBranch::parse(reference).filter(|_| checked.is_some()) {
+        Some(branch) => {
+            let commit = remote_commit(&branch.url(), branch.git_ref, scratch.path()).await?;
+            (branch.at(&commit), Some(commit))
+        }
+        None => (
+            reference.to_owned(),
+            checked.as_ref().and_then(|checked| checked.commit.clone()),
+        ),
+    };
     let output = build::run(
-        build::nix()
-            .args(["flake", "metadata", "--json", "--refresh"])
-            .args([
-                "--no-write-lock-file",
-                "--no-update-lock-file",
-                "--no-use-registries",
-            ])
-            // No credentials: none from Nix, and Git asks for none.
-            .args(["--option", "access-tokens", ""])
-            .args(["--option", "netrc-file", "/dev/null"])
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_ASKPASS", "")
-            .env("SSH_ASKPASS", "")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env_remove("GIT_CONFIG_PARAMETERS")
-            .current_dir(scratch.path())
-            .arg("--")
-            .arg(reference),
+        without_credentials(
+            build::nix()
+                .args(["flake", "metadata", "--json", "--refresh"])
+                // Without `--no-write-lock-file`: with it, Nix only warns
+                // about an input missing from flake.lock and resolves it
+                // anew. A hosted flake's lock file is never written.
+                .args(["--no-update-lock-file", "--no-use-registries"])
+                // No credentials from Nix either.
+                .args(["--option", "access-tokens", ""])
+                .args(["--option", "netrc-file", "/dev/null"])
+                .current_dir(scratch.path())
+                .arg("--")
+                .arg(&reference),
+        ),
         "nix flake metadata",
     )
     .await?;
@@ -164,10 +173,7 @@ pub(super) async fn fetch(reference: &str, out: &Path, allow_local: bool) -> Res
         metadata.locked.rev.as_deref() == Some(commit.as_str()),
         "the fetched flake's commit is not the locked one"
     );
-    if let Some(wanted) = checked
-        .as_ref()
-        .and_then(|checked| checked.commit.as_deref())
-    {
+    if let Some(wanted) = wanted {
         ensure!(wanted == commit, "Nix fetched {commit}, not {wanted}");
     }
     let root = metadata
@@ -220,6 +226,110 @@ pub(super) async fn fetch(reference: &str, out: &Path, allow_local: bool) -> Res
 /// Whether an exported source of `length` bytes is one a build takes.
 fn within_limit(length: u64) -> bool {
     (1..=MAXIMUM_SOURCE).contains(&length)
+}
+
+/// `command` with no Git credentials: no prompt, no helper from Git's
+/// system or global configuration.
+fn without_credentials(command: &mut Command) -> &mut Command {
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "")
+        .env("SSH_ASKPASS", "")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+}
+
+/// A checked `github:OWNER/REPO[/REF][?dir=…]` reference that names no
+/// commit.
+#[derive(Debug, PartialEq, Eq)]
+struct GithubBranch<'a> {
+    /// `OWNER/REPO`.
+    repository: &'a str,
+    /// `REF`; `None` for the default branch.
+    git_ref: Option<&'a str>,
+    query: Option<&'a str>,
+}
+
+impl GithubBranch<'_> {
+    fn parse(reference: &str) -> Option<GithubBranch<'_>> {
+        let rest = reference.strip_prefix("github:")?;
+        let (path, query) = match rest.split_once('?') {
+            Some((path, query)) => (path, Some(query)),
+            None => (rest, None),
+        };
+        let (repository, git_ref) = match path.match_indices('/').nth(1) {
+            Some((at, _)) => (&path[..at], Some(&path[at + 1..])),
+            None => (path, None),
+        };
+        if git_ref.is_some_and(flake_ref::is_commit) {
+            return None;
+        }
+        Some(GithubBranch {
+            repository,
+            git_ref: git_ref.filter(|name| *name != "HEAD"),
+            query,
+        })
+    }
+
+    fn url(&self) -> String {
+        format!("https://github.com/{}", self.repository)
+    }
+
+    /// The same reference at `commit`.
+    fn at(&self, commit: &str) -> String {
+        match self.query {
+            Some(query) => format!("github:{}/{commit}?{query}", self.repository),
+            None => format!("github:{}/{commit}", self.repository),
+        }
+    }
+}
+
+/// The commit `git_ref` names in the repository at `url`, as Git lists it:
+/// the branch, else the tag; the default branch without one.
+async fn remote_commit(url: &str, git_ref: Option<&str>, scratch: &Path) -> Result<String> {
+    let wanted = wanted_refs(git_ref);
+    let mut command = Command::new("git");
+    command
+        .kill_on_drop(true)
+        .current_dir(scratch)
+        .args(["ls-remote", "--"])
+        .arg(url)
+        .args(&wanted);
+    let listing = build::run(without_credentials(&mut command), "git ls-remote")
+        .await
+        .with_context(|| format!("{url} is not a public Git repository, or was not reached"))?;
+    listed_commit(&String::from_utf8_lossy(&listing), &wanted).with_context(|| match git_ref {
+        Some(name) => format!("{url} has no branch or tag {name}"),
+        None => format!("{url} has no default branch"),
+    })
+}
+
+/// The refs `git ls-remote` is asked for, in the order they are taken: an
+/// annotated tag's commit is listed as `refs/tags/NAME^{}`.
+fn wanted_refs(git_ref: Option<&str>) -> Vec<String> {
+    match git_ref {
+        None => vec!["HEAD".to_owned()],
+        Some(name) => vec![
+            format!("refs/heads/{name}"),
+            format!("refs/tags/{name}^{{}}"),
+            format!("refs/tags/{name}"),
+        ],
+    }
+}
+
+/// The commit of the first of `wanted` that `listing`, `git ls-remote`'s
+/// output, names.
+fn listed_commit(listing: &str, wanted: &[String]) -> Option<String> {
+    let listed: Vec<(&str, &str)> = listing
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .collect();
+    wanted
+        .iter()
+        .find_map(|name| listed.iter().find(|(_, listed)| listed == name))
+        .map(|(commit, _)| (*commit).to_owned())
+        .filter(|commit| flake_ref::is_commit(commit))
 }
 
 async fn send(directory: &Path, grant_file: &Path) -> Result<Value> {
@@ -300,6 +410,68 @@ mod tests {
         assert!(!within_limit(0));
     }
 
+    #[test]
+    fn a_github_branch_is_pinned_to_the_commit_git_lists() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let branch = GithubBranch::parse("github:org/repo/main?dir=hosts").unwrap();
+        assert_eq!(
+            branch,
+            GithubBranch {
+                repository: "org/repo",
+                git_ref: Some("main"),
+                query: Some("dir=hosts"),
+            }
+        );
+        assert_eq!(branch.url(), "https://github.com/org/repo");
+        assert_eq!(
+            branch.at(commit),
+            format!("github:org/repo/{commit}?dir=hosts")
+        );
+        for default in ["github:org/repo", "github:org/repo/HEAD"] {
+            let branch = GithubBranch::parse(default).unwrap();
+            assert_eq!(branch.git_ref, None, "{default}");
+            assert_eq!(branch.at(commit), format!("github:org/repo/{commit}"));
+        }
+        // A commit, or another forge, is left to Nix.
+        assert_eq!(
+            GithubBranch::parse(&format!("github:org/repo/{commit}")),
+            None
+        );
+        assert_eq!(GithubBranch::parse("gitlab:org/repo/main"), None);
+        assert_eq!(
+            GithubBranch::parse("git+https://github.com/org/repo?ref=main"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_branch_is_taken_before_a_tag_and_a_tag_at_its_commit() {
+        let (branch, tag, peeled, light) = (
+            "a".repeat(40),
+            "b".repeat(40),
+            "c".repeat(40),
+            "d".repeat(40),
+        );
+        let listing = format!(
+            "{tag}\trefs/tags/v1\n{peeled}\trefs/tags/v1^{{}}\n{light}\trefs/tags/v2\n\
+             {branch}\trefs/heads/v1\n{branch}\tHEAD\n"
+        );
+        let commit = |name| listed_commit(&listing, &wanted_refs(name));
+        assert_eq!(commit(None), Some(branch.clone()));
+        assert_eq!(commit(Some("v1")), Some(branch.clone()));
+        assert_eq!(
+            listed_commit(
+                &listing.replace("refs/heads/v1", "refs/heads/x"),
+                &wanted_refs(Some("v1"))
+            ),
+            Some(peeled)
+        );
+        assert_eq!(commit(Some("v2")), Some(light));
+        assert_eq!(commit(Some("v3")), None);
+        // Only a full commit is taken.
+        assert_eq!(listed_commit("abc\tHEAD\n", &wanted_refs(None)), None);
+    }
+
     #[tokio::test]
     async fn fetch_refuses_a_local_reference_before_nix() {
         let out = tempfile::tempdir().unwrap();
@@ -357,8 +529,9 @@ mod native_tests {
         Ok(String::from_utf8(output)?.trim().to_owned())
     }
 
-    /// A Git repository with a flake on `main` and one without its lock
-    /// file on `unlocked`.
+    /// A Git repository with a flake on `main`, one without its lock file
+    /// on `unlocked`, and one with an input its lock file lacks on
+    /// `incomplete`.
     async fn fixture() -> Result<tempfile::TempDir> {
         let repository = tempfile::tempdir()?;
         let path = repository.path();
@@ -370,6 +543,15 @@ mod native_tests {
         git(path, &["checkout", "--quiet", "-b", "unlocked"]).await?;
         git(path, &["rm", "--quiet", "flake.lock"]).await?;
         git(path, &["commit", "--quiet", "-m", "no lock"]).await?;
+        git(path, &["checkout", "--quiet", "-b", "incomplete", "main"]).await?;
+        // An input Nix can fetch here, so only the lock file fails.
+        let incomplete = format!(
+            "{{\n  inputs.dep = {{ url = \"git+file://{}?ref=main\"; flake = false; }};\n  \
+             outputs = {{ self, ... }}: {{ nixosConfigurations = {{ }}; }};\n}}\n",
+            path.display()
+        );
+        std::fs::write(path.join("flake.nix"), incomplete)?;
+        git(path, &["commit", "--quiet", "-am", "an unlocked input"]).await?;
         git(path, &["checkout", "--quiet", "main"]).await?;
         Ok(repository)
     }
@@ -404,6 +586,53 @@ mod native_tests {
             fetch(&unlocked, &out.path().join("u.tar.zst"), true)
                 .await
                 .is_err()
+        );
+        // So does one whose flake.lock lacks an input: Nix refuses it.
+        let incomplete = format!("git+file://{}?ref=incomplete", path.display());
+        let error = fetch(&incomplete, &out.path().join("i.tar.zst"), true)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("nix flake metadata"),
+            "{error:#}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Git"]
+    async fn git_lists_a_branch_a_tag_and_the_default_branch() -> Result<()> {
+        let repository = fixture().await?;
+        let path = repository.path();
+        git(path, &["tag", "-a", "v1", "-m", "v1", "unlocked"]).await?;
+        let scratch = tempfile::tempdir()?;
+        let url = format!("file://{}", path.display());
+        let commit = |git_ref| remote_commit(&url, git_ref, scratch.path());
+        assert_eq!(
+            commit(None).await?,
+            git(path, &["rev-parse", "main"]).await?
+        );
+        assert_eq!(
+            commit(Some("incomplete")).await?,
+            git(path, &["rev-parse", "incomplete"]).await?
+        );
+        // An annotated tag is its commit, not the tag object.
+        assert_eq!(
+            commit(Some("v1")).await?,
+            git(path, &["rev-parse", "unlocked"]).await?
+        );
+        let error = commit(Some("missing")).await.unwrap_err();
+        assert!(
+            error.to_string().contains("has no branch or tag missing"),
+            "{error:#}"
+        );
+        let missing = format!("file://{}/missing", path.display());
+        let error = remote_commit(&missing, None, scratch.path())
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("is not a public Git repository"),
+            "{error:#}"
         );
         Ok(())
     }
