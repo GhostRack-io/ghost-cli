@@ -1846,6 +1846,7 @@ mod tests {
             lan_mesh_id: None,
             host_id: None,
             snapshot_reserve_percent: None,
+            snapshot_reserve_bytes: None,
         })
         .unwrap();
 

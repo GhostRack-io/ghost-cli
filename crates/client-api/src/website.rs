@@ -3583,6 +3583,11 @@ pub struct CreateInstanceRequest {
     /// no snapshots keeps none. A backend before it refuses the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_reserve_percent: Option<u8>,
+    /// Fixed snapshot reserve in bytes, in whole MiB, up to half the disk.
+    /// Zero keeps none. Cannot be combined with a percentage. The reserve
+    /// must leave room for the image, backup or clone (422 if it does not).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_reserve_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_option: Option<GatewayOfferSelection>,
 }
@@ -4352,6 +4357,10 @@ pub struct MoveInstanceRequest {
     /// it refuses the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_reserve_percent: Option<u8>,
+    /// Fixed snapshot reserve, as [`CreateInstanceRequest::snapshot_reserve_bytes`].
+    /// Omitting both reserve fields keeps the existing setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_reserve_bytes: Option<u64>,
 }
 
 /// The answer to a move (item 295b): its job, whose resource is the new
@@ -4418,6 +4427,10 @@ pub struct MovePreviewQuery {
     /// before it ignores it and previews the carried setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_reserve_percent: Option<u8>,
+    /// Fixed snapshot reserve, as [`CreateInstanceRequest::snapshot_reserve_bytes`].
+    /// Omitting both reserve fields keeps the existing setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_reserve_bytes: Option<u64>,
 }
 
 /// A size the instance can be upgraded to: a larger offering of its host.
@@ -4486,10 +4499,14 @@ pub struct ReinstallInstanceRequest {
     pub accept_forced_backup: bool,
     /// The snapshot reserve of the disk the reinstall makes, as
     /// [`CreateInstanceRequest::snapshot_reserve_percent`]. Absent keeps the
-    /// instance's setting: its percentage, or the default rule. A backend
+    /// instance's setting. A backend
     /// before it refuses the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_reserve_percent: Option<u8>,
+    /// Fixed snapshot reserve, as [`CreateInstanceRequest::snapshot_reserve_bytes`].
+    /// Omitting both reserve fields keeps the existing setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_reserve_bytes: Option<u64>,
 }
 
 /// Reset an instance's SSH access through cloud-init (`ResetInstanceAccess`): at the guest's next
@@ -5154,9 +5171,13 @@ pub struct InstanceView {
     pub snapshots_supported: bool,
     /// The renter's snapshot reserve in percent of the disk
     /// ([`CreateInstanceRequest::snapshot_reserve_percent`]); absent for the
-    /// platform's default rule, and from older backends.
+    /// platform's default rule or a fixed setting, and from older backends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_reserve_percent: Option<u8>,
+    /// The configured fixed snapshot reserve, in bytes. The actual reserve
+    /// is [`Self::snapshot_reserve_bytes`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_reserve_fixed_bytes: Option<u64>,
     /// The part of [`Self::root_disk_bytes`] kept for snapshots, which the
     /// guest does not see; 0 keeps none. Absent from older backends.
     #[serde(default, skip_serializing_if = "Option::is_none")]

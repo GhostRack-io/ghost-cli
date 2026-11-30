@@ -309,6 +309,7 @@ fn instance_fixture() -> InstanceView {
         bandwidth_limits: None,
         snapshots_supported: false,
         snapshot_reserve_percent: None,
+        snapshot_reserve_fixed_bytes: None,
         snapshot_reserve_bytes: None,
         disk_bytes: None,
         disk_used_bytes: None,

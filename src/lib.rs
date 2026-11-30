@@ -2044,10 +2044,14 @@ struct CreateInstanceArgs {
     #[arg(long, value_name = "LAN_MESH_ID")]
     lan_mesh: Option<Uuid>,
     /// The part of the disk kept for snapshots, in percent, 0 to 50: the
-    /// guest sees the rest, and 0 takes no snapshots. Without it, the
-    /// platform's default.
+    /// guest sees the rest, and 0 takes no snapshots. With neither
+    /// reserve flag, the platform sets the reserve.
     #[arg(long, value_name = "PERCENT", value_parser = clap::value_parser!(u8).range(0..=50))]
     snapshot_space: Option<u8>,
+    /// Fixed space for snapshots in whole MiB (such as 4GiB or 512MiB),
+    /// up to half the disk. Zero disables snapshots.
+    #[arg(long, value_name = "SIZE", value_parser = parse_snapshot_space_size, conflicts_with = "snapshot_space")]
+    snapshot_space_size: Option<u64>,
     /// One-time shell program run by cloud-init on first boot.
     #[arg(long)]
     startup_command: Option<String>,
@@ -2190,10 +2194,14 @@ struct ReinstallArgs {
     #[arg(long, value_parser = parse_hostname)]
     hostname: Option<String>,
     /// The part of the new disk kept for snapshots, in percent, 0 to 50:
-    /// the guest sees the rest, and 0 takes no snapshots. Without it, the
-    /// instance keeps its setting.
+    /// the guest sees the rest, and 0 takes no snapshots. With neither
+    /// reserve flag, the instance keeps its setting.
     #[arg(long, value_name = "PERCENT", value_parser = clap::value_parser!(u8).range(0..=50))]
     snapshot_space: Option<u8>,
+    /// Fixed space for snapshots in whole MiB (such as 4GiB or 512MiB),
+    /// up to half the disk. Zero disables snapshots.
+    #[arg(long, value_name = "SIZE", value_parser = parse_snapshot_space_size, conflicts_with = "snapshot_space")]
+    snapshot_space_size: Option<u64>,
     /// One-time shell program run by cloud-init on first boot.
     #[arg(long)]
     startup_command: Option<String>,
@@ -2405,9 +2413,14 @@ struct MoveArgs {
     host: Option<CloneHostArg>,
     /// The part of the moved instance's disk kept for snapshots, in
     /// percent, 0 to 50: the guest sees the rest, and 0 takes no
-    /// snapshots. Without it, the instance's setting, lowered to fit.
+    /// snapshots. With neither reserve flag, the instance keeps its
+    /// setting, lowered to fit.
     #[arg(long, value_name = "PERCENT", value_parser = clap::value_parser!(u8).range(0..=50))]
     snapshot_space: Option<u8>,
+    /// Fixed space for snapshots in whole MiB (such as 4GiB or 512MiB),
+    /// up to half the disk. Zero disables snapshots.
+    #[arg(long, value_name = "SIZE", value_parser = parse_snapshot_space_size, conflicts_with = "snapshot_space")]
+    snapshot_space_size: Option<u64>,
     /// Confirm the stop of the instance for the copy.
     #[arg(long)]
     yes: bool,
@@ -9413,6 +9426,7 @@ async fn approve_browser_operation(
                         tags: tags.unwrap_or_default(),
                         lan_mesh: lan_mesh_id,
                         snapshot_space: None,
+                        snapshot_space_size: None,
                         startup_command: None,
                         startup_command_file: None,
                         authorization_timeout_seconds: 300,
@@ -10401,6 +10415,7 @@ async fn execute_instance(
                 lan_mesh_id: args.lan_mesh,
                 host_id: None,
                 snapshot_reserve_percent: args.snapshot_space,
+                snapshot_reserve_bytes: args.snapshot_space_size,
             };
             let accepted = accepted_job(
                 api.write_retryable_answered(&CreateInstance, &request, &key)
@@ -10561,6 +10576,7 @@ async fn execute_instance(
                         startup_command,
                         accept_forced_backup: forced.is_some(),
                         snapshot_reserve_percent: args.snapshot_space,
+                        snapshot_reserve_bytes: args.snapshot_space_size,
                     },
                     &retried_by_id(args.mutation.key(), &args.instance_id, instance_id),
                 )
@@ -10800,6 +10816,7 @@ async fn execute_instance(
                     &args.offering,
                     args.host,
                     args.snapshot_space,
+                    args.snapshot_space_size,
                 )
                 .await?;
             }
@@ -10819,9 +10836,14 @@ async fn execute_instance(
                             Some(CloneHostArg::Other) => " --host other",
                             None => "",
                         },
-                        args.snapshot_space
-                            .map(|percent| format!(" --snapshot-space {percent}"))
-                            .unwrap_or_default()
+                        match (args.snapshot_space, args.snapshot_space_size) {
+                            (Some(percent), _) => format!(" --snapshot-space {percent}"),
+                            (_, Some(bytes)) if bytes.is_multiple_of(1 << 30) => {
+                                format!(" --snapshot-space-size {}GiB", bytes >> 30)
+                            }
+                            (_, Some(bytes)) => format!(" --snapshot-space-size {}MiB", bytes >> 20),
+                            _ => String::new(),
+                        }
                     ),
                 )
                 .row("Offering", Some(args.offering.clone()))
@@ -10836,6 +10858,7 @@ async fn execute_instance(
                         offering_id: args.offering.clone(),
                         host: args.host.map(CloneHost::from),
                         snapshot_reserve_percent: args.snapshot_space,
+                        snapshot_reserve_bytes: args.snapshot_space_size,
                     },
                     &retried_by_id(args.mutation.key(), &args.instance_id, instance_id),
                 )
@@ -14345,13 +14368,13 @@ const MOVE_NEW_IDENTITY: &str = "The guest's hostname and the network settings c
 
 /// What a move of `instance` to `offering` changes: the host it goes to,
 /// its size and its price, that it gets a new ID, the snapshot space it
-/// gets (`named`: the percentage the move names, item 340), and what a new
+/// gets (`named`: whether the move names an explicit reserve), and what a new
 /// identity of its guest changes (`keeps_identity` false).
 fn move_quote(
     instance: &InstanceView,
     offering: &OfferingView,
     preview: &InstanceMovePreview,
-    named: Option<u8>,
+    named: bool,
     colors: bool,
 ) -> Vec<String> {
     let keeps_identity = preview.keeps_guest_identity;
@@ -14422,12 +14445,12 @@ fn move_quote(
 }
 
 /// The snapshot space the moved instance gets, as the preview read it
-/// (item 295c), with `named` the percentage the move names (item 340), which
-/// is never lowered. Nothing when the instance has asked for none.
+/// (item 295c). An explicit reserve is never lowered. An explicit zero
+/// needs no line.
 fn move_snapshot_space(
     instance: &InstanceView,
     preview: &InstanceMovePreview,
-    named: Option<u8>,
+    named: bool,
 ) -> Option<String> {
     if !preview.snapshots_supported {
         return Some("The host takes no snapshots.".to_owned());
@@ -14443,7 +14466,7 @@ fn move_snapshot_space(
     } else {
         gib_text(preview.snapshot_reserve_bytes).replace('\u{a0}', " ")
     };
-    Some(if preview.snapshot_reserve_lowered && named.is_none() {
+    Some(if preview.snapshot_reserve_lowered && !named {
         match instance.snapshot_reserve_percent {
             Some(percent) => format!("Snapshot space: {size}, lowered from {percent} % to fit."),
             None => format!("Snapshot space: {size}, lowered to fit."),
@@ -14462,6 +14485,7 @@ async fn quote_move(
     offering_id: &str,
     host: Option<CloneHostArg>,
     snapshot_space: Option<u8>,
+    snapshot_space_size: Option<u64>,
 ) -> anyhow::Result<()> {
     let colors = Terminal::stderr().colors;
     let read = async {
@@ -14490,6 +14514,10 @@ async fn quote_move(
             url.query_pairs_mut()
                 .append_pair("snapshot_reserve_percent", &percent.to_string());
         }
+        if let Some(bytes) = snapshot_space_size {
+            url.query_pairs_mut()
+                .append_pair("snapshot_reserve_bytes", &bytes.to_string());
+        }
         let preview: InstanceMovePreview = api
             .read(
                 &GetInstanceMovePreview { instance_id },
@@ -14500,7 +14528,8 @@ async fn quote_move(
     };
     match read.await {
         Ok((instance, offering, preview)) => {
-            for line in move_quote(&instance, &offering, &preview, snapshot_space, colors) {
+            let named = snapshot_space.is_some() || snapshot_space_size.is_some();
+            for line in move_quote(&instance, &offering, &preview, named, colors) {
                 notice(&line);
             }
             notice("");
@@ -16832,6 +16861,18 @@ fn parse_provider(value: &str) -> Result<ProviderReference, String> {
 /// `512MiB` or `1.5TiB`, in any case; `M`, `G` and `T` stand for MiB, GiB
 /// and TiB, and a bare number is GiB.
 fn parse_size(value: &str) -> Result<u64, String> {
+    parse_binary_size(value, false)
+}
+
+fn parse_snapshot_space_size(value: &str) -> Result<u64, String> {
+    let bytes = parse_binary_size(value, true)?;
+    if i64::try_from(bytes).is_err() {
+        return Err("snapshot space exceeds the signed 64-bit byte range".to_owned());
+    }
+    Ok(bytes)
+}
+
+fn parse_binary_size(value: &str, whole_mib: bool) -> Result<u64, String> {
     const UNITS: [(&str, u32); 5] = [("b", 0), ("k", 10), ("m", 20), ("g", 30), ("t", 40)];
     let invalid = || {
         format!("{value} is not a size; write one such as 4GiB or 4G, 512MiB or 512M, 1TiB or 1T")
@@ -16871,10 +16912,16 @@ fn parse_size(value: &str) -> Result<u64, String> {
     let scale = 10_u128
         .checked_pow(u32::try_from(fraction.len()).map_err(|_| invalid())?)
         .ok_or_else(invalid)?;
-    let bytes = (parse(whole)? * scale + parse(fraction)?)
-        .checked_mul(1_u128 << shift)
-        .ok_or_else(invalid)?
-        / scale;
+    let fraction = parse(fraction)?;
+    let scaled_bytes = parse(whole)?
+        .checked_mul(scale)
+        .and_then(|whole| whole.checked_add(fraction))
+        .and_then(|number| number.checked_mul(1_u128 << shift))
+        .ok_or_else(invalid)?;
+    let bytes = scaled_bytes / scale;
+    if whole_mib && (!scaled_bytes.is_multiple_of(scale) || !bytes.is_multiple_of(1 << 20)) {
+        return Err("snapshot space must be a whole number of MiB".to_owned());
+    }
     u64::try_from(bytes).map_err(|_| invalid())
 }
 
@@ -21009,6 +21056,7 @@ mod tests {
             bandwidth_limits: None,
             snapshots_supported: false,
             snapshot_reserve_percent: None,
+            snapshot_reserve_fixed_bytes: None,
             snapshot_reserve_bytes: None,
             disk_bytes: None,
             disk_used_bytes: None,
@@ -21408,6 +21456,7 @@ mod tests {
             ssh_key_ids: Some(Vec::new()),
             accept_forced_backup: true,
             snapshot_reserve_percent: None,
+            snapshot_reserve_bytes: None,
         };
         let intent = |started_job_id, completed_job_id| {
             serde_json::to_string(&BrowserOperationView {
@@ -24705,8 +24754,11 @@ mod tests {
             arguments.extend_from_slice(confirm);
             account_command(&url, &seed, &arguments)
         };
-        for _ in 0..2 {
-            let result = execute(&reinstall(&["--yes"])).await.unwrap();
+        for args in [
+            &["--yes"][..],
+            &["--yes", "--snapshot-space-size", "512MiB"],
+        ] {
+            let result = execute(&reinstall(args)).await.unwrap();
             assert_eq!(result["job_id"], job_id.to_string());
         }
         let refused = execute(&reinstall(&[])).await.unwrap_err().to_string();
@@ -24724,6 +24776,12 @@ mod tests {
             request_lines(&received),
             [&*read, &post, &read, &post, &read, "GET /v1/catalog/images"]
         );
+        let requests = received.lock().unwrap();
+        let default: Value = serde_json::from_slice(&requests[1].1).unwrap();
+        assert!(default.get("snapshot_reserve_bytes").is_none());
+        let fixed: Value = serde_json::from_slice(&requests[3].1).unwrap();
+        assert_eq!(fixed["snapshot_reserve_bytes"], 512_u64 << 20);
+        assert!(fixed.get("snapshot_reserve_percent").is_none());
     }
 
     /// Without --yes, the reinstall of an older instance names the backup
@@ -29803,6 +29861,7 @@ mod tests {
             (202, accepted.to_string()),
             (202, accepted.to_string()),
             (202, accepted.to_string()),
+            (202, accepted.to_string()),
         ])
         .await;
         let mesh_text = mesh.to_string();
@@ -29821,6 +29880,7 @@ mod tests {
             &["--lan-mesh", &mesh_text][..],
             &[],
             &["--snapshot-space", "20"],
+            &["--snapshot-space-size", "4GiB"],
         ] {
             execute(&account_command(&url, &seed, &[&base[..], extra].concat()))
                 .await
@@ -29842,6 +29902,20 @@ mod tests {
             bodies[1]
         );
         assert_eq!(bodies[2]["snapshot_reserve_percent"], 20);
+        assert!(bodies[2].get("snapshot_reserve_bytes").is_none());
+        assert!(bodies[3].get("snapshot_reserve_percent").is_none());
+        assert_eq!(bodies[3]["snapshot_reserve_bytes"], 4_u64 << 30);
+        assert!(
+            Cli::try_parse_from(
+                [
+                    &["ghost"][..],
+                    &base,
+                    &["--snapshot-space", "20", "--snapshot-space-size", "4GiB"]
+                ]
+                .concat()
+            )
+            .is_err()
+        );
         for (space, ok) in [("0", true), ("50", true), ("51", false)] {
             let parsed = Cli::try_parse_from([
                 "ghost",
@@ -29855,6 +29929,39 @@ mod tests {
             ]);
             assert_eq!(parsed.is_ok(), ok, "{space}");
         }
+    }
+
+    #[test]
+    fn snapshot_space_sizes_are_whole_mib_and_signed_bytes() {
+        for (text, bytes) in [
+            ("0", 0),
+            ("4", 4 << 30),
+            ("4GiB", 4 << 30),
+            ("512MiB", 512 << 20),
+        ] {
+            assert_eq!(parse_snapshot_space_size(text), Ok(bytes), "{text}");
+        }
+        for invalid in [
+            "-1GiB",
+            "0.1MiB",
+            "1048576.5b",
+            "8589934592GiB",
+            "340282366920938463463374607431768211455.5TiB",
+        ] {
+            assert!(parse_snapshot_space_size(invalid).is_err(), "{invalid}");
+        }
+        let base = [
+            "ghost",
+            "instance",
+            "reinstall",
+            "vm",
+            "--image",
+            "debian-13",
+        ];
+        let fixed = ["--snapshot-space-size", "512MiB"];
+        let percent = ["--snapshot-space", "50"];
+        assert!(Cli::try_parse_from([&base[..], &fixed].concat()).is_ok());
+        assert!(Cli::try_parse_from([&base[..], &fixed, &percent].concat()).is_err());
     }
 
     /// `instance create --container` sends the image and every override,
@@ -30864,7 +30971,7 @@ mod tests {
         };
         let mut instance = quoted_instance(false);
         let line = |instance: &InstanceView, preview: &InstanceMovePreview| {
-            move_snapshot_space(instance, preview, None)
+            move_snapshot_space(instance, preview, false)
         };
         let gib = 1_u64 << 30;
         assert_eq!(
@@ -30892,7 +30999,7 @@ mod tests {
                 &preview(json!({"snapshots_supported": true,
                 "snapshot_reserve_bytes": 4 * gib, "snapshot_reserve_percent": 10,
                 "snapshot_reserve_lowered": true})),
-                Some(10)
+                true
             ),
             Some("Snapshot space: 4 GiB.".to_owned())
         );
@@ -31773,73 +31880,66 @@ mod tests {
         );
         let body: Value = serde_json::from_slice(&received.lock().unwrap()[3].1).unwrap();
         assert_eq!(body, json!({"offering_id": "of2_there", "host": "same"}));
-        // A move that names its snapshot space (item 340): the preview, the
-        // command to go ahead and the write carry it.
-        let (url, received) = canned_server(vec![
-            (200, instance.clone()),
-            (200, offering.clone()),
-            (200, preview.clone()),
-        ])
-        .await;
-        let error = execute(&account_command(
-            &url,
-            &seed,
-            &[
+        // The preview, confirmation command and mutation carry the same reserve.
+        for (flag, value, reproduced, field, sent) in [
+            ("--snapshot-space", "5", "5", "snapshot_reserve_percent", 5),
+            (
+                "--snapshot-space-size",
+                "4GiB",
+                "4GiB",
+                "snapshot_reserve_bytes",
+                4_u64 << 30,
+            ),
+        ] {
+            let move_args = [
                 "instance",
                 "move",
                 &id,
                 "--offering",
                 "of2_there",
-                "--snapshot-space",
-                "5",
-            ],
-        ))
-        .await
-        .unwrap_err();
-        let sentence = &error
-            .downcast_ref::<Confirmation>()
-            .expect("a confirmation")
-            .sentence;
-        assert!(
-            sentence.contains(&format!(
-                "To move: ghost instance move {id} --offering of2_there --snapshot-space 5 --yes"
-            )),
-            "{sentence}"
-        );
-        assert_eq!(
-            request_lines(&received)[2],
-            format!(
-                "GET /v1/instances/{id}/move-preview?offering_id=of2_there&snapshot_reserve_percent=5"
-            )
-        );
-        let (url, received) = canned_server(vec![
-            (200, instance.clone()),
-            (200, offering.clone()),
-            (200, preview.clone()),
-            (200, accepted.clone()),
-        ])
-        .await;
-        execute(&account_command(
-            &url,
-            &seed,
-            &[
-                "instance",
-                "move",
-                &id,
-                "--offering",
-                "of2_there",
-                "--snapshot-space",
-                "5",
-                "--yes",
-            ],
-        ))
-        .await
-        .unwrap();
-        let body: Value = serde_json::from_slice(&received.lock().unwrap()[3].1).unwrap();
-        assert_eq!(
-            body,
-            json!({"offering_id": "of2_there", "snapshot_reserve_percent": 5})
-        );
+                flag,
+                value,
+            ];
+            let query =
+                format!("GET /v1/instances/{id}/move-preview?offering_id=of2_there&{field}={sent}");
+            let (url, received) = canned_server(vec![
+                (200, instance.clone()),
+                (200, offering.clone()),
+                (200, preview.clone()),
+            ])
+            .await;
+            let error = execute(&account_command(&url, &seed, &move_args))
+                .await
+                .unwrap_err();
+            let sentence = &error
+                .downcast_ref::<Confirmation>()
+                .expect("a confirmation")
+                .sentence;
+            assert!(
+                sentence.contains(&format!(
+                    "To move: ghost instance move {id} --offering of2_there {flag} {reproduced} --yes"
+                )),
+                "{sentence}"
+            );
+            assert_eq!(request_lines(&received)[2], query);
+            let (url, received) = canned_server(vec![
+                (200, instance.clone()),
+                (200, offering.clone()),
+                (200, preview.clone()),
+                (200, accepted.clone()),
+            ])
+            .await;
+            execute(&account_command(
+                &url,
+                &seed,
+                &[&move_args[..], &["--yes"]].concat(),
+            ))
+            .await
+            .unwrap();
+            assert_eq!(request_lines(&received)[2], query);
+            let body: Value = serde_json::from_slice(&received.lock().unwrap()[3].1).unwrap();
+            assert_eq!(body, json!({"offering_id": "of2_there", (field): sent}));
+        }
         assert!(
             Cli::try_parse_from([
                 "ghost",
