@@ -1,5 +1,7 @@
 mod archive;
 mod build;
+mod builder;
+mod remote;
 
 use std::{path::PathBuf, time::Duration};
 
@@ -7,6 +9,7 @@ use anyhow::{Context as _, Result, ensure};
 use clap::{Args, Subcommand};
 use ghostrack_client_api::{
     api::CreateInstanceSnapshot,
+    flake_ref,
     website::{CreateInstanceSnapshotRequest, JobAccepted, JobState},
 };
 use reqwest::{Client, Url, redirect};
@@ -24,12 +27,22 @@ use crate::{
 
 #[derive(Subcommand)]
 pub(crate) enum NixosCommand {
-    /// Compare a locked local build with the instance's active system.
-    Diff(BuildArgs),
-    /// Upload a locked local build and deploy its generation.
+    /// Compare a build made on this machine with the instance's active
+    /// system. It always builds locally.
+    Diff(FlakeArgs),
+    /// Build on a GhostRack builder (or here with --local) and deploy the
+    /// generation.
     Deploy {
         #[command(flatten)]
         build: BuildArgs,
+        /// Build on a GhostRack builder: the default.
+        #[arg(long, hide = true)]
+        remote: bool,
+        /// Build on this machine and upload the generation.
+        #[arg(long, conflicts_with_all = ["remote", "tier", "max_time", "flake_ref"])]
+        local: bool,
+        #[command(flatten)]
+        remote_args: remote::RemoteArgs,
         /// Take and wait for an instance disk snapshot before queueing the deploy.
         #[arg(long)]
         snapshot: bool,
@@ -59,18 +72,94 @@ pub(crate) enum NixosCommand {
         /// Job ID returned when the deployment was queued.
         job: Uuid,
     },
+    /// Build on a GhostRack builder and keep the generation in the
+    /// instance's cache.
+    Build {
+        #[command(flatten)]
+        build: BuildArgs,
+        #[command(flatten)]
+        remote: remote::RemoteArgs,
+        /// Signed request key. Generated when omitted.
+        #[arg(long, value_parser = parse_idempotency_key)]
+        idempotency_key: Option<String>,
+        /// Maximum time to follow the build. Use 0 to print its receipt.
+        #[arg(long, default_value_t = 10_800, value_parser = clap::value_parser!(u64).range(0..=50_400))]
+        wait_seconds: u64,
+    },
+    /// End a remote build. The seconds it used are charged.
+    Cancel {
+        /// ID of the build.
+        build: Uuid,
+    },
+    /// Show or set the providers remote builds may run on.
+    Providers {
+        /// Provider IDs, comma-separated.
+        #[arg(long, value_delimiter = ',', conflicts_with = "clear")]
+        set: Option<Vec<Uuid>>,
+        /// Allow any provider.
+        #[arg(long)]
+        clear: bool,
+    },
+    /// A remote build's steps on its builder.
+    #[command(hide = true, version)]
+    Builder {
+        #[command(subcommand)]
+        command: builder::BuilderCommand,
+    },
+}
+
+#[derive(Args)]
+pub(crate) struct FlakeArgs {
+    /// ID of the GhostRack NixOS instance.
+    instance: Uuid,
+    /// Local directory with flake.nix and flake.lock; DIR#NAME names the
+    /// configuration.
+    #[arg(long, default_value = ".")]
+    flake: String,
+    /// Name under nixosConfigurations. Without it, the flake's only one.
+    #[arg(long)]
+    configuration: Option<String>,
 }
 
 #[derive(Args)]
 pub(crate) struct BuildArgs {
-    /// ID of the GhostRack NixOS instance.
-    instance: Uuid,
-    /// Local directory with flake.nix and flake.lock.
-    #[arg(long, default_value = ".")]
-    flake: PathBuf,
-    /// Name under nixosConfigurations.
-    #[arg(long)]
-    configuration: String,
+    #[command(flatten)]
+    flake: FlakeArgs,
+    /// A public hosted flake the builder fetches: github:OWNER/REPO[/REV]#NAME,
+    /// or gitlab:, sourcehut: or git+https: with #NAME.
+    #[arg(long, conflicts_with = "flake")]
+    flake_ref: Option<String>,
+}
+
+/// A local flake directory and the configuration named for it, if any.
+pub(super) struct LocalFlake {
+    pub instance: Uuid,
+    pub directory: PathBuf,
+    pub configuration: Option<String>,
+}
+
+impl FlakeArgs {
+    /// The directory and the configuration `--flake DIR#NAME` and
+    /// `--configuration` name; refused when they name two.
+    pub(super) fn local(&self) -> Result<LocalFlake> {
+        let (directory, named) = flake_ref::split_configuration(&self.flake);
+        let configuration = one_configuration(named, self.configuration.as_deref())?;
+        Ok(LocalFlake {
+            instance: self.instance,
+            directory: PathBuf::from(if directory.is_empty() { "." } else { directory }),
+            configuration,
+        })
+    }
+}
+
+/// The configuration a `#NAME` and a `--configuration` name together.
+fn one_configuration(fragment: Option<&str>, option: Option<&str>) -> Result<Option<String>> {
+    match (fragment, option) {
+        (Some(fragment), Some(option)) if fragment != option => {
+            anyhow::bail!("#{fragment} and --configuration {option} name two configurations")
+        }
+        (fragment, option) => Ok(fragment.or(option).map(str::to_owned)),
+    }
 }
 
 #[derive(Args)]
@@ -106,19 +195,28 @@ async fn active(api: &ApiClient, instance: Uuid) -> Result<Active> {
 pub(crate) async fn execute(api: &ApiClient, command: &NixosCommand) -> Result<Value> {
     match command {
         NixosCommand::Diff(args) => {
-            let prior = active(api, args.instance).await?;
-            let candidate = build::local(args).await?;
+            let local = args.local()?;
+            let prior = active(api, local.instance).await?;
+            let (locked, name) = build::resolve(&local).await?;
+            let candidate = build::local(locked, &name).await?;
             let mut result =
-                build::diff(api, args.instance, prior.root_path.as_deref(), &candidate).await?;
+                build::diff(api, local.instance, prior.root_path.as_deref(), &candidate).await?;
             result["reconciliation_gap"] = json!(prior.reconciliation_gap);
             Ok(result)
         }
         NixosCommand::Deploy {
             build,
+            // Building remotely is the default; the flag stays for scripts.
+            remote: _,
+            local,
+            remote_args,
             snapshot,
             health,
             queue,
-        } => deploy(api, build, *snapshot, health.as_deref(), queue).await,
+        } => {
+            let remote = (!*local).then_some(remote_args);
+            deploy(api, build, remote, *snapshot, health.as_deref(), queue).await
+        }
         NixosCommand::Rollback {
             instance,
             generation,
@@ -133,17 +231,39 @@ pub(crate) async fn execute(api: &ApiClient, command: &NixosCommand) -> Result<V
             queue_job(api, *instance, "rollback", &body, queue, &queue_key(queue)).await
         }
         NixosCommand::Status { instance, job } => status(api, *instance, *job).await,
+        NixosCommand::Build {
+            build,
+            remote,
+            idempotency_key,
+            wait_seconds,
+        } => {
+            let key = idempotency_key
+                .clone()
+                .unwrap_or_else(fresh_idempotency_key);
+            let wait = Some(Duration::from_secs(*wait_seconds));
+            match remote::build(api, build, remote, &key, wait).await?.0 {
+                remote::Outcome::Done(status) => Ok(status.receipt()),
+                remote::Outcome::Running(receipt) => Ok(receipt),
+            }
+        }
+        NixosCommand::Cancel { build } => remote::cancel(api, *build).await,
+        NixosCommand::Providers { set, clear } => {
+            remote::providers(api, set.as_deref(), *clear).await
+        }
+        NixosCommand::Builder { command } => builder::execute(command).await,
     }
 }
 
 async fn deploy(
     api: &ApiClient,
     args: &BuildArgs,
+    remote: Option<&remote::RemoteArgs>,
     snapshot: bool,
     health: Option<&std::path::Path>,
     queue: &QueueArgs,
 ) -> Result<Value> {
-    let prior = active(api, args.instance).await?;
+    let instance = args.flake.instance;
+    let prior = active(api, instance).await?;
     if let Some(job) = prior.unsettled_job_id {
         anyhow::bail!("deployment {job} is still unsettled");
     }
@@ -151,22 +271,55 @@ async fn deploy(
         Some(path) => read_health(path).await?,
         None => json!({}),
     };
-    let candidate = build::local(args).await?;
     let key = queue_key(queue);
+    let (generation, revision) = match remote {
+        // Built on a builder, its generation already in the cache.
+        Some(remote) => match remote::build(api, args, remote, &key, None).await? {
+            (remote::Outcome::Done(status), revision) => (status.generation_id, revision),
+            (remote::Outcome::Running(_), _) => {
+                anyhow::bail!("the remote build did not end")
+            }
+        },
+        None => upload_local(api, &args.flake.local()?, &key).await?,
+    };
+    let snapshot_id = if snapshot {
+        Some(create_snapshot(api, instance, &key).await?)
+    } else {
+        None
+    };
+    let body = json!({
+        "generation_id": generation,
+        "expected_active_generation_id": prior.last_safe_generation_id.or(prior.generation_id),
+        "snapshot_id": snapshot_id,
+        "flake_revision": revision,
+        "health": health,
+    });
+    queue_job(api, instance, "deploy", &body, queue, &key).await
+}
+
+/// Build `args` here and upload its generation: its ID and the flake's
+/// revision.
+async fn upload_local(
+    api: &ApiClient,
+    args: &LocalFlake,
+    key: &str,
+) -> Result<(Uuid, Option<String>)> {
+    let (locked, name) = build::resolve(args).await?;
+    let candidate = build::local(locked, &name).await?;
     let digest = Sha256::digest(format!(
         "ghostrack/nixos/generation/v1/{}/{key}",
         args.instance
     ));
     let generation = uuid::Builder::from_random_bytes(digest[..16].try_into()?).into_uuid();
     let client = client()?;
-    let archive = archive::prepare(&client, &candidate, &key).await?;
+    let archive = archive::prepare(&client, &candidate, key).await?;
     let body = json!({
         "generation_id": generation,
         "root_path": candidate.root,
         "manifest_sha256": archive.manifest_sha256,
         "source_sha256": archive.source_sha256,
     });
-    let register_key = derived_key("upload", &key);
+    let register_key = derived_key("upload", key);
     app_mutation(
         api,
         &format!("/cache/instances/{}/uploads", args.instance),
@@ -175,19 +328,7 @@ async fn deploy(
     )
     .await?;
     archive.upload(api, &client, generation).await?;
-    let snapshot_id = if snapshot {
-        Some(create_snapshot(api, args.instance, &key).await?)
-    } else {
-        None
-    };
-    let body = json!({
-        "generation_id": generation,
-        "expected_active_generation_id": prior.last_safe_generation_id.or(prior.generation_id),
-        "snapshot_id": snapshot_id,
-        "flake_revision": candidate.revision,
-        "health": health,
-    });
-    queue_job(api, args.instance, "deploy", &body, queue, &key).await
+    Ok((generation, candidate.revision))
 }
 
 async fn read_health(path: &std::path::Path) -> Result<Value> {
@@ -372,7 +513,86 @@ fn password<'de, D: serde::Deserializer<'de>>(
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser as _;
+
     use super::*;
+
+    #[derive(clap::Parser)]
+    struct Probe {
+        #[command(subcommand)]
+        command: NixosCommand,
+    }
+
+    const INSTANCE: &str = "0199a0b0-0000-7000-8000-000000000001";
+
+    fn parse(args: &[&str]) -> Result<NixosCommand, clap::Error> {
+        Probe::try_parse_from(["nixos"].iter().chain(args)).map(|probe| probe.command)
+    }
+
+    #[test]
+    fn deploy_builds_remotely_unless_local() {
+        let Ok(NixosCommand::Deploy { local, build, .. }) = parse(&["deploy", INSTANCE]) else {
+            panic!("deploy parses");
+        };
+        assert!(!local);
+        assert_eq!(build.flake.flake, ".");
+        assert!(build.flake.configuration.is_none() && build.flake_ref.is_none());
+        // --remote stays accepted.
+        assert!(matches!(
+            parse(&["deploy", INSTANCE, "--remote", "--tier", "4k"]),
+            Ok(NixosCommand::Deploy { local: false, .. })
+        ));
+        assert!(matches!(
+            parse(&["deploy", INSTANCE, "--local", "--flake", "./site#web"]),
+            Ok(NixosCommand::Deploy { local: true, .. })
+        ));
+        for refused in [
+            &["--local", "--tier", "4k"][..],
+            &["--local", "--max-time", "30"],
+            &["--local", "--flake-ref", "github:org/repo#web"],
+        ] {
+            let mut args = vec!["deploy", INSTANCE];
+            args.extend_from_slice(refused);
+            assert!(parse(&args).is_err(), "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn a_hosted_flake_excludes_a_local_directory() {
+        for command in ["build", "deploy"] {
+            assert!(
+                parse(&[
+                    command,
+                    INSTANCE,
+                    "--flake",
+                    "./site",
+                    "--flake-ref",
+                    "github:o/r#web"
+                ])
+                .is_err()
+            );
+            assert!(parse(&[command, INSTANCE, "--flake-ref", "github:o/r#web"]).is_ok());
+        }
+        // Diff builds here: no hosted flake.
+        assert!(parse(&["diff", INSTANCE, "--flake-ref", "github:o/r#web"]).is_err());
+    }
+
+    #[test]
+    fn a_local_directory_names_its_configuration_once() {
+        let args = |flake: &str, configuration: Option<&str>| FlakeArgs {
+            instance: Uuid::nil(),
+            flake: flake.into(),
+            configuration: configuration.map(str::to_owned),
+        };
+        let local = args("./site#web", None).local().unwrap();
+        assert_eq!(local.directory, PathBuf::from("./site"));
+        assert_eq!(local.configuration.as_deref(), Some("web"));
+        let local = args("#web", Some("web")).local().unwrap();
+        assert_eq!(local.directory, PathBuf::from("."));
+        let local = args(".", None).local().unwrap();
+        assert_eq!(local.configuration, None);
+        assert!(args("./site#a", Some("b")).local().is_err());
+    }
 
     #[tokio::test]
     async fn a_nixos_deployment_wait_retries_replica_lag_and_prints_a_settled_failure() {
