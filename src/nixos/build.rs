@@ -108,7 +108,7 @@ const LOCK_FLAGS: [&str; 3] = [
 ];
 
 /// What a local flake needs and Nix is not there.
-pub(super) const NO_NIX: &str = "Nix was not found: a local flake needs it, also with --local; --flake-ref builds a hosted flake without it";
+pub(super) const NO_NIX: &str = "Nix was not found: a local flake needs it (also --local); --flake-ref builds a hosted flake without it";
 
 /// Fail with [`NO_NIX`] when `program` (Nix) cannot be started.
 pub(super) async fn ensure_nix(program: &str) -> Result<()> {
