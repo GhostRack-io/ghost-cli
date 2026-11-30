@@ -65,3 +65,26 @@ jobs:
           done
           ln -s /bin/sh "$tmp/bin/git"
           test "$(PATH="$tmp/bin" "$ghost" check-path git)" = "$tmp/bin/git"
+
+          cat > "$tmp/bin/ghost-run-tool" <<'SH'
+          #!/bin/sh
+          exec "$@"
+          SH
+          chmod +x "$tmp/bin/ghost-run-tool"
+
+          cat > "$tmp/ssh_config" <<'SSH'
+          IgnoreUnknown UseKeychain
+          Host ghost-smoke
+            HostName 127.0.0.1
+            UseKeychain yes
+          SSH
+          PATH="$tmp/bin" "$ghost" run-tool ssh -G -F "$tmp/ssh_config" -T ghost-smoke |
+            grep -Fx 'hostname 127.0.0.1'
+
+          mkdir "$tmp/archive-input" "$tmp/archive-output"
+          printf '%s\n' 'Ghost CLI archive smoke test' > "$tmp/archive-input/fixture"
+          PATH="$tmp/bin" "$ghost" run-tool tar --sort=name --format=gnu --zstd \
+            -C "$tmp/archive-input" -cf "$tmp/fixture.tar.zst" .
+          PATH="$tmp/bin" "$ghost" run-tool tar --zstd \
+            -C "$tmp/archive-output" -xf "$tmp/fixture.tar.zst"
+          cmp "$tmp/archive-input/fixture" "$tmp/archive-output/fixture"

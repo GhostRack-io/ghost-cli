@@ -20,6 +20,11 @@ nix run github:GhostRack-io/ghost-cli#cli -- --help
 Nix builds from source. To pin a release that includes the Nix package, add
 its tag before `#cli`, as in `github:GhostRack-io/ghost-cli/<tag>#cli`.
 
+The Nix package uses portable OpenSSH. On macOS, if your SSH configuration
+uses Apple's `UseKeychain` option, add `IgnoreUnknown UseKeychain` at the top
+of `~/.ssh/config`, before any `UseKeychain` directive. Keys already loaded
+into your SSH agent work as usual. See [Apple's OpenSSH configuration note](https://developer.apple.com/library/archive/technotes/tn2449/_index.html).
+
 ## Releases
 
 Download native packages from [GitHub Releases](https://github.com/GhostRack-io/ghost-cli/releases/latest)
