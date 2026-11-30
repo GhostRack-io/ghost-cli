@@ -3609,6 +3609,9 @@ pub enum InstanceSource {
         billing_authorization: Option<BillingAuthorization>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         accepted_charge: Option<AcceptedCharge>,
+        /// The caller can authorize a local restore with its recovery key.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        supports_key_rewrap: bool,
     },
     /// A clone of the account's instance `instance_id` on its own host
     /// (item 317a) or on another host of its LAN mesh (item 295a): the new
@@ -8622,6 +8625,9 @@ pub struct RestoreBackupRequest {
     /// [`DeletionSafetyView::restore_without_backup_days`] takes none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub accept_forced_backup: bool,
+    /// The caller can authorize a local restore with its recovery key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_key_rewrap: bool,
 }
 
 /// A download of a hosted backup, which costs what its restore costs and
@@ -9143,10 +9149,13 @@ pub struct BackupView {
     /// (`sort=cost`), and the website and the CLI show no cost for it.
     #[serde(default)]
     pub storage_cost_microusd_per_month: Option<u64>,
-    /// Unpadded base64url SHA-256 fingerprint for hosted backup recovery.
+    /// Unpadded base64url SHA-256 fingerprint of the backup recovery key.
     pub recipient_key_fingerprint: Option<String>,
     /// Unpadded base64url HPKE-wrapped per-backup data key.
     pub wrapped_data_key: Option<String>,
+    /// A local backup needs the renter to rewrap its data key for this restore.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restore_key_rewrap_required: bool,
     pub created_at: DateTime<Utc>,
     pub completed_at: Option<DateTime<Utc>>,
     /// The host a local backup is stored on, which an instance created from

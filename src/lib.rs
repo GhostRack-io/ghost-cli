@@ -9335,21 +9335,19 @@ async fn approve_browser_operation(
         {
             let backup: BackupView = api.read(&GetBackup { backup_id }, "").await?;
             // If the CLI exited after rewrapping, the durable job already owns its key.
-            if backup.destination == BackupDestinationKind::GigahostS3
-                && job.steps.iter().any(|step| {
-                    step.step_key == "await_restore_authorization"
-                        && step.state != ghostrack_client_api::website::JobStepState::Succeeded
-                })
-            {
+            if job.steps.iter().any(|step| {
+                step.step_key == "await_restore_authorization"
+                    && step.state != ghostrack_client_api::website::JobStepState::Succeeded
+            }) {
                 let key = mutation.key();
-                let (_, recovery) = backup_restore_credentials(cli, &backup, &key.key)?;
-                authorize_hosted_restore(
+                let recovery = backup_recovery_key(cli, &backup)?;
+                authorize_backup_restore(
                     api,
-                    HostedRestoreAuthorization {
+                    RestoreAuthorization {
                         destination_instance_id,
                         backup: &backup,
                         accepted: &accepted,
-                        recovery: recovery.as_ref().context("restore recovery key missing")?,
+                        recovery: &recovery,
                         idempotency_key: &key.key,
                         poll_seconds: 2,
                         timeout_seconds: 300,
@@ -10298,7 +10296,7 @@ async fn execute_instance(
                 );
             }
             let key = args.mutation.key();
-            let mut hosted_recovery = None;
+            let mut restore_recovery = None;
             let mut selected_backup = None;
             let source = if let Some(image) = &args.image {
                 Some(InstanceSource::Image {
@@ -10308,9 +10306,11 @@ async fn execute_instance(
                 let backup: BackupView = api.read(&GetBackup { backup_id }, "").await?;
                 ensure_backup_available(&backup, "used to create an instance")?;
                 let (authorization, recovery) = backup_restore_credentials(cli, &backup, &key.key)?;
-                hosted_recovery = recovery;
+                restore_recovery = recovery;
+                let supports_key_rewrap = backup.restore_key_rewrap_required;
                 selected_backup = Some(backup);
                 Some(InstanceSource::Backup {
+                    supports_key_rewrap,
                     backup_id,
                     billing_authorization: Some(authorization),
                     accepted_charge: None,
@@ -10410,14 +10410,14 @@ async fn execute_instance(
                 }
             }
             if let (Some(backup), Some(recovery)) =
-                (selected_backup.as_ref(), hosted_recovery.as_ref())
+                (selected_backup.as_ref(), restore_recovery.as_ref())
             {
                 if show_progress {
                     notice(&restore_offer_notice(accepted.job_id));
                 }
-                authorize_hosted_restore(
+                authorize_backup_restore(
                     api,
-                    HostedRestoreAuthorization {
+                    RestoreAuthorization {
                         destination_instance_id: accepted.resource_id,
                         backup,
                         accepted: &accepted,
@@ -12441,7 +12441,11 @@ fn decrypt_backup(cli: &Cli, args: &DecryptBackupArgs) -> Result<Value> {
 
 async fn restore_backup(cli: &Cli, api: &ApiClient, args: &RestoreBackupArgs) -> Result<Value> {
     let backup = named_backup(api, args.first_id, args.legacy_backup_id).await?;
-    ensure_backup_available(&backup, "restored")?;
+    if backup.status != ghostrack_client_api::website::BackupState::Restoring
+        || !args.mutation.idempotency.has_key()
+    {
+        ensure_backup_available(&backup, "restored")?;
+    }
     let instance_id = backup.instance_id;
     // A restore over an older instance from an older backup keeps a backup
     // of it first (item 267): named with its most and its lock in the
@@ -12477,7 +12481,7 @@ async fn restore_backup(cli: &Cli, api: &ApiClient, args: &RestoreBackupArgs) ->
         notice(line);
     }
     let key = args.mutation.key();
-    let (billing_authorization, hosted_recovery) =
+    let (billing_authorization, restore_recovery) =
         backup_restore_credentials(cli, &backup, &key.key)?;
     if !cli.globals.compact
         && let Some(quote) = restore_quote(&backup, Terminal::stderr().colors)
@@ -12491,6 +12495,7 @@ async fn restore_backup(cli: &Cli, api: &ApiClient, args: &RestoreBackupArgs) ->
                 backup_id: backup.backup_id,
             },
             &RestoreBackupRequest {
+                supports_key_rewrap: backup.restore_key_rewrap_required,
                 billing_authorization: Some(billing_authorization),
                 accepted_charge: None,
                 accept_forced_backup: forced.is_some(),
@@ -12503,13 +12508,13 @@ async fn restore_backup(cli: &Cli, api: &ApiClient, args: &RestoreBackupArgs) ->
     #[cfg(unix)]
     ghostd::forget_instance(instance_id);
 
-    if let Some(recovery) = hosted_recovery.as_ref() {
+    if let Some(recovery) = restore_recovery.as_ref() {
         if !cli.globals.compact {
             notice(&restore_offer_notice(accepted.job_id));
         }
-        authorize_hosted_restore(
+        authorize_backup_restore(
             api,
-            HostedRestoreAuthorization {
+            RestoreAuthorization {
                 destination_instance_id: instance_id,
                 backup: &backup,
                 accepted: &accepted,
@@ -12742,43 +12747,51 @@ fn ensure_backup_available(backup: &BackupView, action: &str) -> Result<()> {
     )
 }
 
+fn backup_recovery_key(cli: &Cli, backup: &BackupView) -> Result<keys::RecoveryKeyPair> {
+    let seed = load_recovery_seed(cli)?;
+    let recovery = keys::recovery_key_pair(&seed)?;
+    let expected_fingerprint = backup
+        .recipient_key_fingerprint
+        .as_deref()
+        .context("backup is missing its recipient-key fingerprint")?;
+    if URL_SAFE_NO_PAD.encode(recovery.fingerprint) != expected_fingerprint {
+        let kind = if backup.destination == BackupDestinationKind::GigahostS3 {
+            "hosted backup"
+        } else {
+            "backup"
+        };
+        let backup_key = format!(
+            "the key {kind} {} was encrypted for (recipient key fingerprint {})",
+            backup.backup_id,
+            escape_control(expected_fingerprint)
+        );
+        if cli.globals.recovery_seed_file.is_some() {
+            refuse!(
+                RECOVERY_KEY_MISMATCH,
+                "the --recovery-seed-file account key does not match {backup_key}; `ghost --seed-file FILE key inspect` shows an account key's recovery_key_fingerprint"
+            );
+        }
+        refuse!(
+            RECOVERY_KEY_MISMATCH,
+            "this account key does not match {backup_key}; a backup made before an account key migration needs the account key it was made with: pass that account key as --recovery-seed-file"
+        );
+    }
+    backup
+        .wrapped_data_key
+        .as_deref()
+        .context("backup is missing its wrapped data key")?;
+    Ok(recovery)
+}
+
 fn backup_restore_credentials(
     cli: &Cli,
     backup: &BackupView,
     restore_idempotency_key: &str,
 ) -> Result<(BillingAuthorization, Option<keys::RecoveryKeyPair>)> {
-    let hosted_recovery = if backup.destination == BackupDestinationKind::GigahostS3 {
-        let seed = load_recovery_seed(cli)?;
-        let recovery = keys::recovery_key_pair(&seed)?;
-        let expected_fingerprint = backup
-            .recipient_key_fingerprint
-            .as_deref()
-            .context("hosted backup is missing its recipient-key fingerprint")?;
-        if URL_SAFE_NO_PAD.encode(recovery.fingerprint) != expected_fingerprint {
-            let backup_key = format!(
-                "the key hosted backup {} was encrypted for (recipient key fingerprint {})",
-                backup.backup_id,
-                escape_control(expected_fingerprint)
-            );
-            if cli.globals.recovery_seed_file.is_some() {
-                refuse!(
-                    RECOVERY_KEY_MISMATCH,
-                    "the --recovery-seed-file account key does not match {backup_key}; `ghost --seed-file FILE key inspect` shows an account key's recovery_key_fingerprint"
-                );
-            }
-            refuse!(
-                RECOVERY_KEY_MISMATCH,
-                "this account key does not match {backup_key}; a backup made before an account key migration needs the account key it was made with: pass that account key as --recovery-seed-file"
-            );
-        }
-        backup
-            .wrapped_data_key
-            .as_deref()
-            .context("hosted backup is missing its wrapped data key")?;
-        Some(recovery)
-    } else {
-        None
-    };
+    let recovery = (backup.destination == BackupDestinationKind::GigahostS3
+        || backup.restore_key_rewrap_required)
+        .then(|| backup_recovery_key(cli, backup))
+        .transpose()?;
     let processed_bytes = backup
         .size_bytes
         .context("backup is missing its immutable artifact size")?;
@@ -12808,7 +12821,7 @@ fn backup_restore_credentials(
             idempotency_key: restore_idempotency_key,
         },
     )?;
-    Ok((billing_authorization, hosted_recovery))
+    Ok((billing_authorization, recovery))
 }
 
 /// The account's signed consent to `input`: one backup operation charging
@@ -12826,7 +12839,7 @@ fn backup_billing_authorization(
     })
 }
 
-struct HostedRestoreAuthorization<'a> {
+struct RestoreAuthorization<'a> {
     destination_instance_id: Uuid,
     backup: &'a BackupView,
     accepted: &'a JobAccepted,
@@ -12836,11 +12849,11 @@ struct HostedRestoreAuthorization<'a> {
     timeout_seconds: u64,
 }
 
-async fn authorize_hosted_restore(
+async fn authorize_backup_restore(
     api: &ApiClient,
-    context: HostedRestoreAuthorization<'_>,
+    context: RestoreAuthorization<'_>,
 ) -> Result<()> {
-    let HostedRestoreAuthorization {
+    let RestoreAuthorization {
         destination_instance_id,
         backup,
         accepted,
@@ -12852,7 +12865,7 @@ async fn authorize_hosted_restore(
     let wrapped_data_key = backup
         .wrapped_data_key
         .as_deref()
-        .context("hosted backup is missing its wrapped data key")?;
+        .context("backup is missing its wrapped data key")?;
     let Some(offer) = wait_for_restore_offer(
         api,
         accepted.job_id,
@@ -20992,6 +21005,7 @@ mod tests {
         };
         let backup = |destination| {
             serde_json::to_string(&BackupView {
+                restore_key_rewrap_required: false,
                 backup_id,
                 instance_id: Uuid::now_v7(),
                 destination,
@@ -21544,6 +21558,18 @@ mod tests {
     /// the request.
     #[tokio::test]
     async fn approving_a_started_hosted_restore_authorizes_it_for_the_new_instance() {
+        approve_started_restore(BackupDestinationKind::GigahostS3, false).await;
+    }
+
+    #[tokio::test]
+    async fn approving_a_started_local_restore_resumes_its_job_key_offer() {
+        approve_started_restore(BackupDestinationKind::Local, true).await;
+    }
+
+    async fn approve_started_restore(
+        destination: BackupDestinationKind,
+        restore_key_rewrap_required: bool,
+    ) {
         use ghostrack_client_api::website::{
             BackupPurpose, BackupState, BrowserOperation, BrowserOperationView,
         };
@@ -21596,9 +21622,10 @@ mod tests {
             "offer_expires_at": Utc::now() + chrono::Duration::minutes(10),
         }});
         let backup = serde_json::to_string(&BackupView {
+            restore_key_rewrap_required,
             backup_id,
             instance_id: source_instance_id,
-            destination: BackupDestinationKind::GigahostS3,
+            destination,
             status: BackupState::Available,
             purpose: BackupPurpose::Regular,
             funding_lifecycle_id: None,

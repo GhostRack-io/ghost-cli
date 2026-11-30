@@ -1816,6 +1816,7 @@ mod tests {
             signature: URL_SAFE_NO_PAD.encode(signature.to_bytes()),
         };
         let restore_body = serde_json::to_string(&RestoreBackupRequest {
+            supports_key_rewrap: false,
             billing_authorization: Some(authorization.clone()),
             accepted_charge: None,
             accept_forced_backup: false,
@@ -1827,6 +1828,7 @@ mod tests {
             gateway_option: None,
             offering_id: "of2_F95QS_EuMsVz4IG5EulOew".to_owned(),
             source: Some(InstanceSource::Backup {
+                supports_key_rewrap: false,
                 backup_id,
                 billing_authorization: Some(authorization),
                 accepted_charge: None,
