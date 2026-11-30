@@ -5,6 +5,7 @@
   pkg-config,
   makeWrapper,
   bash,
+  aws-lc,
   gitMinimal,
   gnutar,
   openssh,
@@ -30,6 +31,11 @@ rustPlatform.buildRustPackage {
     cmake
     pkg-config
     makeWrapper
+  ];
+
+  buildInputs = [
+    aws-lc
+    zstd
   ];
 
   # Cargo CI runs the workspace tests. Nix CI exercises the installed CLI.
