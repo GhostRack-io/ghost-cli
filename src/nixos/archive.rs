@@ -765,7 +765,7 @@ mod tests {
 #[cfg(test)]
 mod native_tests {
     use super::*;
-    use crate::nixos::{BuildArgs, build};
+    use crate::nixos::build;
 
     #[tokio::test]
     #[ignore = "requires the disposable native Git flake, Nix, GNU tar and zstd"]
@@ -782,12 +782,7 @@ mod native_tests {
         )
         .await?;
         let revision = std::str::from_utf8(&revision)?.trim();
-        let input = BuildArgs {
-            instance: Uuid::nil(),
-            flake,
-            configuration: "proof".into(),
-        };
-        let candidate = build::local(&input).await?;
+        let candidate = build::local(build::lock(&flake).await?, "proof").await?;
         assert_eq!(candidate.revision.as_deref(), Some(revision));
         let root = Path::new(&candidate.root);
         assert_eq!(fs::read_to_string(root.join("revision"))?, revision);
@@ -809,26 +804,23 @@ mod native_tests {
             "read archived fixture source",
         )
         .await?;
-        assert_eq!(archived, fs::read(input.flake.join("flake.nix"))?);
+        assert_eq!(archived, fs::read(flake.join("flake.nix"))?);
         assert_eq!(archived, fs::read(candidate.source.join("flake.nix"))?);
 
         let dirty = scratch.path().join("dirty");
         build::run(
             Command::new("git")
                 .args(["clone", "--quiet", "--no-local"])
-                .arg(&input.flake)
+                .arg(&flake)
                 .arg(&dirty),
             "clone disposable dirty fixture",
         )
         .await?;
         fs::write(dirty.join("tracked.txt"), "edited")?;
-        let error = build::local(&BuildArgs {
-            flake: dirty,
-            ..input
-        })
-        .await
-        .err()
-        .context("dirty Git source was accepted")?;
+        let error = build::lock(&dirty)
+            .await
+            .err()
+            .context("dirty Git source was accepted")?;
         assert!(
             error.to_string().contains("commit its changes"),
             "{error:#}"

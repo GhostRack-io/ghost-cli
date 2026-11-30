@@ -13,28 +13,30 @@ use serde_json::{Value, json};
 use tokio::{io::AsyncWriteExt as _, process::Command};
 use uuid::Uuid;
 
-use super::{BuildArgs, CacheCredential, client, https_url, path};
+use super::{CacheCredential, LocalFlake, client, https_url, path};
 use crate::ApiClient;
 
 pub(super) const PUBLIC_KEY: &str =
     "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=";
 
+/// What `nix flake metadata --json` answers: the source's store path, its
+/// commit and the locked URL.
 #[derive(Deserialize)]
-struct Flake {
-    path: PathBuf,
-    revision: Option<String>,
-    url: String,
-    locked: LockedInput,
+pub(super) struct Flake {
+    pub path: PathBuf,
+    pub revision: Option<String>,
+    pub url: String,
+    pub locked: LockedInput,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-struct LockedInput {
+pub(super) struct LockedInput {
     #[serde(rename = "type")]
-    kind: String,
-    rev: Option<String>,
-    nar_hash: Option<String>,
-    rev_count: Option<u64>,
+    pub kind: String,
+    pub rev: Option<String>,
+    pub nar_hash: Option<String>,
+    pub rev_count: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -98,31 +100,103 @@ pub(super) struct Locked {
     roots: tempfile::TempDir,
 }
 
-/// Resolve and pin `input`'s flake without building it, for a remote build
-/// as for a local one.
-pub(super) async fn lock(input: &BuildArgs) -> Result<Locked> {
-    let name = &input.configuration;
-    ensure!(
-        !name.is_empty()
-            && name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte)),
-        "invalid NixOS configuration name"
-    );
-    let directory = input
-        .flake
+/// The flags every evaluation of a locked flake runs with.
+const LOCK_FLAGS: [&str; 3] = [
+    "--no-write-lock-file",
+    "--no-update-lock-file",
+    "--no-use-registries",
+];
+
+/// What a local flake needs and Nix is not there.
+pub(super) const NO_NIX: &str = "Nix was not found: a local flake needs it, also with --local; --flake-ref builds a hosted flake without it";
+
+/// Fail with [`NO_NIX`] when `program` (Nix) cannot be started.
+pub(super) async fn ensure_nix(program: &str) -> Result<()> {
+    match Command::new(program)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .status()
+        .await
+    {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => anyhow::bail!(NO_NIX),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `name` is a configuration name `ghost` takes.
+pub(super) fn valid_name(name: &str) -> bool {
+    (1..=200).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+}
+
+/// Lock `input`'s flake and name its configuration: the one named, else
+/// its only one (printed).
+pub(super) async fn resolve(input: &LocalFlake) -> Result<(Locked, String)> {
+    if let Some(name) = &input.configuration {
+        ensure!(valid_name(name), "invalid NixOS configuration name");
+    }
+    let locked = lock(&input.directory).await?;
+    let name = if let Some(name) = &input.configuration {
+        name.clone()
+    } else {
+        let output = run(
+            nix()
+                .args(["eval", "--json"])
+                .args(LOCK_FLAGS)
+                .arg(format!("{}#nixosConfigurations", locked.reference))
+                .args(["--apply", "builtins.attrNames"]),
+            "nix eval",
+        )
+        .await?;
+        let names: Vec<String> =
+            serde_json::from_slice(&output).context("read the flake's configurations")?;
+        let name = pick(names)?;
+        eprintln!("Configuration {name}");
+        name
+    };
+    Ok((locked, name))
+}
+
+/// A flake's only configuration; none or several are refused, listed.
+pub(super) fn pick(names: Vec<String>) -> Result<String> {
+    match <[String; 1]>::try_from(names) {
+        Ok([name]) => {
+            ensure!(
+                valid_name(&name),
+                "invalid NixOS configuration name {name:?}"
+            );
+            Ok(name)
+        }
+        Err(names) if names.is_empty() => {
+            anyhow::bail!(
+                "the flake has no nixosConfigurations; name one with #NAME or --configuration"
+            )
+        }
+        Err(names) => anyhow::bail!(
+            "the flake has configurations {}; name one with #NAME or --configuration",
+            names.join(", ")
+        ),
+    }
+}
+
+/// Resolve and pin the flake in `directory` without building it, for a
+/// remote build as for a local one.
+pub(super) async fn lock(directory: &Path) -> Result<Locked> {
+    ensure_nix("nix").await?;
+    let directory = directory
         .canonicalize()
         .context("open the local flake directory")?;
     ensure!(
         directory.join("flake.lock").is_file() && directory.join("flake.nix").is_file(),
         "the flake directory needs flake.nix and flake.lock"
     );
-    let lock = [
-        "--no-write-lock-file",
-        "--no-update-lock-file",
-        "--no-use-registries",
-    ];
-    let metadata = resolve(&directory, ".", &lock).await?;
+    let lock = LOCK_FLAGS;
+    let metadata = flake_metadata(&directory, ".", &lock).await?;
     let source = metadata
         .path
         .to_str()
@@ -154,7 +228,7 @@ pub(super) async fn lock(input: &BuildArgs) -> Result<Locked> {
                 && metadata.locked.nar_hash.is_some(),
             "the Git flake is not pinned to a reproducible commit; commit its changes and try again"
         );
-        let locked = resolve(&directory, &metadata.url, &lock).await?;
+        let locked = flake_metadata(&directory, &metadata.url, &lock).await?;
         ensure!(
             locked.path == metadata.path && locked.locked == metadata.locked,
             "the pinned Git revision resolves to different source; commit the flake and try again"
@@ -171,23 +245,20 @@ pub(super) async fn lock(input: &BuildArgs) -> Result<Locked> {
     })
 }
 
-pub(super) async fn local(input: &BuildArgs) -> Result<Build> {
+/// Build `locked`'s configuration `name` on this machine.
+pub(super) async fn local(locked: Locked, name: &str) -> Result<Build> {
     ensure!(
         cfg!(all(target_os = "linux", target_arch = "x86_64")),
         "local NixOS builds require x86-64 Linux"
     );
+    ensure!(valid_name(name), "invalid NixOS configuration name");
     let Locked {
         source,
         revision,
         reference,
         roots,
-    } = lock(input).await?;
-    let name = &input.configuration;
-    let lock = [
-        "--no-write-lock-file",
-        "--no-update-lock-file",
-        "--no-use-registries",
-    ];
+    } = locked;
+    let lock = LOCK_FLAGS;
     let installable =
         format!("{reference}#nixosConfigurations.\"{name}\".config.system.build.toplevel");
     let root = run(
@@ -227,7 +298,11 @@ pub(super) async fn local(input: &BuildArgs) -> Result<Build> {
     })
 }
 
-async fn resolve(directory: &Path, reference: &str, lock: &[&str]) -> Result<Flake> {
+pub(super) async fn flake_metadata(
+    directory: &Path,
+    reference: &str,
+    lock: &[&str],
+) -> Result<Flake> {
     let output = run(
         nix()
             .args(["flake", "metadata", "--json"])
@@ -405,4 +480,33 @@ async fn fetch_previous(api: &ApiClient, instance: Uuid, root: &str) -> Result<(
         "could not copy the active system from its signed cache"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_flake_s_only_configuration_is_picked() {
+        assert_eq!(pick(vec!["web".into()]).unwrap(), "web");
+        let two = pick(vec!["web".into(), "db".into()]).unwrap_err();
+        assert_eq!(
+            two.to_string(),
+            "the flake has configurations web, db; name one with #NAME or --configuration"
+        );
+        let none = pick(Vec::new()).unwrap_err();
+        assert!(
+            none.to_string().contains("no nixosConfigurations"),
+            "{none}"
+        );
+        assert!(pick(vec!["a.b".into()]).is_err());
+    }
+
+    #[tokio::test]
+    async fn without_nix_a_local_flake_fails_with_one_line() {
+        let error = ensure_nix("ghost-test-no-such-nix").await.unwrap_err();
+        assert_eq!(error.to_string(), NO_NIX);
+        assert!(!NO_NIX.contains('\n'));
+        assert!(NO_NIX.contains("--flake-ref") && NO_NIX.contains("--local"));
+    }
 }

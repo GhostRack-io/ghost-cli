@@ -1,7 +1,8 @@
-//! Remote builds (item 323g4): `ghost nixos build` and `ghost nixos deploy
-//! --remote` lock the flake here, upload its source to the Nix app in
-//! chunks and follow the build on a leased builder; the generation lands in
-//! the instance's location cache. Ctrl-C leaves the build running.
+//! Remote builds (item 323g4): `ghost nixos build` and `ghost nixos deploy`
+//! lock a local flake here and upload its source to the Nix app in chunks,
+//! or name a hosted flake the builder fetches itself, then follow the build
+//! on a leased builder; the generation lands in the instance's location
+//! cache. Ctrl-C leaves the build running.
 use std::{io::Write as _, time::Duration};
 
 use anyhow::{Context as _, Result, ensure};
@@ -11,7 +12,9 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
-use super::{BuildArgs, app_mutation, archive, build, derived_key};
+use ghostrack_client_api::flake_ref;
+
+use super::{BuildArgs, app_mutation, archive, build, derived_key, one_configuration};
 use crate::{
     ApiClient, JobUnsuccessful,
     api::{is_transient, rejection},
@@ -35,13 +38,6 @@ pub(crate) struct RemoteArgs {
     max_time: Option<u32>,
 }
 
-impl RemoteArgs {
-    /// Neither `--tier` nor `--max-time` was given.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.tier.is_none() && self.max_time.is_none()
-    }
-}
-
 #[derive(Deserialize)]
 struct Created {
     build_id: Uuid,
@@ -50,9 +46,30 @@ struct Created {
     #[serde(default)]
     state: Option<String>,
     chunk_bytes: usize,
+    #[serde(default)]
+    tier: Option<String>,
+    #[serde(default)]
+    max_seconds: Option<u32>,
+    /// What the create holds: the tier's ceiling over the time limit.
+    #[serde(default)]
+    hold_microusd: Option<u64>,
 }
 
 impl Created {
+    /// The tier and the hold, before the build is queued:
+    /// `Holds $0.0500 for a ≥ 2,000 builder, 2 h at most`.
+    fn hold_line(&self) -> Option<String> {
+        let tier = tier_name(self.tier.as_deref()?);
+        let cap = cap_text(self.max_seconds?);
+        Some(match self.hold_microusd {
+            Some(hold) => format!(
+                "Holds {} for a {tier} builder, {cap} at most",
+                dollars(hold)
+            ),
+            None => format!("A {tier} builder, {cap} at most"),
+        })
+    }
+
     /// Whether the build still takes its source. One that went on has it,
     /// and one that ended has deleted it: its chunks are refused.
     fn takes_source(&self) -> bool {
@@ -78,6 +95,11 @@ pub(super) struct Status {
     pub failure: Option<String>,
     pub log_tail: String,
     pub log_bytes: u64,
+    /// A hosted flake's reference as given, and the locked URL and commit
+    /// the builder fetched.
+    pub flake_ref: Option<String>,
+    pub source_ref: Option<String>,
+    pub source_commit: Option<String>,
 }
 
 impl Status {
@@ -100,6 +122,7 @@ impl Status {
             "next_tier": self.next_tier,
             "seconds": self.seconds,
             "amount": self.amount_microusd.map(dollars),
+            "source_ref": self.source_ref,
         })
     }
 }
@@ -113,6 +136,17 @@ fn tier_name(key: &str) -> String {
         other => other,
     }
     .to_owned()
+}
+
+/// A time limit as people read it: `2 h`, `90 min`.
+fn cap_text(seconds: u32) -> String {
+    if seconds.is_multiple_of(3600) {
+        format!("{}\u{a0}h", seconds / 3600)
+    } else if seconds.is_multiple_of(60) {
+        format!("{}\u{a0}min", seconds / 60)
+    } else {
+        format!("{seconds}\u{a0}s")
+    }
 }
 
 /// Microdollars as dollars: `$0.0012`.
@@ -166,16 +200,31 @@ pub(super) enum Outcome {
     Running(Value),
 }
 
-/// Build `args`' configuration remotely under `key`, then follow it for
-/// `wait` (`None`: to its end; zero: the receipt once it is queued).
-pub(super) async fn build(
-    api: &ApiClient,
-    args: &BuildArgs,
-    remote: &RemoteArgs,
-    key: &str,
-    wait: Option<Duration>,
-) -> Result<(Outcome, Option<String>)> {
-    let locked = build::lock(args).await?;
+/// A hosted flake's reference without its `#NAME`, and the configuration
+/// that names or `--configuration` does.
+pub(super) fn hosted(text: &str, option: Option<&str>) -> Result<(String, String)> {
+    let (reference, fragment) = flake_ref::split_configuration(text);
+    let name = one_configuration(fragment, option)?
+        .with_context(|| format!("name the configuration: --flake-ref {reference}#NAME"))?;
+    ensure!(build::valid_name(&name), "invalid NixOS configuration name");
+    flake_ref::check(reference).map_err(|error| anyhow::anyhow!(error))?;
+    Ok((reference.to_owned(), name))
+}
+
+/// The create's body for `args` and the source it uploads (none for a
+/// hosted flake), with the local flake's revision.
+async fn create_body(args: &BuildArgs) -> Result<(Value, Option<Vec<u8>>, Option<String>)> {
+    let instance = args.flake.instance;
+    if let Some(text) = &args.flake_ref {
+        let (reference, configuration) = hosted(text, args.flake.configuration.as_deref())?;
+        let body = json!({
+            "instance_id": instance,
+            "configuration": configuration,
+            "flake_ref": reference,
+        });
+        return Ok((body, None, None));
+    }
+    let (locked, configuration) = build::resolve(&args.flake.local()?).await?;
     let scratch = tempfile::Builder::new().prefix("ghost-nixos-").tempdir()?;
     let file = scratch.path().join("source.tar.zst");
     archive::export_source(&file, &locked.source).await?;
@@ -184,12 +233,26 @@ pub(super) async fn build(
         bytes.len() as u64 <= MAXIMUM_SOURCE,
         "the flake source archive exceeds 64 MiB, the most a remote build takes"
     );
-    let mut body = json!({
-        "instance_id": args.instance,
-        "configuration": args.configuration,
+    let body = json!({
+        "instance_id": instance,
+        "configuration": configuration,
         "source_sha256": format!("{:x}", Sha256::digest(&bytes)),
         "source_bytes": bytes.len(),
     });
+    Ok((body, Some(bytes), locked.revision))
+}
+
+/// Build `args`' configuration remotely under `key`, then follow it for
+/// `wait` (`None`: to its end; zero: the receipt once it is queued). With
+/// the flake's revision: the local one's, or the commit the builder fetched.
+pub(super) async fn build(
+    api: &ApiClient,
+    args: &BuildArgs,
+    remote: &RemoteArgs,
+    key: &str,
+    wait: Option<Duration>,
+) -> Result<(Outcome, Option<String>)> {
+    let (mut body, bytes, revision) = create_body(args).await?;
     if let Some(tier) = &remote.tier {
         body["tier"] = json!(tier);
     }
@@ -201,12 +264,19 @@ pub(super) async fn build(
     )
     .context("invalid build receipt")?;
     let id = created.build_id;
-    let queued = submit(api, &created, &bytes, key).await?;
+    if let Some(line) = created.hold_line() {
+        eprintln!("{line}");
+    }
+    let queued = submit(api, &created, bytes.as_deref().unwrap_or_default(), key).await?;
     if wait == Some(Duration::ZERO) {
-        return Ok((Outcome::Running(queued), locked.revision));
+        return Ok((Outcome::Running(queued), revision));
     }
     let outcome = follow(api, id, wait).await?;
-    Ok((outcome, locked.revision))
+    let revision = match &outcome {
+        Outcome::Done(status) if args.flake_ref.is_some() => status.source_commit.clone(),
+        _ => revision,
+    };
+    Ok((outcome, revision))
 }
 
 /// Send `bytes` as the created build's source, then queue it: what `done`
@@ -424,6 +494,97 @@ mod tests {
                     .takes_source()
             );
         }
+    }
+
+    fn hosted_args(flake_ref: &str, configuration: Option<&str>) -> BuildArgs {
+        BuildArgs {
+            flake: super::super::FlakeArgs {
+                instance: Uuid::nil(),
+                flake: ".".into(),
+                configuration: configuration.map(str::to_owned),
+            },
+            flake_ref: Some(flake_ref.into()),
+        }
+    }
+
+    #[test]
+    fn a_hosted_flake_names_one_configuration() {
+        assert_eq!(
+            hosted("github:org/repo#web", None).unwrap(),
+            ("github:org/repo".into(), "web".into())
+        );
+        assert_eq!(
+            hosted("github:org/repo", Some("web")).unwrap(),
+            ("github:org/repo".into(), "web".into())
+        );
+        assert_eq!(hosted("github:org/repo#web", Some("web")).unwrap().1, "web");
+        let two = hosted("github:org/repo#a", Some("b")).unwrap_err();
+        assert_eq!(
+            two.to_string(),
+            "#a and --configuration b name two configurations"
+        );
+        let none = hosted("github:org/repo", None).unwrap_err();
+        assert_eq!(
+            none.to_string(),
+            "name the configuration: --flake-ref github:org/repo#NAME"
+        );
+        let local = hosted("path:/srv/flake#web", None).unwrap_err();
+        assert!(local.to_string().contains("only github:"), "{local}");
+    }
+
+    #[tokio::test]
+    async fn a_hosted_build_is_created_with_its_reference_and_no_source() {
+        let id = Uuid::now_v7();
+        let created = json!({"build_id": id, "state": "queued", "chunk_bytes": 1_048_576,
+                             "tier": "2k", "max_seconds": 7200, "hold_microusd": 27_778});
+        let queued = json!({"build_id": id, "state": "queued", "tier": "2k", "next_tier": "2k",
+                            "log_tail": "", "log_bytes": 0});
+        let (url, requests) = crate::tests::canned_server(vec![
+            (201, created.to_string()),
+            (200, queued.to_string()),
+        ])
+        .await;
+        let api = ApiClient::new(
+            &url,
+            Some(crate::keys::authentication_identity(&[3; 32]).unwrap()),
+        )
+        .unwrap();
+        let args = hosted_args(
+            "github:org/repo/0123456789abcdef0123456789abcdef01234567#web",
+            None,
+        );
+        let (outcome, revision) = build(
+            &api,
+            &args,
+            &RemoteArgs::default(),
+            "remote-fixture-key-01",
+            Some(Duration::ZERO),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome, Outcome::Running(_)));
+        assert_eq!(revision, None);
+        assert_eq!(
+            crate::tests::request_lines(&requests),
+            [
+                "POST /api/mut/v1/apps/nix/builds".to_owned(),
+                format!("POST /api/mut/v1/apps/nix/builds/{id}/source/done"),
+            ]
+        );
+        let body: Value = serde_json::from_slice(&requests.lock().unwrap()[0].1).unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "instance_id": Uuid::nil(),
+                "configuration": "web",
+                "flake_ref": "github:org/repo/0123456789abcdef0123456789abcdef01234567",
+            })
+        );
+        let created: Created = serde_json::from_value(created).unwrap();
+        assert_eq!(
+            created.hold_line().as_deref(),
+            Some("Holds $0.0277 for a ≥ 2,000 builder, 2\u{a0}h at most")
+        );
     }
 
     #[test]
