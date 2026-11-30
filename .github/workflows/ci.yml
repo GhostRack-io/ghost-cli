@@ -16,3 +16,8 @@ jobs:
       - run: cargo test --locked --workspace
       - run: cargo test --locked -p ghostrack-client-api --no-default-features
       - run: cargo test --locked -p ghostrack-client-api --all-features
+  nix:
+    if: github.event.repository.private == false
+    permissions:
+      contents: read
+    uses: ./.github/workflows/nix.yml

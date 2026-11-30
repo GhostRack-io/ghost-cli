@@ -103,9 +103,12 @@ jobs:
           path: artifacts/packages/${{ matrix.target }}/
           if-no-files-found: error
           retention-days: 30
+  nix:
+    if: ${{ !github.event.repository.private }}
+    uses: ./.github/workflows/nix.yml
   publish:
     if: ${{ !github.event.repository.private && (startsWith(github.ref, 'refs/tags/v') || inputs.publish) }}
-    needs: [checks, build]
+    needs: [checks, build, nix]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

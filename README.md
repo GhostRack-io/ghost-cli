@@ -8,6 +8,18 @@ Run checks with `cargo test --locked --workspace`.
 The shared customer API crate lives in `crates/client-api`.
 Both packages are licensed under Apache-2.0; see LICENSE.
 
+## Nix
+
+Install or run `ghost` on Linux (x86-64 and arm64) and macOS (Apple silicon):
+
+```sh
+nix profile add github:GhostRack-io/ghost-cli#cli
+nix run github:GhostRack-io/ghost-cli#cli -- --help
+```
+
+Nix builds from source. To pin a release that includes the Nix package, add
+its tag before `#cli`, as in `github:GhostRack-io/ghost-cli/<tag>#cli`.
+
 ## Releases
 
 Download native packages from [GitHub Releases](https://github.com/GhostRack-io/ghost-cli/releases/latest)

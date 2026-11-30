@@ -1,0 +1,67 @@
+name: CLI Nix package
+on: workflow_call
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+        with:
+          enable_kvm: false
+      - name: Build CLI package
+        run: nix build --no-update-lock-file --print-build-logs --no-link .#cli
+      - name: Check the installed CLI
+        run: |
+          set -euo pipefail
+          expected="$(python3 - <<'PY'
+          import runpy
+          package = runpy.run_path('scripts/package-release.py')
+          _, revision = package['source']()
+          print(package['release_id'](revision))
+          PY
+          )"
+          test "$(nix run --no-update-lock-file .#cli -- --version)" = "ghost $expected"
+
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          nix profile add --no-update-lock-file --profile "$tmp/profile" .#cli
+          ghost="$tmp/profile/bin/ghost"
+          test "$("$ghost" --version)" = "ghost $expected"
+          "$ghost" nixos --help
+
+          # An installed extension sees the same runtime PATH as the CLI.
+          mkdir "$tmp/bin"
+          cat > "$tmp/bin/ghost-check-path" <<'SH'
+          #!/bin/sh -e
+          for tool do
+            command -v "$tool"
+          done
+          SH
+          chmod +x "$tmp/bin/ghost-check-path"
+          for tool in tar zstd ssh git sh; do
+            case "$(PATH="$tmp/bin" "$ghost" check-path "$tool")" in
+              /nix/store/*/bin/"$tool") ;;
+              *) echo "Missing Nix runtime dependency: $tool" >&2; exit 1 ;;
+            esac
+          done
+          for tool in tar zstd ssh; do
+            ln -s /bin/sh "$tmp/bin/$tool"
+            case "$(PATH="$tmp/bin" "$ghost" check-path "$tool")" in
+              /nix/store/*/bin/"$tool") ;;
+              *) echo "Expected the Nix runtime dependency to take precedence: $tool" >&2; exit 1 ;;
+            esac
+          done
+          ln -s /bin/sh "$tmp/bin/git"
+          test "$(PATH="$tmp/bin" "$ghost" check-path git)" = "$tmp/bin/git"
