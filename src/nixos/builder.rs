@@ -182,6 +182,29 @@ pub(super) async fn fetch(reference: &str, out: &Path, allow_local: bool) -> Res
         .and_then(build::store_basename)
         .map(|_| metadata.path.clone())
         .context("the fetched flake has no valid store path")?;
+    // Nix 2.36 reads a fetched flake lazily: `flake metadata` names the
+    // source's store path without copying the source there, and
+    // `nix-store --realise` then has nothing to protect. `flake prefetch`
+    // copies it, under the same options and at the commit fetched above.
+    let prefetched = build::run(
+        without_credentials(
+            build::nix()
+                .args(["flake", "prefetch", "--json", "--no-use-registries"])
+                .args(["--option", "access-tokens", ""])
+                .args(["--option", "netrc-file", "/dev/null"])
+                .current_dir(scratch.path())
+                .arg("--")
+                .arg(&reference),
+        ),
+        "nix flake prefetch",
+    )
+    .await?;
+    let prefetched: Prefetched =
+        serde_json::from_slice(&prefetched).context("read Nix flake prefetch")?;
+    ensure!(
+        prefetched.store_path == metadata.path,
+        "Nix prefetched another source than the one it locked"
+    );
     // Kept from garbage collection while it is exported.
     let mut add_root = Command::new("nix-store");
     add_root
@@ -230,6 +253,13 @@ fn within_limit(length: u64) -> bool {
 
 /// `command` with no Git credentials: no prompt, no helper from Git's
 /// system or global configuration.
+/// What `nix flake prefetch --json` answers that the fetch reads.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Prefetched {
+    store_path: PathBuf,
+}
+
 fn without_credentials(command: &mut Command) -> &mut Command {
     command
         .env("GIT_TERMINAL_PROMPT", "0")
