@@ -29,9 +29,9 @@ const CHUNK_ATTEMPTS: u32 = 3;
 
 #[derive(Args, Clone, Default)]
 pub(crate) struct RemoteArgs {
-    /// Builder tier (2k, 4k, 8k or 16k); later builds of this configuration
-    /// start from it. Without it, the tier the last builds settled on.
-    #[arg(long, value_parser = ["2k", "4k", "8k", "16k"])]
+    /// Builder tier (2k, 4k, 8k, 16k or 32k); later builds of this
+    /// configuration start from it. Without it, the tier the last builds settled on.
+    #[arg(long, value_parser = ["2k", "4k", "8k", "16k", "32k"])]
     tier: Option<String>,
     /// The build's time limit in minutes (default 120, at most 720).
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..=720))]
@@ -133,6 +133,7 @@ fn tier_name(key: &str) -> String {
         "4k" => "≥ 4,000",
         "8k" => "≥ 8,000",
         "16k" => "≥ 16,000",
+        "32k" => "≥ 32,000",
         other => other,
     }
     .to_owned()
@@ -534,10 +535,17 @@ mod tests {
 
     #[tokio::test]
     async fn a_hosted_build_is_created_with_its_reference_and_no_source() {
+        #[derive(clap::Parser)]
+        struct RemoteCli {
+            #[command(flatten)]
+            remote: RemoteArgs,
+        }
+        let options =
+            <RemoteCli as clap::Parser>::try_parse_from(["build", "--tier", "32k"]).unwrap();
         let id = Uuid::now_v7();
         let created = json!({"build_id": id, "state": "queued", "chunk_bytes": 1_048_576,
-                             "tier": "2k", "max_seconds": 7200, "hold_microusd": 27_778});
-        let queued = json!({"build_id": id, "state": "queued", "tier": "2k", "next_tier": "2k",
+                             "tier": "32k", "max_seconds": 7200, "hold_microusd": 1_000_000});
+        let queued = json!({"build_id": id, "state": "queued", "tier": "32k", "next_tier": "32k",
                             "log_tail": "", "log_bytes": 0});
         let (url, requests) = crate::tests::canned_server(vec![
             (201, created.to_string()),
@@ -556,7 +564,7 @@ mod tests {
         let (outcome, revision) = build(
             &api,
             &args,
-            &RemoteArgs::default(),
+            &options.remote,
             "remote-fixture-key-01",
             Some(Duration::ZERO),
         )
@@ -577,13 +585,14 @@ mod tests {
             json!({
                 "instance_id": Uuid::nil(),
                 "configuration": "web",
+                "tier": "32k",
                 "flake_ref": "github:org/repo/0123456789abcdef0123456789abcdef01234567",
             })
         );
         let created: Created = serde_json::from_value(created).unwrap();
         assert_eq!(
             created.hold_line().as_deref(),
-            Some("Holds $0.0277 for a ≥ 2,000 builder, 2\u{a0}h at most")
+            Some("Holds $1.0000 for a ≥ 32,000 builder, 2\u{a0}h at most")
         );
     }
 
