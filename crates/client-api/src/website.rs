@@ -4388,8 +4388,9 @@ pub struct InstanceMovePreview {
     /// hosts, in bytes (item 295c).
     #[serde(default)]
     pub snapshot_reserve_bytes: u64,
-    /// The setting the moved instance gets: the source's, lowered where its
-    /// disk needs the room; none for the default rule.
+    /// The percentage the moved instance gets, lowered from the source's
+    /// percentage if its disk needs the room. None for the default rule
+    /// or a fixed size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_reserve_percent: Option<u8>,
     /// The reserve is lower than the source's setting or the default rule

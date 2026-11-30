@@ -14464,7 +14464,7 @@ fn move_snapshot_space(
     let size = if preview.snapshot_reserve_bytes.is_multiple_of(gib) {
         format!("{} GiB", preview.snapshot_reserve_bytes / gib)
     } else {
-        gib_text(preview.snapshot_reserve_bytes).replace('\u{a0}', " ")
+        pretty::binary_size(preview.snapshot_reserve_bytes)
     };
     Some(if preview.snapshot_reserve_lowered && !named {
         match instance.snapshot_reserve_percent {
@@ -31002,6 +31002,15 @@ mod tests {
                 true
             ),
             Some("Snapshot space: 4 GiB.".to_owned())
+        );
+        assert_eq!(
+            move_snapshot_space(
+                &instance,
+                &preview(json!({"snapshots_supported": true,
+                "snapshot_reserve_bytes": 1_u64 << 20})),
+                true
+            ),
+            Some("Snapshot space: 1 MiB.".to_owned())
         );
         assert_eq!(
             line(
