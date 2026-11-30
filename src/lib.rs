@@ -3613,9 +3613,9 @@ struct CreateBackupArgs {
     #[arg(value_name = "INSTANCE", value_parser = parse_instance_reference)]
     instance_id: InstanceReference,
     /// local keeps the backup on the instance's host; hosted encrypts it
-    /// for your account and stores it off the host. Hosted uploads run at
-    /// the host's backup upload limit (`backup_upload_rate_bps`, 32 Mbit/s
-    /// by default, about 4 MB/s shared by the host's backups).
+    /// for your account and stores it off the host. Hosted uploads share
+    /// the host's backup upload limit, by default 200 Mbit/s on a cloud host
+    /// and 50 Mbit/s on a home host.
     #[arg(long, value_enum)]
     destination: BackupDestinationArg,
     /// Sign this pricing revision instead of the current one. A failed
