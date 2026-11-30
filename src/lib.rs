@@ -167,7 +167,7 @@ pub struct GlobalOptions {
     )]
     seed_file: Option<PathBuf>,
 
-    /// Older account key used only to decrypt a pre-migration hosted backup.
+    /// Account key for decrypting an older backup or recovering a missing backup key.
     #[arg(
         long,
         global = true,
@@ -9342,15 +9342,17 @@ async fn approve_browser_operation(
                 let key = mutation.key();
                 let recovery = backup_recovery_key(cli, &backup)?;
                 authorize_backup_restore(
+                    cli,
                     api,
                     RestoreAuthorization {
                         destination_instance_id,
                         backup: &backup,
                         accepted: &accepted,
-                        recovery: &recovery,
+                        recovery: Some(&recovery),
                         idempotency_key: &key.key,
                         poll_seconds: 2,
                         timeout_seconds: 300,
+                        show_progress: false,
                     },
                 )
                 .await
@@ -10305,9 +10307,14 @@ async fn execute_instance(
             } else if let Some(backup_id) = args.backup {
                 let backup: BackupView = api.read(&GetBackup { backup_id }, "").await?;
                 ensure_backup_available(&backup, "used to create an instance")?;
-                let (authorization, recovery) = backup_restore_credentials(cli, &backup, &key.key)?;
+                let (authorization, recovery) = backup_restore_credentials(
+                    cli,
+                    &backup,
+                    &key.key,
+                    args.mutation.idempotency.has_key(),
+                )?;
+                let supports_key_rewrap = backup.restore_key_rewrap_required && recovery.is_some();
                 restore_recovery = recovery;
-                let supports_key_rewrap = backup.restore_key_rewrap_required;
                 selected_backup = Some(backup);
                 Some(InstanceSource::Backup {
                     supports_key_rewrap,
@@ -10409,22 +10416,25 @@ async fn execute_instance(
                     ghostd::forget_name(name);
                 }
             }
-            if let (Some(backup), Some(recovery)) =
-                (selected_backup.as_ref(), restore_recovery.as_ref())
+            if let Some(backup) = selected_backup.as_ref()
+                && check_restore_authorization(
+                    backup,
+                    restore_recovery.as_ref(),
+                    args.mutation.idempotency.has_key(),
+                )
             {
-                if show_progress {
-                    notice(&restore_offer_notice(accepted.job_id));
-                }
                 authorize_backup_restore(
+                    cli,
                     api,
                     RestoreAuthorization {
                         destination_instance_id: accepted.resource_id,
                         backup,
                         accepted: &accepted,
-                        recovery,
+                        recovery: restore_recovery.as_ref(),
                         idempotency_key: &key.key,
                         poll_seconds: args.mutation.poll_seconds,
                         timeout_seconds: args.authorization_timeout_seconds,
+                        show_progress,
                     },
                 )
                 .await
@@ -12481,8 +12491,9 @@ async fn restore_backup(cli: &Cli, api: &ApiClient, args: &RestoreBackupArgs) ->
         notice(line);
     }
     let key = args.mutation.key();
+    let retry = args.mutation.idempotency.has_key();
     let (billing_authorization, restore_recovery) =
-        backup_restore_credentials(cli, &backup, &key.key)?;
+        backup_restore_credentials(cli, &backup, &key.key, retry)?;
     if !cli.globals.compact
         && let Some(quote) = restore_quote(&backup, Terminal::stderr().colors)
     {
@@ -12495,7 +12506,8 @@ async fn restore_backup(cli: &Cli, api: &ApiClient, args: &RestoreBackupArgs) ->
                 backup_id: backup.backup_id,
             },
             &RestoreBackupRequest {
-                supports_key_rewrap: backup.restore_key_rewrap_required,
+                supports_key_rewrap: backup.restore_key_rewrap_required
+                    && restore_recovery.is_some(),
                 billing_authorization: Some(billing_authorization),
                 accepted_charge: None,
                 accept_forced_backup: forced.is_some(),
@@ -12508,20 +12520,19 @@ async fn restore_backup(cli: &Cli, api: &ApiClient, args: &RestoreBackupArgs) ->
     #[cfg(unix)]
     ghostd::forget_instance(instance_id);
 
-    if let Some(recovery) = restore_recovery.as_ref() {
-        if !cli.globals.compact {
-            notice(&restore_offer_notice(accepted.job_id));
-        }
+    if check_restore_authorization(&backup, restore_recovery.as_ref(), retry) {
         authorize_backup_restore(
+            cli,
             api,
             RestoreAuthorization {
                 destination_instance_id: instance_id,
                 backup: &backup,
                 accepted: &accepted,
-                recovery,
+                recovery: restore_recovery.as_ref(),
                 idempotency_key: &key.key,
                 poll_seconds: args.mutation.poll_seconds,
                 timeout_seconds: args.authorization_timeout_seconds,
+                show_progress: !cli.globals.compact,
             },
         )
         .await
@@ -12787,11 +12798,21 @@ fn backup_restore_credentials(
     cli: &Cli,
     backup: &BackupView,
     restore_idempotency_key: &str,
+    retry: bool,
 ) -> Result<(BillingAuthorization, Option<keys::RecoveryKeyPair>)> {
-    let recovery = (backup.destination == BackupDestinationKind::GigahostS3
-        || backup.restore_key_rewrap_required)
-        .then(|| backup_recovery_key(cli, backup))
-        .transpose()?;
+    let recovery = if backup.destination == BackupDestinationKind::GigahostS3
+        || backup.restore_key_rewrap_required
+    {
+        match backup_recovery_key(cli, backup) {
+            Ok(recovery) => Some(recovery),
+            // An ordinary local restore may already have been admitted.
+            // The backend checks the flag before billing a fresh recovery.
+            Err(_) if retry && backup.destination == BackupDestinationKind::Local => None,
+            Err(error) => return Err(error),
+        }
+    } else {
+        None
+    };
     let processed_bytes = backup
         .size_bytes
         .context("backup is missing its immutable artifact size")?;
@@ -12843,13 +12864,23 @@ struct RestoreAuthorization<'a> {
     destination_instance_id: Uuid,
     backup: &'a BackupView,
     accepted: &'a JobAccepted,
-    recovery: &'a keys::RecoveryKeyPair,
+    recovery: Option<&'a keys::RecoveryKeyPair>,
     idempotency_key: &'a str,
     poll_seconds: u64,
     timeout_seconds: u64,
+    show_progress: bool,
+}
+
+fn check_restore_authorization(
+    backup: &BackupView,
+    recovery: Option<&keys::RecoveryKeyPair>,
+    retry: bool,
+) -> bool {
+    recovery.is_some() || (retry && backup.destination == BackupDestinationKind::Local)
 }
 
 async fn authorize_backup_restore(
+    cli: &Cli,
     api: &ApiClient,
     context: RestoreAuthorization<'_>,
 ) -> Result<()> {
@@ -12861,16 +12892,14 @@ async fn authorize_backup_restore(
         idempotency_key,
         poll_seconds,
         timeout_seconds,
+        show_progress,
     } = context;
-    let wrapped_data_key = backup
-        .wrapped_data_key
-        .as_deref()
-        .context("backup is missing its wrapped data key")?;
     let Some(offer) = wait_for_restore_offer(
         api,
         accepted.job_id,
         Duration::from_secs(poll_seconds),
         Duration::from_secs(timeout_seconds),
+        show_progress,
     )
     .await?
     else {
@@ -12883,6 +12912,28 @@ async fn authorize_backup_restore(
             "destination hypervisor restore-key offer has already expired"
         );
     }
+    // The admitted job may need authorization even after the backend
+    // repairs its own key and stops advertising a rewrap on the backup.
+    let metadata;
+    let loaded;
+    let (backup, recovery) = if let Some(recovery) = recovery {
+        (backup, recovery)
+    } else {
+        metadata = api
+            .read(
+                &GetBackup {
+                    backup_id: backup.backup_id,
+                },
+                "",
+            )
+            .await?;
+        loaded = backup_recovery_key(cli, &metadata)?;
+        (&metadata, &loaded)
+    };
+    let wrapped_data_key = backup
+        .wrapped_data_key
+        .as_deref()
+        .context("backup is missing its wrapped data key")?;
     let destination_wrapped_data_key = keys::rewrap_backup_data_key(
         recovery,
         &keys::BackupRewrapTarget {
@@ -15205,8 +15256,10 @@ async fn wait_for_restore_offer(
     job_id: Uuid,
     interval: Duration,
     timeout: Duration,
+    show_progress: bool,
 ) -> Result<Option<RestoreKeyOffer>> {
     let deadline = tokio::time::Instant::now() + timeout;
+    let mut show_progress = show_progress;
     loop {
         let job = read_job(api, job_id, interval).await?;
         let Some(awaiting) = job
@@ -15216,6 +15269,9 @@ async fn wait_for_restore_offer(
         else {
             return Ok(None);
         };
+        if awaiting.state == JobStepState::Succeeded {
+            return Ok(None);
+        }
         if terminal(&job) {
             bail!(
                 "restore job {job_id} ended {} before the restore was authorized: {}",
@@ -15231,6 +15287,9 @@ async fn wait_for_restore_offer(
                     .as_deref()
                     .unwrap_or("the authorization step ended")
             );
+        }
+        if std::mem::take(&mut show_progress) {
+            notice(&restore_offer_notice(job_id));
         }
         // The deadline before the offer: one that came with a read ending
         // after it came too late.
@@ -19242,6 +19301,113 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_restore_retries_follow_the_accepted_job() {
+        use hpke::{Kem as _, Serializable as _, kem::X25519HkdfSha256};
+
+        let directory = tempfile::tempdir().unwrap();
+        let seed = directory.path().join("account.seed");
+        keys::generate_seed(&seed).unwrap();
+        let recovery = keys::recovery_key_pair(&keys::load_seed(&seed).unwrap()).unwrap();
+        let (backup_id, source, job_id, created) = (
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+        );
+        let mut backup = backup_json(backup_id, source, "local", "available");
+        backup["recipient_key_fingerprint"] = json!(URL_SAFE_NO_PAD.encode(recovery.fingerprint));
+        backup["wrapped_data_key"] = json!(keys::wrap_backup_data_key(
+            &recovery, source, backup_id, &[23; 32],
+        ));
+        let (_, public) = X25519HkdfSha256::derive_keypair(&[9; 32]);
+        let public = public.to_bytes();
+        let offer = json!({"prepare_restore_key": {
+            "destination_public_key": URL_SAFE_NO_PAD.encode(public),
+            "destination_key_fingerprint": URL_SAFE_NO_PAD.encode(Sha256::digest(public)),
+            "offer_expires_at": Utc::now() + chrono::Duration::minutes(10),
+        }});
+        let id = backup_id.to_string();
+        for command in [
+            &[
+                "instance",
+                "create",
+                "--offering",
+                "offering",
+                "--backup",
+                &id,
+            ][..],
+            &["backup", "restore", &id, "--yes"][..],
+        ] {
+            let restore = command[0] == "backup";
+            let destination = if restore { source } else { created };
+            let accepted = json!({"job_id": job_id,
+                "resource_id": if restore { backup_id } else { created },
+                "status_url": format!("/v1/jobs/{job_id}")});
+            for step in [
+                None,
+                Some(JobStepState::Pending),
+                Some(JobStepState::Succeeded),
+            ] {
+                let mut view = backup.clone();
+                let needs_key = step.is_none();
+                view["restore_key_rewrap_required"] = json!(needs_key);
+                if needs_key {
+                    // A key that cannot be loaded must still allow replay of
+                    // an ordinary admission after the backend loses its key.
+                    view["recipient_key_fingerprint"] = json!(URL_SAFE_NO_PAD.encode([73; 32]));
+                }
+                let mut responses = vec![(200, view.to_string())];
+                if restore {
+                    responses.push((200, young_instance_json(source)));
+                }
+                let waiting: Vec<_> = step
+                    .into_iter()
+                    .map(|state| ("await_restore_authorization", state))
+                    .collect();
+                responses.extend([
+                    (202, accepted.to_string()),
+                    (200, job_json(JobState::Running, &waiting, offer.clone())),
+                ]);
+                if step == Some(JobStepState::Pending) {
+                    responses.extend([(200, backup.to_string()), (202, accepted.to_string())]);
+                }
+                let (url, received) = canned_server(responses).await;
+                let mut arguments = vec!["--compact"];
+                arguments.extend_from_slice(command);
+                arguments.extend_from_slice(&["--idempotency-key", "retry-backup-mutation"]);
+                let result = execute(&account_command(&url, &seed, &arguments))
+                    .await
+                    .unwrap();
+                assert_eq!(result["job_id"], json!(job_id));
+                let requests = received.lock().unwrap();
+                let writes: Vec<_> = requests
+                    .iter()
+                    .filter(|(line, _)| line.starts_with("POST "))
+                    .collect();
+                let body: Value = serde_json::from_slice(&writes[0].1).unwrap();
+                let body = if restore { &body } else { &body["source"] };
+                assert!(body.get("supports_key_rewrap").is_none());
+                if step == Some(JobStepState::Pending) {
+                    assert_eq!(writes.len(), 2);
+                    assert!(writes[1].0.contains(&format!(
+                        "/instances/{destination}/backups/{backup_id}/restore/{job_id}/authorize"
+                    )));
+                    assert_eq!(
+                        requests
+                            .iter()
+                            .filter(|(line, _)| line
+                                .starts_with(&format!("GET /v1/backups/{backup_id} ")))
+                            .count(),
+                        2
+                    );
+                } else {
+                    assert_eq!(writes.len(), 1);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn resumed_hosted_restore_skips_an_accepted_authorization() {
         let interval = Duration::from_millis(10);
         let offer = json!({"prepare_restore_key": {
@@ -19304,21 +19470,21 @@ mod tests {
         let timeout = Duration::from_secs(30);
         for _ in 0..2 {
             assert!(
-                wait_for_restore_offer(&api, Uuid::nil(), interval, timeout)
+                wait_for_restore_offer(&api, Uuid::nil(), interval, timeout, false)
                     .await
                     .unwrap()
                     .is_none()
             );
         }
-        let expired = wait_for_restore_offer(&api, Uuid::nil(), interval, timeout)
+        let expired = wait_for_restore_offer(&api, Uuid::nil(), interval, timeout, false)
             .await
             .unwrap_err();
         assert!(expired.to_string().contains("expired"), "{expired:#}");
-        let failed = wait_for_restore_offer(&api, Uuid::nil(), interval, timeout)
+        let failed = wait_for_restore_offer(&api, Uuid::nil(), interval, timeout, false)
             .await
             .unwrap_err();
         assert!(failed.to_string().contains("ended failed"), "{failed:#}");
-        let offered = wait_for_restore_offer(&api, Uuid::nil(), interval, timeout)
+        let offered = wait_for_restore_offer(&api, Uuid::nil(), interval, timeout, false)
             .await
             .unwrap()
             .unwrap();
@@ -19422,6 +19588,7 @@ mod tests {
             Uuid::nil(),
             Duration::from_secs(30),
             Duration::from_secs(30),
+            false,
         )
         .await
         .unwrap();
@@ -19443,7 +19610,7 @@ mod tests {
         let offered = job_json(JobState::Running, &awaiting, offer);
         let timed_out = "timed out waiting for the destination hypervisor restore-key offer";
         let api = canned_api(vec![(200, offered.clone())]).await;
-        let late = wait_for_restore_offer(&api, Uuid::nil(), Duration::ZERO, Duration::ZERO)
+        let late = wait_for_restore_offer(&api, Uuid::nil(), Duration::ZERO, Duration::ZERO, false)
             .await
             .unwrap_err();
         assert_eq!(late.to_string(), timed_out);
@@ -19456,6 +19623,7 @@ mod tests {
             Uuid::nil(),
             Duration::from_mins(1),
             Duration::from_millis(20),
+            false,
         )
         .await
         .unwrap_err();
@@ -19463,10 +19631,15 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(30));
         // Within the timeout the offer is taken.
         let api = canned_api(vec![(200, offered)]).await;
-        let taken =
-            wait_for_restore_offer(&api, Uuid::nil(), Duration::ZERO, Duration::from_secs(30))
-                .await
-                .unwrap();
+        let taken = wait_for_restore_offer(
+            &api,
+            Uuid::nil(),
+            Duration::ZERO,
+            Duration::from_secs(30),
+            false,
+        )
+        .await
+        .unwrap();
         assert!(taken.is_some());
     }
 
@@ -25889,7 +26062,7 @@ mod tests {
         let key = format!(
             "the key hosted backup {backup_id} was encrypted for (recipient key fingerprint b3RoZXIgc2VlZA)"
         );
-        let error = backup_restore_credentials(&restore(&[]), &backup, "restore-key-0001")
+        let error = backup_restore_credentials(&restore(&[]), &backup, "restore-key-0001", false)
             .err()
             .unwrap();
         assert_eq!(
@@ -25900,9 +26073,10 @@ mod tests {
         );
         assert_eq!(error_output(&error)["error"]["code"], RECOVERY_KEY_MISMATCH);
         let recovery = ["--recovery-seed-file", older.to_str().unwrap()];
-        let error = backup_restore_credentials(&restore(&recovery), &backup, "restore-key-0001")
-            .err()
-            .unwrap();
+        let error =
+            backup_restore_credentials(&restore(&recovery), &backup, "restore-key-0001", false)
+                .err()
+                .unwrap();
         assert_eq!(
             error.to_string(),
             format!(
