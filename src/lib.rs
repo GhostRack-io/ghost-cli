@@ -295,6 +295,7 @@ enum Command {
     X(ghostd::XArgs),
     /// Install and inspect ghostd on a target, follow its jobs, copy files.
     #[cfg(unix)]
+    #[command(visible_alias = "d")]
     Ghostd {
         #[command(subcommand)]
         command: ghostd::GhostdCommand,
