@@ -218,6 +218,11 @@ enum Command {
         #[arg(long, value_parser = parse_idempotency_key)]
         idempotency_key: Option<String>,
     },
+    /// Run CI for a public Radicle repository.
+    RadicleCi {
+        #[command(subcommand)]
+        command: RadicleCiCommand,
+    },
     /// Build, deploy, and roll back a GhostRack NixOS system.
     Nixos {
         #[command(subcommand)]
@@ -310,6 +315,33 @@ enum Command {
     /// directory.
     #[cfg(unix)]
     Mcp(ghostd::McpArgs),
+}
+
+#[derive(Subcommand)]
+enum RadicleCiCommand {
+    /// Pay for one CI run of the repository's default branch.
+    Run {
+        /// Repository ID, with or without the rad: prefix.
+        #[arg(value_parser = parse_radicle_rid)]
+        repo: String,
+        /// Builder tier.
+        #[arg(long, default_value = "4k", value_parser = ["2k", "4k", "8k", "16k", "32k"])]
+        tier: String,
+        /// Key for repeating the exact request. Generated when omitted.
+        #[arg(long, value_parser = parse_idempotency_key)]
+        idempotency_key: Option<String>,
+    },
+}
+
+fn parse_radicle_rid(repo: &str) -> Result<String, String> {
+    let bare = repo.strip_prefix("rad:").unwrap_or(repo);
+    if let Some(encoded) = bare.strip_prefix('z')
+        && encoded.len() <= 40
+        && bs58::decode(encoded).onto(&mut [0; 20]) == Ok(20)
+    {
+        return Ok(format!("rad:{bare}"));
+    }
+    Err("expected a Radicle repository ID (rad:z…)".into())
 }
 
 #[derive(Subcommand)]
@@ -4041,6 +4073,24 @@ async fn execute_command(cli: &Cli) -> Result<Value> {
                     method,
                     path,
                     body.as_ref(),
+                    idempotency_key.as_deref(),
+                )
+                .await
+        }
+        Command::RadicleCi {
+            command:
+                RadicleCiCommand::Run {
+                    repo,
+                    tier,
+                    idempotency_key,
+                },
+        } => {
+            api_client(cli)?
+                .app(
+                    "radicle_ci",
+                    "POST",
+                    "/runs",
+                    Some(&json!({"rid": repo, "tier": tier})),
                     idempotency_key.as_deref(),
                 )
                 .await
@@ -18599,6 +18649,101 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("within this app's retry window, repeat the exact request with --idempotency-key a-stable-app-key"));
+    }
+
+    #[tokio::test]
+    async fn radicle_ci_run_signs_and_repeats_the_same_paid_request() {
+        use ghostrack_client_api::account_auth as auth;
+
+        let bare = "z3PWbzRz9HsiXdhELm9rydBY4cYeK";
+        let rid = format!("rad:{bare}");
+        let run_id = Uuid::now_v7();
+        let receipt = json!({
+            "run_id": run_id, "rid": rid, "tier": "4k",
+            "url": format!("https://ci.radicle.ghostrack.io/runs/{run_id}"),
+        });
+        let (url, received, heads) = canned_server_recording_heads(vec![
+            (202, String::new(), receipt.to_string()),
+            (202, String::new(), receipt.to_string()),
+        ])
+        .await;
+        let directory = tempfile::tempdir().unwrap();
+        let seed = directory.path().join("account.seed");
+        fixture_seed(&seed);
+        let key = "manual-run-fixture-1";
+        let first = account_command(
+            &url,
+            &seed,
+            &["radicle-ci", "run", bare, "--idempotency-key", key],
+        );
+        let retry = account_command(
+            &url,
+            &seed,
+            &[
+                "--json",
+                "radicle-ci",
+                "run",
+                &rid,
+                "--tier",
+                "4k",
+                "--idempotency-key",
+                key,
+            ],
+        );
+        for cli in [&first, &retry] {
+            assert_eq!(execute(cli).await.unwrap(), receipt);
+        }
+        let readable = render_result(&first, &receipt, Terminal::plain());
+        for field in ["run_id", "tier", "url"] {
+            assert!(
+                readable.contains(receipt[field].as_str().unwrap()),
+                "{readable}"
+            );
+        }
+        assert_eq!(
+            serde_json::from_str::<Value>(&render_result(&retry, &receipt, Terminal::plain()))
+                .unwrap(),
+            receipt
+        );
+
+        let target = "/api/mut/v1/apps/radicle_ci/runs";
+        let requests = received.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0], requests[1]);
+        assert_eq!(requests[0].0, format!("POST {target} HTTP/1.1"));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&requests[0].1).unwrap(),
+            json!({"rid": rid, "tier": "4k"})
+        );
+        let identity = keys::authentication_identity(&[7; 32]).unwrap();
+        for head in heads.lock().unwrap().iter() {
+            let header = |name: &str| {
+                head.lines()
+                    .filter_map(|line| line.split_once(": "))
+                    .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                    .unwrap()
+                    .1
+            };
+            assert_eq!(header("idempotency-key"), key);
+            let canonical = auth::canonical_request(&auth::RequestSignatureInput {
+                auth_key_id: header(auth::AUTH_KEY_ID_HEADER),
+                timestamp_unix_ms: header(auth::REQUEST_TIMESTAMP_HEADER).parse().unwrap(),
+                nonce: header(auth::REQUEST_NONCE_HEADER).parse().unwrap(),
+                method: "POST",
+                target,
+                body: &requests[0].1,
+                idempotency_key: Some(key),
+            });
+            assert_eq!(
+                header(auth::REQUEST_SIGNATURE_HEADER),
+                URL_SAFE_NO_PAD.encode(identity.sign(&canonical).to_bytes())
+            );
+        }
+        for (repo, tier) in [("rad:zxyz", "4k"), (bare, "3k")] {
+            assert!(
+                Cli::try_parse_from(["ghost", "radicle-ci", "run", repo, "--tier", tier]).is_err()
+            );
+        }
     }
 
     async fn canned_api(responses: Vec<(u16, String)>) -> ApiClient {
