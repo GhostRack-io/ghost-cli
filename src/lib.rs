@@ -230,6 +230,13 @@ enum Command {
         #[command(subcommand)]
         command: RadicleCiCommand,
     },
+    /// Stage the image refresh's builds for their canaries: the platform's
+    /// image refresh account alone.
+    #[command(hide = true)]
+    ImageRefresh {
+        #[command(subcommand)]
+        command: ImageRefreshCommand,
+    },
     /// Build, deploy, and roll back a GhostRack NixOS system.
     Nixos {
         #[command(subcommand)]
@@ -322,6 +329,28 @@ enum Command {
     /// directory.
     #[cfg(unix)]
     Mcp(ghostd::McpArgs),
+}
+
+#[derive(Subcommand)]
+enum ImageRefreshCommand {
+    /// Stage a VM image build: the JSON of a `StageImageBuildCandidate`
+    /// request.
+    StageBuild {
+        /// The request's JSON.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        #[command(flatten)]
+        idempotency: IdempotencyArgs,
+    },
+    /// Stage the changed stock container images of a release: the JSON of
+    /// a `StageContainerCandidates` request.
+    StageContainers {
+        /// The request's JSON.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        #[command(flatten)]
+        idempotency: IdempotencyArgs,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2247,6 +2276,10 @@ struct ReinstallArgs {
     /// Read the one-time startup shell program from a UTF-8 file.
     #[arg(long, value_name = "FILE", conflicts_with = "startup_command")]
     startup_command_file: Option<PathBuf>,
+    /// The exact build to install, by its ID: the platform's image refresh
+    /// account's test of a staged build alone.
+    #[arg(long, value_name = "BUILD_ID", hide = true)]
+    build: Option<Uuid>,
     /// Confirm destruction of the current root filesystem.
     #[arg(long)]
     yes: bool,
@@ -2412,6 +2445,10 @@ struct RedeployArgs {
     /// repeat for multiple files.
     #[arg(long = "ssh-key-file", value_name = "FILE")]
     ssh_key_files: Vec<PathBuf>,
+    /// The image refresh run whose staged --stock-image to take: the
+    /// platform's image refresh account's test of a release alone.
+    #[arg(long, value_name = "RUN_ID", hide = true, requires = "stock_image")]
+    candidate_run: Option<Uuid>,
     /// Confirm that everything on the root disk but the kept paths is
     /// replaced.
     #[arg(long)]
@@ -4102,6 +4139,37 @@ async fn execute_command(cli: &Cli) -> Result<Value> {
                     idempotency_key.as_deref(),
                 )
                 .await
+        }
+        Command::ImageRefresh { command } => {
+            let api = api_client(cli)?;
+            match command {
+                ImageRefreshCommand::StageBuild { file, idempotency } => {
+                    let request: ghostrack_client_api::website::StageImageBuildCandidateRequest =
+                        serde_json::from_str(&read_text_file(file)?)
+                            .with_context(|| format!("decode {}", file.display()))?;
+                    to_value(
+                        api.write_retryable(
+                            &ghostrack_client_api::api::StageImageBuildCandidate,
+                            &request,
+                            &idempotency.key(),
+                        )
+                        .await?,
+                    )
+                }
+                ImageRefreshCommand::StageContainers { file, idempotency } => {
+                    let request: ghostrack_client_api::website::StageContainerCandidatesRequest =
+                        serde_json::from_str(&read_text_file(file)?)
+                            .with_context(|| format!("decode {}", file.display()))?;
+                    to_value(
+                        api.write_retryable(
+                            &ghostrack_client_api::api::StageContainerCandidates,
+                            &request,
+                            &idempotency.key(),
+                        )
+                        .await?,
+                    )
+                }
+            }
         }
         Command::Nixos { command } => Box::pin(nixos::execute(&api_client(cli)?, command)).await,
         Command::Key {
@@ -10643,6 +10711,7 @@ async fn execute_instance(
                         accept_forced_backup: forced.is_some(),
                         snapshot_reserve_percent: args.snapshot_space,
                         snapshot_reserve_bytes: args.snapshot_space_size,
+                        build_id: args.build,
                     },
                     &retried_by_id(args.mutation.key(), &args.instance_id, instance_id),
                 )
@@ -16002,6 +16071,7 @@ fn redeploy_request(args: &RedeployArgs) -> Result<RedeployInstanceRequest> {
         ssh_public_keys,
         reset: args.reset,
         clear: args.clear.clone(),
+        candidate_run_id: args.candidate_run,
     };
     if let Err(message) = request.validate() {
         return Err(Refusal {
@@ -21618,6 +21688,7 @@ mod tests {
             accept_forced_backup: true,
             snapshot_reserve_percent: None,
             snapshot_reserve_bytes: None,
+            build_id: None,
         };
         let intent = |started_job_id, completed_job_id| {
             serde_json::to_string(&BrowserOperationView {

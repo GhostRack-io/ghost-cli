@@ -8,35 +8,36 @@ use crate::website::{
     AuthorizeBackupRestoreRequest, BackupDownloadView, BackupInstanceView, BackupPricingView,
     BackupScheduleView, BackupView, BrowserOperationInput, BrowserOperationView, CloudIpPoolView,
     CodeLoginRequest, CompleteOperationIntentRequest, CompleteTrialClaimRequest,
-    CompletedTrialClaimView, ContainerLogView, CreateBackupRequest, CreateCloudIpPoolRequest,
-    CreateHostEnrollmentTokenRequest, CreateInstanceRequest, CreateProviderPayoutRequest,
-    CreateSupportTicketRequest, CreditLinkOfferView, CreditLinkRedeemedView,
-    CreditLinkReservationView, DeclareHostEmergencyRequest, DownloadBackupRequest,
-    EnableTotpRequest, GatewayTrafficView, GithubLoginRequest, GithubLoginStart, GithubUnlinked,
-    HandOverCloudIpPoolRequest, HistoryPage, HostAgentUpdateView, HostBackupRecoveryView,
-    HostEnrollmentToken, HostNetworkTestsView, HostPricingView, HostPrivacyView, ImageView,
-    InstanceAddressChangeView, InstanceConsoleLogView, InstanceConsoleSessionsView,
-    InstanceHardwareView, InstanceLocationView, InstanceProviderTerminationView,
-    InstanceProviderView, InstanceSystemView, InstanceTagView, InstanceUpgradeView, InstanceView,
-    JobAccepted, JobPage, JobView, LocationView, LoginGrant, MigrateAccountSeedRequest,
-    NotificationsReadView, OfferingView, PasswordChallenge, PasswordChallengeRequest,
-    PasswordLoginRequest, PendingAccountActionView, PrivateRenterView, ProtectedBalanceView,
-    ProviderAgentsView, ProviderBalanceView, ProviderDisplayNameView, ProviderHostDetailView,
-    ProviderHostView, ProviderIncidentView, ProviderOutageDetailView, ProviderOutagePage,
-    ProviderPayoutAddressView, ProviderPayoutView, ProviderReliabilityView, ProviderRentalView,
-    ProviderSecurityDepositView, ProviderUptimeView, RecoverHostBackupRequest,
-    RecoverHostBackupView, RedeemCreditLinkRequest, RedeemLoginGrantRequest,
-    RedeemLoginGrantResponse, RedeployInstanceRequest, ReinstallInstanceRequest,
-    ReleaseChannelsView, RemoveAccountSshKeyRequest, RenameInstanceRequest,
-    RequestAccountCloseRequest, RequestProviderDisplayNameRequest, ReserveCreditLinkRequest,
-    RestoreBackupRequest, RotateGatewayKeysRequest, ScheduleHostRetirementRequest,
-    ScheduleInstanceRetirementRequest, SessionCodeRequest, SessionCodeView, SessionPoolView,
-    SessionRevocationView, SetAgentUpdatePolicyRequest, SetBackupScheduleRequest,
-    SetHostPrivateRequest, SetHostRentalPauseRequest, SetHostUplinkRequest,
-    SetInstanceBandwidthLimitRequest, SetNotificationReadRequest, SetPortForwardsRequest,
-    SetPowerStateRequest, SetProtectedBalanceRequest, SetProviderIncidentStateRequest,
-    SetProviderPayoutAddressRequest, SetSupportTicketStateRequest, SetTagRedundantRequest,
-    SetWebsitePasswordRequest, StartAgentUpdateSequenceRequest, SupportTicketSummaryView,
+    CompletedTrialClaimView, ContainerCandidatesView, ContainerLogView, CreateBackupRequest,
+    CreateCloudIpPoolRequest, CreateHostEnrollmentTokenRequest, CreateInstanceRequest,
+    CreateProviderPayoutRequest, CreateSupportTicketRequest, CreditLinkOfferView,
+    CreditLinkRedeemedView, CreditLinkReservationView, DeclareHostEmergencyRequest,
+    DownloadBackupRequest, EnableTotpRequest, GatewayTrafficView, GithubLoginRequest,
+    GithubLoginStart, GithubUnlinked, HandOverCloudIpPoolRequest, HistoryPage, HostAgentUpdateView,
+    HostBackupRecoveryView, HostEnrollmentToken, HostNetworkTestsView, HostPricingView,
+    HostPrivacyView, ImageBuildCandidateView, ImageView, InstanceAddressChangeView,
+    InstanceConsoleLogView, InstanceConsoleSessionsView, InstanceHardwareView,
+    InstanceLocationView, InstanceProviderTerminationView, InstanceProviderView,
+    InstanceSystemView, InstanceTagView, InstanceUpgradeView, InstanceView, JobAccepted, JobPage,
+    JobView, LocationView, LoginGrant, MigrateAccountSeedRequest, NotificationsReadView,
+    OfferingView, PasswordChallenge, PasswordChallengeRequest, PasswordLoginRequest,
+    PendingAccountActionView, PrivateRenterView, ProtectedBalanceView, ProviderAgentsView,
+    ProviderBalanceView, ProviderDisplayNameView, ProviderHostDetailView, ProviderHostView,
+    ProviderIncidentView, ProviderOutageDetailView, ProviderOutagePage, ProviderPayoutAddressView,
+    ProviderPayoutView, ProviderReliabilityView, ProviderRentalView, ProviderSecurityDepositView,
+    ProviderUptimeView, RecoverHostBackupRequest, RecoverHostBackupView, RedeemCreditLinkRequest,
+    RedeemLoginGrantRequest, RedeemLoginGrantResponse, RedeployInstanceRequest,
+    ReinstallInstanceRequest, ReleaseChannelsView, RemoveAccountSshKeyRequest,
+    RenameInstanceRequest, RequestAccountCloseRequest, RequestProviderDisplayNameRequest,
+    ReserveCreditLinkRequest, RestoreBackupRequest, RotateGatewayKeysRequest,
+    ScheduleHostRetirementRequest, ScheduleInstanceRetirementRequest, SessionCodeRequest,
+    SessionCodeView, SessionPoolView, SessionRevocationView, SetAgentUpdatePolicyRequest,
+    SetBackupScheduleRequest, SetHostPrivateRequest, SetHostRentalPauseRequest,
+    SetHostUplinkRequest, SetInstanceBandwidthLimitRequest, SetNotificationReadRequest,
+    SetPortForwardsRequest, SetPowerStateRequest, SetProtectedBalanceRequest,
+    SetProviderIncidentStateRequest, SetProviderPayoutAddressRequest, SetSupportTicketStateRequest,
+    SetTagRedundantRequest, SetWebsitePasswordRequest, StageContainerCandidatesRequest,
+    StageImageBuildCandidateRequest, StartAgentUpdateSequenceRequest, SupportTicketSummaryView,
     SupportTicketView, TagInstanceRequest, TotpDisabled, TotpView, TrialClaimStatusView,
     TrialClaimView, UpdateHostPricingRequest, UpdateInstanceRequest, UpgradeInstanceRequest,
     UserNotificationView, WebsitePasswordRemoved, WebsitePasswordView,
@@ -507,6 +508,14 @@ endpoints! {
     /// Move a container instance to another image on its own root disk, keeping its volumes.
     RedeployInstance { instance_id: Uuid } = user POST
         "/api/mut/v1/instances/{instance_id}/redeploy" (RedeployInstanceRequest) => JobAccepted;
+    /// Stage a VM image build for its canary (item 363): the platform's
+    /// `image_refresh` account alone.
+    StageImageBuildCandidate = wallet POST "/api/mut/v1/image-refresh/candidates"
+        (StageImageBuildCandidateRequest) => ImageBuildCandidateView;
+    /// Stage the changed stock container images of a release for their
+    /// canary (item 363): the platform's `image_refresh` account alone.
+    StageContainerCandidates = wallet POST "/api/mut/v1/image-refresh/container-candidates"
+        (StageContainerCandidatesRequest) => ContainerCandidatesView;
     /// Reset a VM's SSH access through cloud-init at its next boot, which the reset starts.
     ResetInstanceAccess { instance_id: Uuid } = wallet POST
         "/api/mut/v1/instances/{instance_id}/reset-access"

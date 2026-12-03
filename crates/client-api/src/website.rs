@@ -4063,6 +4063,12 @@ pub struct RedeployInstanceRequest {
     /// here and given is refused ([`Self::validate`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clear: Vec<RedeploySetting>,
+    /// The image refresh run whose staged stock image `stock_image` names
+    /// ([`StageContainerCandidatesRequest`]): only for the platform's
+    /// `image_refresh` account (item 363); anyone else gets 403. A backend
+    /// before it refuses the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_run_id: Option<Uuid>,
 }
 
 /// A container setting a redeploy can drop for the new image's own
@@ -4508,6 +4514,13 @@ pub struct ReinstallInstanceRequest {
     /// Omitting both reserve fields keeps the existing setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_reserve_bytes: Option<u64>,
+    /// The exact build of `image_id` to install instead of the current one
+    /// of the host's level: only for the platform's `image_refresh`
+    /// account (item 363), which tests a staged build before it is
+    /// published; anyone else gets 403. A backend before it refuses the
+    /// field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_id: Option<Uuid>,
 }
 
 /// Reset an instance's SSH access through cloud-init (`ResetInstanceAccess`): at the guest's next
@@ -10185,4 +10198,78 @@ pub struct VpnCatalogView {
     pub locations: Vec<VpnLocationView>,
     #[serde(default)]
     pub tracked_connection_prices: Vec<VpnTrackedConnectionPrice>,
+}
+
+/// A VM image build the refresh VM made, staged for its canary before the
+/// operator publishes it (`StageImageBuildCandidate`, item 363): only the
+/// platform's `image_refresh` account stages one. The fields are those the
+/// operator's `image-builds set` publishes a build with; the build is
+/// stored disabled, never chosen for anyone's instance, until the operator
+/// enables it. The same request again answers the same build.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StageImageBuildCandidateRequest {
+    /// The refresh run that made the build.
+    pub run_id: Uuid,
+    /// The image's slug.
+    pub image: String,
+    /// The build's label, `YYYYMMDD-N`.
+    pub label: String,
+    /// The file on the images CDN.
+    pub source_url: String,
+    /// Hex-encoded SHA-256 of the file.
+    pub sha256: String,
+    /// The least root disk a size needs for the build.
+    pub minimum_disk_bytes: u64,
+    pub firmware: GuestFirmware,
+    /// The build's x86-64 level, its base's.
+    pub x86_64_level: u8,
+    /// The label of the build of the same image it was made from; none for
+    /// a build made from another file, of a level the image has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_build: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packages_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_info_url: Option<String>,
+}
+
+/// A staged VM image build ([`StageImageBuildCandidateRequest`]).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ImageBuildCandidateView {
+    /// What [`ReinstallInstanceRequest::build_id`] names.
+    pub build_id: Uuid,
+    pub image_id: Uuid,
+    pub image: String,
+    pub label: String,
+    pub x86_64_level: u8,
+    /// Whether the operator published it since.
+    pub enabled: bool,
+}
+
+/// Stock container images of a release of the container images, staged for
+/// the canary before the operator imports the release
+/// (`StageContainerCandidates`, item 363): only the platform's
+/// `image_refresh` account stages them, and only its redeploys with
+/// [`RedeployInstanceRequest::candidate_run_id`] see them. Each entry is
+/// pinned by its digest, from the registry namespace the stock images
+/// come from. The same request again answers the same entries.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StageContainerCandidatesRequest {
+    /// The refresh run that tests them.
+    pub run_id: Uuid,
+    /// The release, `images-YYYYMMDD-N`.
+    pub container_release: String,
+    /// The changed images, as the release's import lists them.
+    pub images: Vec<StockImage>,
+}
+
+/// Staged stock container images ([`StageContainerCandidatesRequest`]).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ContainerCandidatesView {
+    pub run_id: Uuid,
+    pub container_release: String,
+    /// The staged images' slugs, sorted.
+    pub images: Vec<String>,
 }
