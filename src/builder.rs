@@ -337,7 +337,7 @@ pub(crate) async fn execute(cli: &Cli, command: &BuilderCommand) -> Result<Value
             let [key] = keys.as_slice() else {
                 bail!("--ssh-key-file must contain one OpenSSH public key");
             };
-            let key = json!({
+            let body = json!({
                 "tier": args.tier.to_possible_value().expect("builder tier").get_name(),
                 "kind": args.kind.to_possible_value().expect("builder kind").get_name(),
                 "image": image,
@@ -352,11 +352,14 @@ pub(crate) async fn execute(cli: &Cli, command: &BuilderCommand) -> Result<Value
             let mut lease = receive(
                 api.request(Method::POST, MUTATE_LEASES)?
                     .header("Idempotency-Key", &idempotency_key)
-                    .json(&key),
+                    .json(&body),
             )
             .await
             .with_context(|| {
-                format!("retry this request with --idempotency-key {idempotency_key:?}")
+                format!(
+                    "retry this request with --idempotency-key={}",
+                    crate::shell_word(&idempotency_key)
+                )
             })?;
             lease
                 .as_object_mut()
