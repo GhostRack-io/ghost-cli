@@ -38,13 +38,17 @@ pub(crate) const FAILED_TO_START: u8 = 127;
     after_help = "Examples:\n  ghost x web-1 -- ls -la /etc\n  ghost x web-1 --cwd /srv/app -- git status\n  ghost x ssh://me@example.com:2222 --script ./deploy.sh -- --fast\n  ghost x web-1 --detach -- ./server --port 8080"
 )]
 pub(crate) struct XArgs {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// Instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     #[arg(value_parser = super::check_target)]
     target: String,
 
     /// The user to log in as over SSH (an instance's default is root).
     #[arg(long, value_parser = super::target::parse_user)]
     user: Option<String>,
+
+    /// SSH private key file for a builder.
+    #[arg(short = 'i', long, value_name = "FILE")]
+    identity: Option<PathBuf>,
 
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours: a rename, or a new
@@ -201,14 +205,15 @@ fn spec(args: &XArgs) -> Result<ExecSpec> {
 /// Runs `ghost x` and answers its exit code; ghost's own failures are
 /// written to stderr and answered 255.
 pub(crate) async fn run(cli: &Cli, args: &XArgs) -> u8 {
-    let resolver = Arc::new(Resolver::new(
-        &cli.globals.api_url,
-        cli.globals.seed_file.clone(),
-        true,
-    ));
     let target = match parse_target(&args.target) {
         Ok(target) => target,
         Err(error) => return failed(&anyhow::anyhow!(error)),
+    };
+    let resolver = Resolver::new(&cli.globals.api_url, cli.globals.seed_file.clone(), true)
+        .with_builder_identity(&target, args.identity.clone());
+    let resolver = match resolver {
+        Ok(resolver) => Arc::new(resolver),
+        Err(error) => return failed(&error),
     };
     let pool = Pool::new(&args.target, target, args.user.clone(), resolver);
     if args.refresh

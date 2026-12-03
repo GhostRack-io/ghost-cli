@@ -37,6 +37,10 @@ fn targets_parse() {
     assert_eq!(parse_target("local"), Ok(Target::Local));
     let id = Uuid::now_v7();
     assert_eq!(
+        parse_target(&format!("builder:{id}")),
+        Ok(Target::Builder(id))
+    );
+    assert_eq!(
         parse_target(&id.to_string()),
         Ok(Target::Instance(InstanceReference::Id(id)))
     );
@@ -83,6 +87,9 @@ fn targets_parse() {
 #[test]
 fn hostile_targets_are_refused() {
     for bad in [
+        "builder:",
+        "builder:rocky-9",
+        "builder:00000000-0000-0000-0000-000000000000/ssh",
         "ssh://-oProxyCommand=evil",
         "ssh://me@-oProxyCommand=evil",
         "ssh://-l@host",
@@ -729,6 +736,7 @@ fn named(name: &str, address: &str) -> InstanceView {
 fn host_of(endpoint: &Endpoint) -> String {
     match endpoint {
         Endpoint::Ssh { host, .. } => host.clone(),
+        Endpoint::Builder { id, .. } => format!("builder:{id}"),
         Endpoint::Local { .. } => "local".to_owned(),
     }
 }

@@ -6,7 +6,9 @@
 
 mod api;
 mod backup_file;
+mod builder;
 mod dispatch;
+pub use builder::run_builder_connect;
 pub use dispatch::dispatch;
 #[cfg(unix)]
 mod console;
@@ -202,6 +204,11 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Start and use a temporary builder with a Build key.
+    Builder {
+        #[command(subcommand)]
+        command: builder::BuilderCommand,
+    },
     /// Send a signed JSON request to a platform app.
     App {
         /// Name of the platform app to call.
@@ -4060,6 +4067,7 @@ pub async fn execute(cli: &Cli) -> Result<Value> {
 
 async fn execute_command(cli: &Cli) -> Result<Value> {
     match &cli.command {
+        Command::Builder { command } => Box::pin(builder::execute(cli, command)).await,
         Command::App {
             name,
             method,
@@ -4851,6 +4859,14 @@ impl Summary {
             serde_json::from_value(output.clone()).ok()
         }
         match command {
+            Command::Builder {
+                command: builder::BuilderCommand::List { .. },
+            } => Some(Self {
+                columns: vec!["id", "state", "tier", "kind", "image", "deadline"],
+                rows: output["items"].as_array()?.clone(),
+                next_cursor: output["next_cursor"].as_str().map(str::to_owned),
+                note: None,
+            }),
             Command::Instance {
                 command: InstanceCommand::List { .. },
             } => parsed(output).map(Self::instances),

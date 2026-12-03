@@ -153,6 +153,7 @@ pub(crate) fn is_remote(error: &anyhow::Error, kind: ErrorKind) -> bool {
 pub(crate) struct Link {
     connection: Connection,
     child: Mutex<Child>,
+    _relay: Option<crate::builder::Relay>,
     #[cfg(test)]
     pid: Option<u32>,
     dead: AtomicBool,
@@ -364,9 +365,17 @@ fn lost_change(label: &str, request: &v2::Request, reason: &str) -> anyhow::Erro
 
 /// Spawns `endpoint`'s command and opens a ghostd connection over it.
 async fn open(label: &str, endpoint: &Endpoint) -> Result<Link> {
-    let argv = endpoint.argv();
-    let mut command = Command::new(&argv[0]);
-    command.args(&argv[1..]);
+    let (mut command, relay) = if let Some((command, relay)) = endpoint
+        .builder_command(super::target::REMOTE_COMMAND)
+        .await?
+    {
+        (command, Some(relay))
+    } else {
+        let argv = endpoint.argv();
+        let mut command = Command::new(&argv[0]);
+        command.args(&argv[1..]);
+        (command, None)
+    };
     if let Endpoint::Local { env, .. } = endpoint {
         command.envs(env.iter().map(|(name, value)| (name, value)));
     }
@@ -382,10 +391,10 @@ async fn open(label: &str, endpoint: &Endpoint) -> Result<Link> {
                     "ghostd is not installed on local: {} is not found (set GHOSTD_BIN or put ghostd on PATH)",
                     program.display()
                 ),
-                Endpoint::Ssh { .. } => anyhow!("cannot run ssh: it is not installed"),
+                Endpoint::Ssh { .. } | Endpoint::Builder { .. } => anyhow!("cannot run ssh: it is not installed"),
             }
         } else {
-            anyhow!("cannot run {}: {error}", argv[0].to_string_lossy())
+            anyhow!("cannot run {}: {error}", command.as_std().get_program().to_string_lossy())
         }
     })?;
     #[cfg(test)]
@@ -421,6 +430,7 @@ async fn open(label: &str, endpoint: &Endpoint) -> Result<Link> {
             return Ok(Link {
                 connection,
                 child: Mutex::new(child),
+                _relay: relay,
                 #[cfg(test)]
                 pid,
                 dead: AtomicBool::new(false),
@@ -479,7 +489,7 @@ async fn open(label: &str, endpoint: &Endpoint) -> Result<Link> {
     };
     if !shown.is_empty() {
         message.push_str(match endpoint {
-            Endpoint::Ssh { .. } => "; ssh said: ",
+            Endpoint::Ssh { .. } | Endpoint::Builder { .. } => "; ssh said: ",
             Endpoint::Local { .. } => "; it said: ",
         });
         message.push_str(&shown);

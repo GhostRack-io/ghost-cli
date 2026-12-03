@@ -13,6 +13,9 @@ fn main() -> ExitCode {
 #[tokio::main]
 async fn runtime_main() -> ExitCode {
     let cli = ghost::parse();
+    if let Some(code) = ghost::run_builder_connect(&cli).await {
+        return ExitCode::from(code);
+    }
     // `ghost x`, `ghost mcp` and `ghost ghostd job logs` write their own
     // output and choose their exit code.
     #[cfg(unix)]

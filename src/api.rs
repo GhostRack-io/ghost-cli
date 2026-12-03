@@ -70,6 +70,48 @@ impl MutationKey {
     }
 }
 
+pub(crate) fn parse_base_url(base_url: &str) -> Result<Url> {
+    let mut base_url = Url::parse(base_url).context("parse --api-url")?;
+    if !matches!(base_url.scheme(), "http" | "https") {
+        bail!("--api-url must use http or https");
+    }
+    if base_url.scheme() == "http" && !base_url.host_str().is_some_and(is_literal_ip_host) {
+        bail!("plain HTTP is allowed only for a literal-IP test backend");
+    }
+    if base_url.cannot_be_a_base()
+        || base_url.host_str().is_none()
+        || !base_url.username().is_empty()
+        || base_url.password().is_some()
+        || base_url.query().is_some()
+        || base_url.fragment().is_some()
+    {
+        bail!("--api-url must be a base URL without a query or fragment");
+    }
+    if !base_url.path().ends_with('/') {
+        let path = format!("{}/", base_url.path());
+        base_url.set_path(&path);
+    }
+    Ok(base_url)
+}
+
+pub(crate) fn http_client_builder(release: &str) -> Result<reqwest::ClientBuilder> {
+    // Every request names this ghost and its release, by which the
+    // backend refuses a release it no longer serves.
+    let identity = client_identity(GHOST_CLIENT, release);
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        CLIENT_HEADER,
+        reqwest::header::HeaderValue::from_str(&identity).context("name this ghost")?,
+    );
+    Ok(reqwest::Client::builder()
+        .user_agent(identity)
+        .default_headers(headers)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .pool_max_idle_per_host(1)
+        .redirect(reqwest::redirect::Policy::none()))
+}
+
 impl ApiClient {
     /// A client that signs with `identity`, or sends only public requests.
     #[cfg(test)]
@@ -96,41 +138,8 @@ impl ApiClient {
         load_identity: IdentityLoader,
         release: &str,
     ) -> Result<Self> {
-        let mut base_url = Url::parse(base_url).context("parse --api-url")?;
-        if !matches!(base_url.scheme(), "http" | "https") {
-            bail!("--api-url must use http or https");
-        }
-        if base_url.scheme() == "http" && !base_url.host_str().is_some_and(is_literal_ip_host) {
-            bail!("plain HTTP is allowed only for a literal-IP test backend");
-        }
-        if base_url.cannot_be_a_base()
-            || base_url.host_str().is_none()
-            || !base_url.username().is_empty()
-            || base_url.password().is_some()
-            || base_url.query().is_some()
-            || base_url.fragment().is_some()
-        {
-            bail!("--api-url must be a base URL without a query or fragment");
-        }
-        if !base_url.path().ends_with('/') {
-            let path = format!("{}/", base_url.path());
-            base_url.set_path(&path);
-        }
-        // Every request names this ghost and its release, by which the
-        // backend refuses a release it no longer serves.
-        let identity = client_identity(GHOST_CLIENT, release);
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(
-            CLIENT_HEADER,
-            reqwest::header::HeaderValue::from_str(&identity).context("name this ghost")?,
-        );
-        let client = reqwest::Client::builder()
-            .user_agent(identity)
-            .default_headers(headers)
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .pool_max_idle_per_host(1)
-            .redirect(reqwest::redirect::Policy::none())
+        let base_url = parse_base_url(base_url)?;
+        let client = http_client_builder(release)?
             .build()
             .context("build HTTP client")?;
         Ok(Self {

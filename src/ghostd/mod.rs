@@ -11,6 +11,7 @@ mod mcp;
 mod ops;
 mod sessions;
 mod target;
+pub(crate) use target::known_hosts_file;
 #[cfg(test)]
 mod tests;
 mod x;
@@ -52,13 +53,17 @@ pub(crate) fn check_target(value: &str) -> Result<String, String> {
 /// The target of a `ghost ghostd` command.
 #[derive(Args, Clone)]
 pub(crate) struct TargetArgs {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// Instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     #[arg(value_parser = check_target)]
     target: String,
 
     /// The user to log in as over SSH (an instance's default is root).
     #[arg(long, value_parser = target::parse_user)]
     user: Option<String>,
+
+    /// SSH private key file for a builder.
+    #[arg(short = 'i', long, value_name = "FILE")]
+    identity: Option<PathBuf>,
 
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours: a rename, or a new
@@ -71,11 +76,10 @@ pub(crate) struct TargetArgs {
 impl TargetArgs {
     async fn pool(&self, cli: &Cli) -> Result<Pool> {
         let target = parse_target(&self.target).map_err(anyhow::Error::msg)?;
-        let resolver = Arc::new(Resolver::new(
-            &cli.globals.api_url,
-            cli.globals.seed_file.clone(),
-            true,
-        ));
+        let resolver = Arc::new(
+            Resolver::new(&cli.globals.api_url, cli.globals.seed_file.clone(), true)
+                .with_builder_identity(&target, self.identity.clone())?,
+        );
         let pool = Pool::new(&self.target, target, self.user.clone(), resolver);
         if self.refresh {
             pool.refresh().await?;

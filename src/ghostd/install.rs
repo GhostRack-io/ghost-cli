@@ -324,20 +324,28 @@ pub(crate) async fn install_release(
 
 /// `sh` on the target: over SSH the login shell runs `remote`, locally
 /// `sh` gets `local` as its arguments.
-fn command(endpoint: &Endpoint, remote: &str, local: &[String]) -> Command {
+async fn command(
+    endpoint: &Endpoint,
+    remote: &str,
+    local: &[String],
+) -> Result<(Command, Option<crate::builder::Relay>)> {
+    if let Some((command, relay)) = endpoint.builder_command(remote).await? {
+        return Ok((command, Some(relay)));
+    }
     match endpoint {
+        Endpoint::Builder { .. } => unreachable!("builder SSH needs a live relay"),
         Endpoint::Ssh { .. } => {
             let mut argv = endpoint.ssh_prefix();
             argv.push(OsString::from(remote));
             let mut command = Command::new(&argv[0]);
             command.args(&argv[1..]);
-            command
+            Ok((command, None))
         }
         Endpoint::Local { env, .. } => {
             let mut command = Command::new("sh");
             command.args(local);
             command.envs(env.iter().map(|(name, value)| (name, value)));
-            command
+            Ok((command, None))
         }
     }
 }
@@ -348,12 +356,10 @@ pub(crate) async fn machine(pool: &Pool) -> Result<String> {
     let mut endpoint = pool.endpoint().await?;
     let mut fell_back = false;
     loop {
+        let (mut command, _relay) = command(&endpoint, ARCH_COMMAND, &local).await?;
         let output = tokio::time::timeout(
             Duration::from_mins(1),
-            command(&endpoint, ARCH_COMMAND, &local)
-                .stdin(Stdio::null())
-                .kill_on_drop(true)
-                .output(),
+            command.stdin(Stdio::null()).kill_on_drop(true).output(),
         )
         .await
         .map_err(|_| anyhow!("{} did not say its machine within a minute", pool.label()))?
@@ -441,7 +447,7 @@ async fn run_on(
     stdin: Option<&[u8]>,
     mut output: impl FnMut(&str) + Send,
 ) -> Result<InstallNotes, Refused> {
-    let mut command = command(endpoint, remote, local);
+    let (mut command, _relay) = command(endpoint, remote, local).await?;
     command
         .stdin(if stdin.is_some() {
             Stdio::piped()

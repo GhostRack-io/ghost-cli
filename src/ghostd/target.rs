@@ -55,6 +55,8 @@ pub(crate) const CACHE_LIFETIME: Duration = Duration::from_hours(24);
 pub(crate) enum Target {
     /// An instance of the account, by its ID or name.
     Instance(InstanceReference),
+    /// A temporary builder, reached by its Build-key-authorized relay.
+    Builder(Uuid),
     /// `ssh://[user@]host[:port]`: any machine the user can reach.
     Ssh {
         user: Option<String>,
@@ -65,8 +67,7 @@ pub(crate) enum Target {
     Local,
 }
 
-/// Parse a target: `local`, `ssh://[user@]host[:port]`, or an instance ID
-/// or name.
+/// Parse a local, SSH, instance or builder target.
 pub(crate) fn parse_target(value: &str) -> Result<Target, String> {
     if value == "local" {
         return Ok(Target::Local);
@@ -74,10 +75,17 @@ pub(crate) fn parse_target(value: &str) -> Result<Target, String> {
     if let Some(rest) = value.strip_prefix("ssh://") {
         return parse_ssh_target(rest);
     }
+    if let Some(id) = value.strip_prefix("builder:") {
+        return id
+            .parse()
+            .map(Target::Builder)
+            .map_err(|_| "builder: must be followed by a lease UUID".to_owned());
+    }
     crate::parse_instance_reference(value)
         .map(Target::Instance)
         .map_err(|_| {
-            "must be an instance ID or name, ssh://[user@]host[:port], or local".to_owned()
+            "must be an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local"
+                .to_owned()
         })
 }
 
@@ -189,6 +197,11 @@ pub(crate) fn parse_user(value: &str) -> Result<String, String> {
 /// Where a connection goes, once a target is resolved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Endpoint {
+    Builder {
+        api_url: String,
+        id: Uuid,
+        identity: Option<PathBuf>,
+    },
     Ssh {
         host: String,
         port: Option<u16>,
@@ -265,13 +278,14 @@ impl Endpoint {
                 control_path: None,
                 host_keys: host_keys.clone(),
             },
-            Self::Local { .. } => self.clone(),
+            Self::Local { .. } | Self::Builder { .. } => self.clone(),
         }
     }
 
     /// The argv that reaches `ghostd stdio`.
     pub(crate) fn argv(&self) -> Vec<OsString> {
         match self {
+            Self::Builder { .. } => unreachable!("builder SSH needs a live relay"),
             Self::Ssh { .. } => {
                 let mut argv = self.ssh_prefix();
                 argv.push(REMOTE_COMMAND.into());
@@ -284,6 +298,25 @@ impl Endpoint {
                 "ghost".into(),
             ],
         }
+    }
+
+    /// Open a separate authorized relay for a builder's SSH subprocess.
+    pub(crate) async fn builder_command(
+        &self,
+        remote: &str,
+    ) -> Result<Option<(tokio::process::Command, crate::builder::Relay)>> {
+        let Self::Builder {
+            api_url,
+            id,
+            identity,
+        } = self
+        else {
+            return Ok(None);
+        };
+        let (mut ssh, relay) =
+            crate::builder::ssh_command(api_url, *id, identity.as_deref(), true).await?;
+        ssh.arg(remote);
+        Ok(Some((ssh, relay)))
     }
 
     /// `ssh` with its options and the host, before the remote command.
@@ -367,6 +400,7 @@ impl Endpoint {
                 text
             }
             Self::Local { .. } => "local".to_owned(),
+            Self::Builder { id, .. } => format!("builder:{id}"),
         }
     }
 }
@@ -765,6 +799,7 @@ pub(crate) const LOCAL_HOST_KEY: &str = "local";
 pub(crate) struct Resolver {
     api_url: String,
     seed_file: Option<PathBuf>,
+    builder_identity: Option<PathBuf>,
     /// The cache file; `None` keeps nothing (tests).
     cache_file: Option<PathBuf>,
     /// Whether the endpoints use SSH's multiplexing.
@@ -1020,6 +1055,7 @@ impl Resolver {
         Self {
             api_url: api_url.to_owned(),
             seed_file,
+            builder_identity: None,
             cache_file: default_cache_file(),
             multiplex,
             #[cfg(test)]
@@ -1027,6 +1063,18 @@ impl Resolver {
             #[cfg(test)]
             addresses: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_builder_identity(
+        mut self,
+        target: &Target,
+        identity: Option<PathBuf>,
+    ) -> Result<Self> {
+        if identity.is_some() && !matches!(target, Target::Builder(_)) {
+            bail!("--identity applies to builder:<uuid> targets");
+        }
+        self.builder_identity = identity;
+        Ok(self)
     }
 
     /// The API instances are looked up with, which also names the ghostd
@@ -1051,6 +1099,7 @@ impl Resolver {
         Self {
             api_url: api_url.to_owned(),
             seed_file,
+            builder_identity: None,
             cache_file,
             multiplex: false,
             local: None,
@@ -1122,7 +1171,10 @@ impl Resolver {
 
     /// The scope host IDs are kept in: the account's, or without an
     /// account key (`ssh://` and `local` need none) one of the API's own.
-    fn host_scope(&self) -> String {
+    fn host_scope(&self, key: &str) -> String {
+        if key.starts_with("builder:") {
+            return format!("{} builders", self.api_url);
+        }
         match self.account_scope() {
             Ok(Some(scope)) => scope,
             _ => format!("{} no account", self.api_url),
@@ -1165,6 +1217,21 @@ impl Resolver {
                 instance_id: None,
                 host_key: LOCAL_HOST_KEY.to_owned(),
             }),
+            Target::Builder(id) => {
+                if user.is_some_and(|user| user != "root") {
+                    bail!("builders use the root SSH user");
+                }
+                Ok(Resolved {
+                    endpoint: Endpoint::Builder {
+                        api_url: self.api_url.clone(),
+                        id: *id,
+                        identity: self.builder_identity.clone(),
+                    },
+                    cached: false,
+                    instance_id: None,
+                    host_key: format!("builder:{id}"),
+                })
+            }
             Target::Ssh {
                 user: target_user,
                 host,
@@ -1303,7 +1370,7 @@ impl Resolver {
     pub(crate) fn host_id(&self, key: &str) -> Option<ghostd_protocol::v2::HostId> {
         self.read_cache()
             .scopes
-            .get(&self.host_scope())?
+            .get(&self.host_scope(key))?
             .hosts
             .get(key)?
             .host_id
@@ -1314,7 +1381,7 @@ impl Resolver {
     /// Keeps the host ID learned for `key`; answers whether it was
     /// written.
     pub(crate) fn store_host_id(&self, key: &str, host_id: ghostd_protocol::v2::HostId) -> bool {
-        let scope = self.host_scope();
+        let scope = self.host_scope(key);
         let now = now_seconds();
         self.update_cache(|cache| {
             cache.scopes.entry(scope).or_default().hosts.insert(
@@ -1329,7 +1396,7 @@ impl Resolver {
 
     /// Forgets the host ID learned for `key`.
     pub(crate) fn forget_host(&self, key: &str) {
-        let scope = self.host_scope();
+        let scope = self.host_scope(key);
         self.update_cache(|cache| {
             if let Some(scope) = cache.scopes.get_mut(&scope) {
                 scope.hosts.remove(key);
@@ -1348,6 +1415,14 @@ impl Resolver {
         };
         let mut forgotten = Forgotten::default();
         match target {
+            Target::Builder(id) => {
+                let key = format!("builder:{id}");
+                forgotten.hosts = usize::from(self.host_id(&key).is_some());
+                self.forget_host(&key);
+                if let Ok(path) = known_hosts_file() {
+                    remove_known_host(&path, &crate::builder::host_alias(*id));
+                }
+            }
             Target::Local => {
                 change_cache_file(&path, |cache| {
                     for scope in cache.scopes.values_mut() {
