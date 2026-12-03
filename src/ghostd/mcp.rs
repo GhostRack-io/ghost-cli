@@ -226,7 +226,7 @@ pub(crate) struct ProgramInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct ExecInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -279,7 +279,7 @@ pub(crate) struct ExecOutput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct JobStartInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -302,7 +302,7 @@ pub(crate) struct JobStarted {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct TargetInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -312,7 +312,7 @@ pub(crate) struct TargetInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct JobListInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -333,7 +333,7 @@ pub(crate) struct JobList {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct JobInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -344,7 +344,7 @@ pub(crate) struct JobInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct JobWaitInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -375,7 +375,7 @@ impl From<StreamInput> for Stream {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct JobLogsInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -423,7 +423,7 @@ pub(crate) struct LogOutput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct JobSignalInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -436,7 +436,7 @@ pub(crate) struct JobSignalInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct JobStopInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -456,7 +456,7 @@ pub(crate) struct Done {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct FileReadInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -496,7 +496,7 @@ pub(crate) struct FileReadOutput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct FileWriteInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -531,7 +531,7 @@ pub(crate) struct Written {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct FileEditInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -557,7 +557,7 @@ pub(crate) struct Edited {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct FileListInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -591,7 +591,7 @@ pub(crate) struct Listing {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct FileSearchInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -631,7 +631,7 @@ pub(crate) struct Matches {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct FileStatInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -653,7 +653,7 @@ pub(crate) struct StatOutput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct FileRemoveInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -668,7 +668,7 @@ pub(crate) struct FileRemoveInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct FileRenameInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -683,7 +683,7 @@ pub(crate) struct FileRenameInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct FileMkdirInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -711,7 +711,7 @@ pub(crate) enum DirectionInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct SyncInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -731,7 +731,7 @@ pub(crate) struct SyncInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct InstallInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -750,7 +750,7 @@ pub(crate) struct InstallInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct SessionStartInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -790,7 +790,7 @@ pub(crate) struct SessionStarted {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct SessionSendInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -822,7 +822,7 @@ pub(crate) enum UntilInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct SessionReadInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -848,7 +848,7 @@ pub(crate) struct SessionReadInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct SessionResizeInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -863,7 +863,7 @@ pub(crate) struct SessionResizeInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct SessionSignalInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -876,7 +876,7 @@ pub(crate) struct SessionSignalInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct SessionCloseInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -890,7 +890,7 @@ pub(crate) struct SessionCloseInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct SessionLogInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -918,7 +918,7 @@ pub(crate) struct SessionList {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct WaitInput {
-    /// The target: an instance ID or name, ssh://[user@]host[:port], or local.
+    /// The target: an instance ID or name, builder:<uuid>, ssh://[user@]host[:port], or local.
     target: String,
     /// Look an instance up through the API first, instead of using the
     /// name and address cached for up to 24 hours.
@@ -2570,7 +2570,7 @@ impl ServerHandler for GhostServer {
                 "Work on machines through ghostd: run programs (ghostd_exec, argv arrays, \
 no quoting), start long-running work as jobs (ghostd_job_start), and read, write, edit, \
 search and sync files. A target is an instance ID or name of the GhostRack account, \
-ssh://[user@]host[:port], or local. Interactive programs (a REPL, an installer that asks \
+builder:<uuid>, ssh://[user@]host[:port], or local. Interactive programs (a REPL, an installer that asks \
 questions) run in sessions (ghostd_session_start, _send, _read); ghostd_wait waits for a \
 port, a URL, a file or a job instead of polling; ghostd_machine_state says what is going \
 on on a machine. ghostd_install installs ghostd on a target that lacks it, and updates it \

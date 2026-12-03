@@ -332,22 +332,24 @@ async fn command(
     if let Some((command, relay)) = endpoint.builder_command(remote).await? {
         return Ok((command, Some(relay)));
     }
-    match endpoint {
+    let mut command = match endpoint {
         Endpoint::Builder { .. } => unreachable!("builder SSH needs a live relay"),
         Endpoint::Ssh { .. } => {
             let mut argv = endpoint.ssh_prefix();
             argv.push(OsString::from(remote));
             let mut command = Command::new(&argv[0]);
             command.args(&argv[1..]);
-            Ok((command, None))
+            command
         }
         Endpoint::Local { env, .. } => {
             let mut command = Command::new("sh");
             command.args(local);
             command.envs(env.iter().map(|(name, value)| (name, value)));
-            Ok((command, None))
+            command
         }
-    }
+    };
+    command.env_remove(crate::builder::BUILD_KEY_ENV);
+    Ok((command, None))
 }
 
 /// The target's system and machine, as `uname -sm` names them.

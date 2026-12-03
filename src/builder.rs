@@ -13,11 +13,12 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use reqwest::{
     Method, Response, StatusCode, Upgraded, Url,
     header::{
-        AUTHORIZATION, CONNECTION, HeaderMap, HeaderValue, SEC_WEBSOCKET_ACCEPT,
+        AUTHORIZATION, CONNECTION, CONTENT_TYPE, HeaderMap, HeaderValue, SEC_WEBSOCKET_ACCEPT,
         SEC_WEBSOCKET_EXTENSIONS, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_PROTOCOL, SEC_WEBSOCKET_VERSION,
         UPGRADE,
     },
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -39,15 +40,17 @@ use zeroize::Zeroizing;
 
 use crate::{
     Cli, Command, Terminal,
-    api::{http_client_builder, parse_base_url},
+    api::{http_client_builder, is_transient, parse_base_url, status_error},
 };
 
-const BUILD_KEY_ENV: &str = "GHOST_BUILD_KEY";
+pub(crate) const BUILD_KEY_ENV: &str = "GHOST_BUILD_KEY";
 const LEASES: &str = "v1/builders/leases";
 const MUTATE_LEASES: &str = "api/mut/v1/builders/leases";
 const VM_IMAGE: &str = "ghostrack-renter-builder";
 const MAX_DURATION_SECONDS: u64 = 43_200;
+const MAX_ERROR_BODY: usize = 8 * 1024;
 const CHUNK: usize = 16 * 1024;
+const READINESS_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -170,6 +173,38 @@ struct BuilderApi {
     authorization: HeaderValue,
 }
 
+#[derive(Default, Deserialize)]
+struct ErrorFields {
+    code: Option<String>,
+    request_id: Option<String>,
+}
+
+impl ErrorFields {
+    async fn read(response: &mut Response) -> Option<Self> {
+        let json = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"));
+        if !json
+            || response
+                .content_length()
+                .is_some_and(|length| length > MAX_ERROR_BODY as u64)
+        {
+            return None;
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if chunk.len() > MAX_ERROR_BODY - body.len() {
+                return None;
+            }
+            body.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&body).ok()
+    }
+}
+
 impl BuilderApi {
     fn new(api_url: &str) -> Result<Self> {
         let base = parse_base_url(api_url)?;
@@ -183,10 +218,10 @@ impl BuilderApi {
                 }),
             "Build keys require HTTPS except on a loopback test backend"
         );
-        let secret = Zeroizing::new(
-            std::env::var(BUILD_KEY_ENV)
-                .context("set GHOST_BUILD_KEY to the Build key for this lease")?,
-        );
+        let secret =
+            Zeroizing::new(std::env::var(BUILD_KEY_ENV).map_err(|_| {
+                anyhow::anyhow!("set GHOST_BUILD_KEY to the Build key for this lease")
+            })?);
         ensure!(
             secret.starts_with("ghb_")
                 && secret.len() > 4
@@ -194,7 +229,8 @@ impl BuilderApi {
             "GHOST_BUILD_KEY must contain a Build key beginning with ghb_"
         );
         let bearer = Zeroizing::new(format!("Bearer {}", secret.as_str()));
-        let mut authorization = HeaderValue::from_str(&bearer).context("read GHOST_BUILD_KEY")?;
+        let mut authorization = HeaderValue::from_str(&bearer)
+            .map_err(|_| anyhow::anyhow!("GHOST_BUILD_KEY cannot be used as an HTTP credential"))?;
         authorization.set_sensitive(true);
         let client = http_client_builder(crate::release())?
             .no_proxy()
@@ -218,23 +254,97 @@ impl BuilderApi {
             .header(AUTHORIZATION, self.authorization.clone())
     }
 
+    fn contains_build_key(&self, text: &str) -> bool {
+        let bearer = self.authorization.to_str().expect("ASCII Build key");
+        text.contains(&bearer["Bearer ".len()..])
+    }
+
+    fn safe_error_code(&self, code: &str) -> bool {
+        (1..=64).contains(&code.len())
+            && code
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+            && !self.contains_build_key(code)
+    }
+
+    async fn refusal(&self, mut response: Response, ssh_lease: Option<Uuid>) -> anyhow::Error {
+        let status = response.status();
+        let fields = ErrorFields::read(&mut response).await.unwrap_or_default();
+        let request_id = fields
+            .request_id
+            .as_deref()
+            .and_then(|value| Uuid::try_parse(value).ok())
+            .or_else(|| {
+                let value = response.headers().get("x-request-id")?.to_str().ok()?;
+                Uuid::try_parse(value).ok()
+            });
+        let code = fields.code.filter(|code| self.safe_error_code(code));
+        let message = match (status, ssh_lease) {
+            (StatusCode::NOT_FOUND, Some(id)) => {
+                format!("builder {id} is unavailable for SSH with this Build key")
+            }
+            (StatusCode::UNAUTHORIZED, _) => {
+                format!("builder API rejected GHOST_BUILD_KEY ({status})")
+            }
+            (StatusCode::PAYMENT_REQUIRED, _) => {
+                format!("insufficient available balance for the builder reservation ({status})")
+            }
+            (StatusCode::CONFLICT, _) => format!(
+                "the idempotency key was reused for a different request or a lease limit was reached ({status})"
+            ),
+            _ => format!("builder API returned {status}"),
+        };
+        status_error(
+            status,
+            code,
+            None,
+            request_id.map(|id| id.to_string()),
+            message,
+        )
+    }
+
+    async fn receive(&self, request: reqwest::RequestBuilder) -> Result<Value> {
+        let response = request
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)
+            .context("send builder API request")?;
+        if !response.status().is_success() {
+            return Err(self.refusal(response, None).await);
+        }
+        let body = response
+            .bytes()
+            .await
+            .map_err(reqwest::Error::without_url)
+            .context("read builder API result")?;
+        serde_json::from_slice(&body).context("decode builder API result")
+    }
+
     async fn get(&self, id: Uuid) -> Result<Value> {
-        receive(self.request(Method::GET, &format!("{LEASES}/{id}"))?).await
+        self.receive(self.request(Method::GET, &format!("{LEASES}/{id}"))?)
+            .await
     }
 
     async fn wait(&self, id: Uuid, seconds: u64) -> Result<Value> {
         timeout(Duration::from_secs(seconds), async {
             loop {
-                let lease = self.get(id).await?;
+                let lease = match self.get(id).await {
+                    Ok(lease) => lease,
+                    Err(error) if is_transient(&error) => {
+                        sleep(READINESS_POLL_INTERVAL).await;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
                 match lease["state"].as_str() {
                     Some("ready") => return Ok(lease),
-                    Some("queued" | "provisioning") => sleep(Duration::from_secs(2)).await,
+                    Some("queued" | "provisioning") => sleep(READINESS_POLL_INTERVAL).await,
                     Some("ending" | "finished") => {
-                        if let Some(error) = lease["provisioning_error"].as_str() {
-                            bail!(
-                                "builder {id} ended before it was ready ({})",
-                                crate::escape_control(error)
-                            );
+                        if let Some(code) = lease["provisioning_error"]
+                            .as_str()
+                            .filter(|code| self.safe_error_code(code))
+                        {
+                            bail!("builder {id} ended before it was ready ({code})");
                         }
                         bail!("builder {id} ended before it was ready");
                     }
@@ -259,11 +369,11 @@ impl BuilderApi {
             .header(SEC_WEBSOCKET_KEY, &key)
             .send()
             .await
+            .map_err(reqwest::Error::without_url)
             .context("open builder SSH relay")?;
-        if response.status() == StatusCode::NOT_FOUND {
-            bail!("builder {id} is unavailable for SSH with this Build key");
+        if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+            return Err(self.refusal(response, Some(id)).await);
         }
-        check_status(&response, StatusCode::SWITCHING_PROTOCOLS)?;
         let headers = response.headers();
         let accept = derive_accept_key(key.as_bytes());
         ensure!(
@@ -298,31 +408,6 @@ fn has_header_token(headers: &HeaderMap, name: reqwest::header::HeaderName, toke
         .any(|value| token.eq_ignore_ascii_case(value.trim()))
 }
 
-fn check_status(response: &Response, expected: StatusCode) -> Result<()> {
-    let status = response.status();
-    if status == expected {
-        return Ok(());
-    }
-    match status {
-        StatusCode::UNAUTHORIZED => bail!("builder API rejected GHOST_BUILD_KEY ({status})"),
-        StatusCode::PAYMENT_REQUIRED => {
-            bail!("insufficient available balance for the builder reservation ({status})")
-        }
-        StatusCode::CONFLICT => bail!(
-            "the idempotency key was reused for a different request or a lease limit was reached ({status})"
-        ),
-        _ => bail!("builder API returned {status}"),
-    }
-}
-
-async fn receive(request: reqwest::RequestBuilder) -> Result<Value> {
-    let response = request.send().await.context("send builder API request")?;
-    if !response.status().is_success() {
-        check_status(&response, StatusCode::OK)?;
-    }
-    response.json().await.context("read builder API result")
-}
-
 pub(crate) async fn execute(cli: &Cli, command: &BuilderCommand) -> Result<Value> {
     let api = BuilderApi::new(&cli.globals.api_url)?;
     match command {
@@ -349,18 +434,23 @@ pub(crate) async fn execute(cli: &Cli, command: &BuilderCommand) -> Result<Value
                 .idempotency_key
                 .clone()
                 .unwrap_or_else(crate::fresh_idempotency_key);
-            let mut lease = receive(
-                api.request(Method::POST, MUTATE_LEASES)?
-                    .header("Idempotency-Key", &idempotency_key)
-                    .json(&body),
-            )
-            .await
-            .with_context(|| {
-                format!(
-                    "retry this request with --idempotency-key={}",
-                    crate::shell_word(&idempotency_key)
+            ensure!(
+                !api.contains_build_key(&idempotency_key),
+                "use an idempotency key separate from GHOST_BUILD_KEY"
+            );
+            let mut lease = api
+                .receive(
+                    api.request(Method::POST, MUTATE_LEASES)?
+                        .header("Idempotency-Key", &idempotency_key)
+                        .json(&body),
                 )
-            })?;
+                .await
+                .with_context(|| {
+                    format!(
+                        "retry this request with --idempotency-key={}",
+                        crate::shell_word(&idempotency_key)
+                    )
+                })?;
             lease
                 .as_object_mut()
                 .context("builder API result must be an object")?
@@ -378,7 +468,7 @@ pub(crate) async fn execute(cli: &Cli, command: &BuilderCommand) -> Result<Value
                     query.append_pair("cursor", cursor);
                 }
             }
-            receive(api.request_url(Method::GET, url)).await
+            api.receive(api.request_url(Method::GET, url)).await
         }
         BuilderCommand::Get {
             id,
@@ -386,7 +476,8 @@ pub(crate) async fn execute(cli: &Cli, command: &BuilderCommand) -> Result<Value
         } => api.wait(*id, *seconds).await,
         BuilderCommand::Get { id, wait: None } => api.get(*id).await,
         BuilderCommand::Delete { id } => {
-            receive(api.request(Method::DELETE, &format!("{MUTATE_LEASES}/{id}"))?).await
+            api.receive(api.request(Method::DELETE, &format!("{MUTATE_LEASES}/{id}"))?)
+                .await
         }
         BuilderCommand::Connect { .. } => bail!("builder connect requires the SSH terminal"),
     }
@@ -411,6 +502,18 @@ pub(crate) async fn ssh_command(
     identity: Option<&Path>,
     batch: bool,
 ) -> Result<(Process, Relay)> {
+    let identity = identity
+        .map(std::path::absolute)
+        .transpose()
+        .context("locate SSH identity file (-i)")?;
+    if let Some(identity) = &identity {
+        let metadata = std::fs::metadata(identity).context("read SSH identity file (-i)")?;
+        ensure!(
+            metadata.is_file(),
+            "SSH identity (-i) must be a regular file"
+        );
+        std::fs::File::open(identity).context("open SSH identity file (-i)")?;
+    }
     #[cfg(unix)]
     let known_hosts = crate::ghostd::known_hosts_file()?;
     let socket = BuilderApi::new(api_url)?.open_ssh(id).await?;

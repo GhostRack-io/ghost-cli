@@ -581,19 +581,13 @@ impl ApiClient {
                     request_id,
                 ),
             };
-            let request = request_id
-                .as_ref()
-                .map(|request_id| format!(" (request {request_id})"))
-                .unwrap_or_default();
-            let message = format!("API returned {status}: {detail}{hint}{request}");
-            return Err(StatusError {
+            return Err(status_error(
                 status,
                 code,
                 job_id,
                 request_id,
-                message,
-            }
-            .into());
+                format!("API returned {status}: {detail}{hint}"),
+            ));
         }
         let content = if head || status == StatusCode::NO_CONTENT {
             b"null".as_slice()
@@ -626,6 +620,28 @@ struct StatusError {
     /// The request's ID, from the error body or the `x-request-id` header.
     request_id: Option<String>,
     message: String,
+}
+
+pub(crate) fn status_error(
+    status: StatusCode,
+    code: Option<String>,
+    job_id: Option<Uuid>,
+    request_id: Option<String>,
+    mut message: String,
+) -> anyhow::Error {
+    if let Some(request_id) = &request_id {
+        message.push_str(" (request ");
+        message.push_str(request_id);
+        message.push(')');
+    }
+    StatusError {
+        status,
+        code,
+        job_id,
+        request_id,
+        message,
+    }
+    .into()
 }
 
 impl std::fmt::Display for StatusError {

@@ -1384,6 +1384,11 @@ impl Session {
             initialized["result"]["serverInfo"]["name"], "ghost",
             "{initialized}"
         );
+        assert!(
+            initialized["result"]["instructions"]
+                .as_str()
+                .is_some_and(|text| text.contains("builder:<uuid>"))
+        );
         session
             .send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
             .await;
@@ -1490,8 +1495,10 @@ async fn ghostd_mcp_lists_its_tools_with_schemas() {
         let name = &tool["name"];
         assert_eq!(tool["inputSchema"]["type"], "object", "{name}");
         assert!(
-            tool["inputSchema"]["properties"]["target"].is_object(),
-            "{name} takes no target: {tool}"
+            tool["inputSchema"]["properties"]["target"]["description"]
+                .as_str()
+                .is_some_and(|text| text.contains("builder:<uuid>")),
+            "{name} does not describe the builder target: {tool}"
         );
         assert!(
             tool["inputSchema"]["required"]

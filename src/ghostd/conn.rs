@@ -380,6 +380,7 @@ async fn open(label: &str, endpoint: &Endpoint) -> Result<Link> {
         command.envs(env.iter().map(|(name, value)| (name, value)));
     }
     command
+        .env_remove(crate::builder::BUILD_KEY_ENV)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
