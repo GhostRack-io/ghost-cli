@@ -10221,6 +10221,7 @@ pub struct StageImageBuildCandidateRequest {
     pub sha256: String,
     /// The least root disk a size needs for the build.
     pub minimum_disk_bytes: u64,
+    #[serde(deserialize_with = "known")]
     pub firmware: GuestFirmware,
     /// The build's x86-64 level, its base's.
     pub x86_64_level: u8,
