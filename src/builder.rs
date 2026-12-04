@@ -40,7 +40,8 @@ use zeroize::Zeroizing;
 
 use crate::{
     Cli, Command, Terminal,
-    api::{http_client_builder, is_transient, parse_base_url, status_error},
+    api::{http_client_builder, is_transient, parse_base_url, sign_request, status_error},
+    keys::AuthenticationIdentity,
 };
 
 pub(crate) const BUILD_KEY_ENV: &str = "GHOST_BUILD_KEY";
@@ -58,7 +59,7 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) enum BuilderCommand {
     /// Reserve balance and start a fresh builder.
     Start(StartArgs),
-    /// List leases created by this Build key.
+    /// List leases for your account key or selected Build key.
     List {
         /// Maximum leases to return.
         #[arg(long, value_parser = clap::value_parser!(u16).range(1..=200))]
@@ -170,7 +171,41 @@ fn parse_digest(digest: &str) -> Result<String, String> {
 struct BuilderApi {
     base: Url,
     client: reqwest::Client,
-    authorization: HeaderValue,
+    credential: BuilderCredential,
+}
+
+enum BuilderCredential {
+    BuildKey(HeaderValue),
+    Owner(Box<AuthenticationIdentity>),
+}
+
+impl BuilderCredential {
+    fn load(seed_file: Option<&Path>) -> Result<Self> {
+        let secret = match std::env::var(BUILD_KEY_ENV) {
+            Ok(secret) => Zeroizing::new(secret),
+            Err(std::env::VarError::NotPresent) => {
+                let identity = crate::account_identity(seed_file)?.context(
+                    "no account key found; restore your key or generate one with `ghost key generate`",
+                )?;
+                return Ok(Self::Owner(Box::new(identity)));
+            }
+            Err(std::env::VarError::NotUnicode(_)) => bail!("GHOST_BUILD_KEY must be valid UTF-8"),
+        };
+        ensure!(
+            secret.strip_prefix("ghb_").is_some_and(|encoded| {
+                encoded.len() == 43
+                    && encoded
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            }),
+            "GHOST_BUILD_KEY must contain a Build key beginning with ghb_"
+        );
+        let bearer = Zeroizing::new(format!("Bearer {}", *secret));
+        let mut authorization = HeaderValue::from_str(&bearer)
+            .map_err(|_| anyhow::anyhow!("GHOST_BUILD_KEY cannot be used as an HTTP credential"))?;
+        authorization.set_sensitive(true);
+        Ok(Self::BuildKey(authorization))
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -206,7 +241,7 @@ impl ErrorFields {
 }
 
 impl BuilderApi {
-    fn new(api_url: &str) -> Result<Self> {
+    fn new(api_url: &str, seed_file: Option<&Path>) -> Result<Self> {
         let base = parse_base_url(api_url)?;
         ensure!(
             base.scheme() == "https"
@@ -216,22 +251,9 @@ impl BuilderApi {
                         .parse::<std::net::IpAddr>()
                         .is_ok_and(|ip| ip.is_loopback())
                 }),
-            "Build keys require HTTPS except on a loopback test backend"
+            "builder credentials require HTTPS except on a loopback test backend"
         );
-        let secret =
-            Zeroizing::new(std::env::var(BUILD_KEY_ENV).map_err(|_| {
-                anyhow::anyhow!("set GHOST_BUILD_KEY to the Build key for this lease")
-            })?);
-        ensure!(
-            secret.starts_with("ghb_")
-                && secret.len() > 4
-                && secret.bytes().all(|byte| byte.is_ascii_graphic()),
-            "GHOST_BUILD_KEY must contain a Build key beginning with ghb_"
-        );
-        let bearer = Zeroizing::new(format!("Bearer {}", secret.as_str()));
-        let mut authorization = HeaderValue::from_str(&bearer)
-            .map_err(|_| anyhow::anyhow!("GHOST_BUILD_KEY cannot be used as an HTTP credential"))?;
-        authorization.set_sensitive(true);
+        let credential = BuilderCredential::load(seed_file)?;
         let client = http_client_builder(crate::release())?
             .no_proxy()
             .http1_only()
@@ -240,22 +262,49 @@ impl BuilderApi {
         Ok(Self {
             base,
             client,
-            authorization,
+            credential,
         })
     }
 
-    fn request(&self, method: Method, path: &str) -> Result<reqwest::RequestBuilder> {
-        Ok(self.request_url(method, self.base.join(path)?))
+    fn request(&self, method: &Method, path: &str) -> Result<reqwest::RequestBuilder> {
+        Ok(self.encoded_request(method, &self.base.join(path)?, None, None))
     }
 
-    fn request_url(&self, method: Method, url: Url) -> reqwest::RequestBuilder {
-        self.client
-            .request(method, url)
-            .header(AUTHORIZATION, self.authorization.clone())
+    fn encoded_request(
+        &self,
+        method: &Method,
+        url: &Url,
+        body: Option<Vec<u8>>,
+        idempotency_key: Option<&str>,
+    ) -> reqwest::RequestBuilder {
+        let request = self.client.request(method.clone(), url.clone());
+        let mut request = match &self.credential {
+            BuilderCredential::BuildKey(authorization) => {
+                request.header(AUTHORIZATION, authorization.clone())
+            }
+            BuilderCredential::Owner(identity) => sign_request(
+                request,
+                identity,
+                method,
+                url,
+                body.as_deref().unwrap_or_default(),
+                idempotency_key,
+            ),
+        };
+        if let Some(key) = idempotency_key {
+            request = request.header("Idempotency-Key", key);
+        }
+        if let Some(body) = body {
+            request = request.header(CONTENT_TYPE, "application/json").body(body);
+        }
+        request
     }
 
     fn contains_build_key(&self, text: &str) -> bool {
-        let bearer = self.authorization.to_str().expect("ASCII Build key");
+        let BuilderCredential::BuildKey(authorization) = &self.credential else {
+            return false;
+        };
+        let bearer = authorization.to_str().expect("ASCII Build key");
         text.contains(&bearer["Bearer ".len()..])
     }
 
@@ -281,10 +330,14 @@ impl BuilderApi {
         let code = fields.code.filter(|code| self.safe_error_code(code));
         let message = match (status, ssh_lease) {
             (StatusCode::NOT_FOUND, Some(id)) => {
-                format!("builder {id} is unavailable for SSH with this Build key")
+                format!("builder {id} is unavailable for SSH")
             }
             (StatusCode::UNAUTHORIZED, _) => {
-                format!("builder API rejected GHOST_BUILD_KEY ({status})")
+                let credential = match self.credential {
+                    BuilderCredential::BuildKey(_) => "GHOST_BUILD_KEY",
+                    BuilderCredential::Owner(_) => "the account key",
+                };
+                format!("builder API rejected {credential} ({status})")
             }
             (StatusCode::PAYMENT_REQUIRED, _) => {
                 format!("insufficient available balance for the builder reservation ({status})")
@@ -321,7 +374,7 @@ impl BuilderApi {
     }
 
     async fn get(&self, id: Uuid) -> Result<Value> {
-        self.receive(self.request(Method::GET, &format!("{LEASES}/{id}"))?)
+        self.receive(self.request(&Method::GET, &format!("{LEASES}/{id}"))?)
             .await
     }
 
@@ -361,7 +414,7 @@ impl BuilderApi {
         // policy. A WebSocket starts as an HTTP/1.1 upgrade on the same URL.
         let key = generate_key();
         let response = self
-            .request(Method::GET, &format!("{LEASES}/{id}/ssh"))?
+            .request(&Method::GET, &format!("{LEASES}/{id}/ssh"))?
             .version(reqwest::Version::HTTP_11)
             .header(UPGRADE, "websocket")
             .header(CONNECTION, "Upgrade")
@@ -409,7 +462,7 @@ fn has_header_token(headers: &HeaderMap, name: reqwest::header::HeaderName, toke
 }
 
 pub(crate) async fn execute(cli: &Cli, command: &BuilderCommand) -> Result<Value> {
-    let api = BuilderApi::new(&cli.globals.api_url)?;
+    let api = BuilderApi::new(&cli.globals.api_url, cli.globals.seed_file.as_deref())?;
     match command {
         BuilderCommand::Start(args) => {
             let image = match (args.kind, args.image.as_deref()) {
@@ -439,11 +492,12 @@ pub(crate) async fn execute(cli: &Cli, command: &BuilderCommand) -> Result<Value
                 "use an idempotency key separate from GHOST_BUILD_KEY"
             );
             let mut lease = api
-                .receive(
-                    api.request(Method::POST, MUTATE_LEASES)?
-                        .header("Idempotency-Key", &idempotency_key)
-                        .json(&body),
-                )
+                .receive(api.encoded_request(
+                    &Method::POST,
+                    &api.base.join(MUTATE_LEASES)?,
+                    Some(serde_json::to_vec(&body).context("encode builder request")?),
+                    Some(&idempotency_key),
+                ))
                 .await
                 .with_context(|| {
                     format!(
@@ -468,7 +522,8 @@ pub(crate) async fn execute(cli: &Cli, command: &BuilderCommand) -> Result<Value
                     query.append_pair("cursor", cursor);
                 }
             }
-            api.receive(api.request_url(Method::GET, url)).await
+            api.receive(api.encoded_request(&Method::GET, &url, None, None))
+                .await
         }
         BuilderCommand::Get {
             id,
@@ -476,7 +531,7 @@ pub(crate) async fn execute(cli: &Cli, command: &BuilderCommand) -> Result<Value
         } => api.wait(*id, *seconds).await,
         BuilderCommand::Get { id, wait: None } => api.get(*id).await,
         BuilderCommand::Delete { id } => {
-            api.receive(api.request(Method::DELETE, &format!("{MUTATE_LEASES}/{id}"))?)
+            api.receive(api.request(&Method::DELETE, &format!("{MUTATE_LEASES}/{id}"))?)
                 .await
         }
         BuilderCommand::Connect { .. } => bail!("builder connect requires the SSH terminal"),
@@ -498,6 +553,7 @@ impl Drop for Relay {
 
 pub(crate) async fn ssh_command(
     api_url: &str,
+    seed_file: Option<&Path>,
     id: Uuid,
     identity: Option<&Path>,
     batch: bool,
@@ -516,7 +572,7 @@ pub(crate) async fn ssh_command(
     }
     #[cfg(unix)]
     let known_hosts = crate::ghostd::known_hosts_file()?;
-    let socket = BuilderApi::new(api_url)?.open_ssh(id).await?;
+    let socket = BuilderApi::new(api_url, seed_file)?.open_ssh(id).await?;
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
         .context("listen for the local OpenSSH connection")?;
@@ -628,8 +684,14 @@ pub async fn run_builder_connect(cli: &Cli) -> Option<u8> {
         return None;
     };
     let result: Result<u8> = async {
-        let (mut ssh, mut relay) =
-            ssh_command(&cli.globals.api_url, *id, identity.as_deref(), false).await?;
+        let (mut ssh, mut relay) = ssh_command(
+            &cli.globals.api_url,
+            cli.globals.seed_file.as_deref(),
+            *id,
+            identity.as_deref(),
+            false,
+        )
+        .await?;
         let mut child = ssh
             .args(command)
             .spawn()

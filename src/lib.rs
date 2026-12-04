@@ -204,7 +204,10 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Start and use a temporary builder with a Build key.
+    /// Start and use a temporary builder.
+    #[command(
+        long_about = "Start and use a temporary builder with your saved account key. Set GHOST_BUILD_KEY to use a scoped Build key."
+    )]
     Builder {
         #[command(subcommand)]
         command: builder::BuilderCommand,

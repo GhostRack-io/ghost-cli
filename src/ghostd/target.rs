@@ -55,7 +55,7 @@ pub(crate) const CACHE_LIFETIME: Duration = Duration::from_hours(24);
 pub(crate) enum Target {
     /// An instance of the account, by its ID or name.
     Instance(InstanceReference),
-    /// A temporary builder, reached by its Build-key-authorized relay.
+    /// A temporary builder, reached by its authorized SSH relay.
     Builder(Uuid),
     /// `ssh://[user@]host[:port]`: any machine the user can reach.
     Ssh {
@@ -199,6 +199,7 @@ pub(crate) fn parse_user(value: &str) -> Result<String, String> {
 pub(crate) enum Endpoint {
     Builder {
         api_url: String,
+        seed_file: Option<PathBuf>,
         id: Uuid,
         identity: Option<PathBuf>,
     },
@@ -307,14 +308,21 @@ impl Endpoint {
     ) -> Result<Option<(tokio::process::Command, crate::builder::Relay)>> {
         let Self::Builder {
             api_url,
+            seed_file,
             id,
             identity,
         } = self
         else {
             return Ok(None);
         };
-        let (mut ssh, relay) =
-            crate::builder::ssh_command(api_url, *id, identity.as_deref(), true).await?;
+        let (mut ssh, relay) = crate::builder::ssh_command(
+            api_url,
+            seed_file.as_deref(),
+            *id,
+            identity.as_deref(),
+            true,
+        )
+        .await?;
         ssh.arg(remote);
         Ok(Some((ssh, relay)))
     }
@@ -1224,6 +1232,7 @@ impl Resolver {
                 Ok(Resolved {
                     endpoint: Endpoint::Builder {
                         api_url: self.api_url.clone(),
+                        seed_file: self.seed_file.clone(),
                         id: *id,
                         identity: self.builder_identity.clone(),
                     },

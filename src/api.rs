@@ -18,6 +18,41 @@ use uuid::Uuid;
 
 use crate::keys::AuthenticationIdentity;
 
+/// Attach an account signature for the exact URL and bytes the caller sends.
+pub(crate) fn sign_request(
+    request: reqwest::RequestBuilder,
+    identity: &AuthenticationIdentity,
+    method: &Method,
+    url: &Url,
+    body: &[u8],
+    idempotency_key: Option<&str>,
+) -> reqwest::RequestBuilder {
+    let target = url.query().map_or_else(
+        || url.path().to_owned(),
+        |query| format!("{}?{query}", url.path()),
+    );
+    let timestamp = Utc::now().timestamp_millis();
+    let nonce = Uuid::now_v7();
+    let canonical = canonical_request(&RequestSignatureInput {
+        auth_key_id: &identity.key_id,
+        timestamp_unix_ms: timestamp,
+        nonce,
+        method: method.as_str(),
+        target: &target,
+        body,
+        idempotency_key,
+    });
+    let signature = identity.sign(&canonical);
+    request
+        .header(AUTH_KEY_ID_HEADER, &identity.key_id)
+        .header(REQUEST_TIMESTAMP_HEADER, timestamp)
+        .header(REQUEST_NONCE_HEADER, nonce.to_string())
+        .header(
+            REQUEST_SIGNATURE_HEADER,
+            URL_SAFE_NO_PAD.encode(signature.to_bytes()),
+        )
+}
+
 /// The pauses before a read that got no answer is sent again, one per
 /// retry. On a lossy link a connection attempt times out now and then, and
 /// a read changes nothing, so it is safe to repeat.
@@ -496,34 +531,17 @@ impl ApiClient {
             .with_context(|| format!("construct API URL for {path}"))?;
         let content_type = body.as_ref().map(|(_, content_type)| *content_type);
         let encoded_body = body.map(|(bytes, _)| bytes).unwrap_or_default();
-        let target = url.query().map_or_else(
-            || url.path().to_owned(),
-            |query| format!("{}?{query}", url.path()),
-        );
         let head = method == Method::HEAD;
-        let mut request = self.client.request(method.clone(), url);
+        let mut request = self.client.request(method.clone(), url.clone());
         if authenticated {
-            let identity = self.identity()?;
-            let timestamp = Utc::now().timestamp_millis();
-            let nonce = Uuid::now_v7();
-            let canonical = canonical_request(&RequestSignatureInput {
-                auth_key_id: &identity.key_id,
-                timestamp_unix_ms: timestamp,
-                nonce,
-                method: method.as_str(),
-                target: &target,
-                body: &encoded_body,
+            request = sign_request(
+                request,
+                self.identity()?,
+                &method,
+                &url,
+                &encoded_body,
                 idempotency_key,
-            });
-            let signature = identity.sign(&canonical);
-            request = request
-                .header(AUTH_KEY_ID_HEADER, &identity.key_id)
-                .header(REQUEST_TIMESTAMP_HEADER, timestamp)
-                .header(REQUEST_NONCE_HEADER, nonce.to_string())
-                .header(
-                    REQUEST_SIGNATURE_HEADER,
-                    URL_SAFE_NO_PAD.encode(signature.to_bytes()),
-                );
+            );
         }
         if let Some(key) = idempotency_key {
             request = request.header("Idempotency-Key", key);
