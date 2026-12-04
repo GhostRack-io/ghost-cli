@@ -246,7 +246,7 @@ pub(super) async fn fetch(reference: &str, out: &Path, allow_local: bool) -> Res
         "nix flake prefetch",
     )
     .await?;
-    let prefetched: Prefetched =
+    let prefetched: build::Prefetched =
         serde_json::from_slice(&prefetched).context("read Nix flake prefetch")?;
     ensure!(
         prefetched.store_path == metadata.path,
@@ -261,21 +261,10 @@ pub(super) async fn fetch(reference: &str, out: &Path, allow_local: bool) -> Res
         .arg("--indirect")
         .arg(&root);
     build::run(&mut add_root, "protect the fetched flake source").await?;
-    let directory = match checked.as_ref().and_then(|checked| checked.dir.as_deref()) {
-        Some(dir) => root.join(dir),
-        None => root.clone(),
-    };
-    let canonical = directory
-        .canonicalize()
-        .context("the flake's directory is not in the repository")?;
-    ensure!(
-        canonical.starts_with(&root),
-        "the flake's directory leaves the repository"
-    );
-    ensure!(
-        canonical.join("flake.nix").is_file() && canonical.join("flake.lock").is_file(),
-        "the repository has no flake.nix and flake.lock there; commit flake.lock"
-    );
+    let canonical = build::flake_directory(
+        &root,
+        checked.as_ref().and_then(|checked| checked.dir.as_deref()),
+    )?;
     archive::export_source(out, &canonical).await?;
     let bytes = tokio::fs::read(out)
         .await
@@ -300,13 +289,6 @@ fn within_limit(length: u64) -> bool {
 
 /// `command` with no Git credentials: no prompt, no helper from Git's
 /// system or global configuration.
-/// What `nix flake prefetch --json` answers that the fetch reads.
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Prefetched {
-    store_path: PathBuf,
-}
-
 fn without_credentials(command: &mut Command) -> &mut Command {
     command
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -619,37 +601,10 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod native_tests {
     use super::*;
-
-    const FLAKE: &str = r#"{
-  outputs = { self }: { nixosConfigurations = { }; };
-}
-"#;
-    const LOCK: &str = r#"{"nodes":{"root":{}},"root":"root","version":7}
-"#;
-
-    async fn git(directory: &Path, args: &[&str]) -> Result<String> {
-        let output = build::run(
-            Command::new("git")
-                .args([
-                    "-c",
-                    "user.name=fixture",
-                    "-c",
-                    "user.email=fixture@example.org",
-                ])
-                .args(args)
-                // Never the repository of a hook that runs the tests.
-                .env_remove("GIT_DIR")
-                .env_remove("GIT_WORK_TREE")
-                .env_remove("GIT_INDEX_FILE")
-                .current_dir(directory),
-            "git",
-        )
-        .await?;
-        Ok(String::from_utf8(output)?.trim().to_owned())
-    }
+    use crate::nixos::build::fixtures::{FLAKE, LOCK, git};
 
     /// A Git repository with a flake on `main`, one without its lock file
     /// on `unlocked`, and one with an input its lock file lacks on
@@ -679,7 +634,6 @@ mod native_tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires Nix, Git, GNU tar and zstd"]
     async fn a_fetched_branch_is_its_commit_exported_as_a_local_deploy_exports_it() -> Result<()> {
         let repository = fixture().await?;
         let path = repository.path();
@@ -731,8 +685,7 @@ mod native_tests {
         Ok(())
     }
 
-    /// Needs only Git, which the test image and CI have.
-    #[cfg(unix)]
+    /// Needs only Git.
     #[tokio::test]
     async fn git_lists_a_branch_a_tag_and_the_default_branch() -> Result<()> {
         let repository = fixture().await?;

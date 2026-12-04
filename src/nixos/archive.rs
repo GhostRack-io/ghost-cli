@@ -14,7 +14,7 @@ use futures_util::{StreamExt as _, stream};
 use reqwest::{Client, StatusCode, Url, header};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
-use tokio::{io::AsyncWriteExt as _, process::Command};
+use tokio::io::AsyncWriteExt as _;
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -397,83 +397,163 @@ async fn stage_source(given: Option<&Path>, destination: &Path, source: &Path) -
     Ok(())
 }
 
+/// Pack the flake's source tree `source` into `destination` as `tar.zst`,
+/// in this process: no tar or zstd needed.
 pub(super) async fn export_source(destination: &Path, source: &Path) -> Result<()> {
-    let tar = archive_tools(std::env::var_os("PATH").as_deref())?;
-    pack_source(&tar, destination, source).await
+    let destination = destination.to_owned();
+    let source = source.to_owned();
+    tokio::task::spawn_blocking(move || pack_tree(&source, &destination, MAX_SOURCE)).await?
 }
 
-/// The `tar` that packs a flake's source, once it and the `zstd` it runs are
-/// both on `path`.
-fn archive_tools(path: Option<&std::ffi::OsStr>) -> Result<PathBuf> {
-    let find = |name: &str| {
-        path.and_then(|path| {
-            std::env::split_paths(path)
-                .map(|directory| directory.join(name))
-                .find(|candidate| crate::dispatch::is_executable(candidate))
-        })
+const SOURCE_TOO_LARGE: &str = "flake source archive exceeds 256 MiB";
+
+/// `source` packed as a deterministic GNU tar compressed with zstd (level
+/// 3), as `tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner
+/// --format=gnu --exclude=.git` packed it: entries in byte order within
+/// each directory, depth first; modes kept; symlinks kept, never followed.
+/// Top-level `result` and `result-*` symlinks are left out. Fails once the
+/// compressed output passes `limit` bytes, while writing.
+fn pack_tree(source: &Path, destination: &Path, limit: u64) -> Result<()> {
+    let output = Bounded {
+        inner: File::create(destination).context("create the flake source archive")?,
+        written: 0,
+        limit,
     };
-    let tar =
-        find("tar").context("packing the flake's source needs GNU tar, which is not on PATH")?;
-    find("zstd").context("packing the flake's source needs zstd, which is not on PATH")?;
-    Ok(tar)
+    let encoder = zstd::stream::write::Encoder::new(output, 3).map_err(written)?;
+    let mut builder = tar::Builder::new(encoder);
+    add_directory(&mut builder, source, Path::new(""))?;
+    let encoder = builder.into_inner().map_err(written)?;
+    let mut output = encoder.finish().map_err(written)?;
+    output.inner.flush().map_err(written)?;
+    Ok(())
 }
 
-async fn pack_source(tar_program: &Path, destination: &Path, source: &Path) -> Result<()> {
-    let mut tar = Command::new(tar_program);
-    tar.args([
-        "--sort=name",
-        "--mtime=@0",
-        "--owner=0",
-        "--group=0",
-        "--numeric-owner",
-        "--format=gnu",
-        "--exclude=.git",
-        "--zstd",
-    ]);
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        if entry.file_type()?.is_symlink()
-            && entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name == "result" || name.starts_with("result-"))
-        {
-            tar.arg(format!(
-                "--exclude=./{}",
-                entry.file_name().to_string_lossy()
+/// An I/O error while packing: the size bound's own message, else in
+/// context.
+fn written(error: io::Error) -> anyhow::Error {
+    if error.kind() == io::ErrorKind::FileTooLarge {
+        anyhow::anyhow!(SOURCE_TOO_LARGE)
+    } else {
+        anyhow::Error::new(error).context("pack the flake's source")
+    }
+}
+
+/// A writer that fails once more than `limit` bytes would be written.
+struct Bounded {
+    inner: File,
+    written: u64,
+    limit: u64,
+}
+
+impl io::Write for Bounded {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let total = self.written.saturating_add(bytes.len() as u64);
+        if total > self.limit {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                SOURCE_TOO_LARGE,
             ));
         }
+        let count = self.inner.write(bytes)?;
+        self.written += count as u64;
+        Ok(count)
     }
-    // Bound both the source traversal and the compressed output. The source
-    // is the immutable snapshot already used by Nix to build this generation.
-    let writer = File::create(destination)?;
-    let mut child = tar
-        .args(["-C"])
-        .arg(source)
-        .args(["-cf", "-", "."])
-        .kill_on_drop(true)
-        .stdout(Stdio::piped())
-        .spawn()
-        .context("start deterministic GNU tar with zstd")?;
-    let stdout = child.stdout.take().context("missing tar output")?;
-    let mut writer = tokio::fs::File::from_std(writer);
-    let length = tokio::io::copy(
-        &mut tokio::io::AsyncReadExt::take(stdout, MAX_SOURCE + 1),
-        &mut writer,
-    )
-    .await?;
-    ensure!(length <= MAX_SOURCE, "flake source archive exceeds 256 MiB");
-    writer.flush().await?;
-    let status = child.wait().await?;
-    ensure!(
-        status.success(),
-        "tar and zstd failed to pack the flake's source ({status})"
-    );
-    ensure!(
-        length > 0,
-        "tar and zstd packed the flake's source as an empty archive"
-    );
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+type SourceBuilder = tar::Builder<zstd::stream::write::Encoder<'static, Bounded>>;
+
+/// Add the entries of `base`/`relative` (a directory) to `builder`, then
+/// each subdirectory's.
+fn add_directory(builder: &mut SourceBuilder, base: &Path, relative: &Path) -> Result<()> {
+    let directory = base.join(relative);
+    let mut names = fs::read_dir(&directory)
+        .with_context(|| format!("read {}", directory.display()))?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<io::Result<Vec<_>>>()
+        .with_context(|| format!("read {}", directory.display()))?;
+    names.sort();
+    for name in names {
+        if name == ".git" {
+            continue;
+        }
+        let path = directory.join(&name);
+        let entry = relative.join(&name);
+        let metadata =
+            fs::symlink_metadata(&path).with_context(|| format!("read {}", path.display()))?;
+        let kind = metadata.file_type();
+        if kind.is_symlink() {
+            if relative.as_os_str().is_empty()
+                && name
+                    .to_str()
+                    .is_some_and(|name| name == "result" || name.starts_with("result-"))
+            {
+                continue;
+            }
+            let target =
+                fs::read_link(&path).with_context(|| format!("read {}", path.display()))?;
+            let mut header = header(tar::EntryType::Symlink, 0o777, 0);
+            builder
+                .append_link(&mut header, &entry, &target)
+                .map_err(written)?;
+        } else if kind.is_dir() {
+            let mut name = entry.clone().into_os_string();
+            name.push("/");
+            let mut header = header(tar::EntryType::Directory, mode(&metadata), 0);
+            builder
+                .append_data(&mut header, Path::new(&name), io::empty())
+                .map_err(written)?;
+            add_directory(builder, base, &entry)?;
+        } else if kind.is_file() {
+            let file = File::open(&path).with_context(|| format!("read {}", path.display()))?;
+            let opened = file.metadata()?;
+            ensure!(
+                opened.is_file() && opened.len() == metadata.len(),
+                "{} changed while it was packed",
+                path.display()
+            );
+            let mut header = header(tar::EntryType::Regular, mode(&metadata), metadata.len());
+            builder
+                .append_data(&mut header, &entry, file.take(metadata.len()))
+                .map_err(written)?;
+        } else {
+            anyhow::bail!(
+                "{} is not a file, directory or symlink; the flake's source cannot hold it",
+                path.display()
+            );
+        }
+    }
     Ok(())
+}
+
+/// A GNU header with no owner, group or time.
+fn header(kind: tar::EntryType, mode: u32, size: u64) -> tar::Header {
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(kind);
+    header.set_mode(mode);
+    header.set_size(size);
+    header.set_mtime(0);
+    header.set_uid(0);
+    header.set_gid(0);
+    header
+}
+
+#[cfg(unix)]
+fn mode(metadata: &fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    metadata.permissions().mode() & 0o7777
+}
+
+#[cfg(not(unix))]
+fn mode(metadata: &fs::Metadata) -> u32 {
+    match (metadata.is_dir(), metadata.permissions().readonly()) {
+        (true, _) => 0o755,
+        (false, true) => 0o444,
+        (false, false) => 0o644,
+    }
 }
 
 async fn public_paths(
@@ -699,45 +779,214 @@ fn pack(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
+    /// The entries of the `tar.zst` at `archive`: path, kind, mode, link
+    /// target; owner, group and time are checked to be zero.
     #[cfg(unix)]
-    fn program(directory: &Path, name: &str, script: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
-        let path = directory.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path
+    pub(in crate::nixos) fn listed(archive: &Path) -> Vec<(String, char, u32, String)> {
+        let decoder = zstd::stream::read::Decoder::new(File::open(archive).unwrap()).unwrap();
+        let mut archive = tar::Archive::new(decoder);
+        archive
+            .entries()
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let header = entry.header();
+                assert_eq!(header.mtime().unwrap(), 0);
+                assert_eq!((header.uid().unwrap(), header.gid().unwrap()), (0, 0));
+                assert_eq!(header.username_bytes().unwrap_or_default(), b"");
+                assert_eq!(header.groupname_bytes().unwrap_or_default(), b"");
+                assert!(header.as_gnu().is_some(), "a GNU header");
+                let kind = match header.entry_type() {
+                    tar::EntryType::Regular => 'f',
+                    tar::EntryType::Directory => 'd',
+                    tar::EntryType::Symlink => 'l',
+                    other => panic!("unexpected entry {other:?}"),
+                };
+                let target = entry
+                    .link_name()
+                    .unwrap()
+                    .map(|target| target.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                (
+                    entry.path().unwrap().to_string_lossy().into_owned(),
+                    kind,
+                    header.mode().unwrap(),
+                    target,
+                )
+            })
+            .collect()
+    }
+
+    /// A source tree with what the packer keeps and what it leaves out.
+    #[cfg(unix)]
+    fn tree() -> tempfile::TempDir {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let tree = tempfile::tempdir().unwrap();
+        let root = tree.path();
+        let file = |path: &str, contents: &str, mode: u32| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, contents).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        file("flake.nix", "{ outputs = _: { }; }\n", 0o644);
+        file("a/b", "b", 0o444);
+        file("a-c", "c", 0o644);
+        file("bin/run", "#!/bin/sh\n", 0o755);
+        file(".git/config", "[core]\n", 0o644);
+        file("sub/.git", "gitdir: ../.git\n", 0o644);
+        file(&format!("long/{}", "n".repeat(120)), "long", 0o644);
+        for directory in ["a", "bin", "long", "sub"] {
+            fs::set_permissions(root.join(directory), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        symlink(
+            "/nix/store/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-system",
+            root.join("result"),
+        )
+        .unwrap();
+        symlink(
+            "/nix/store/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-doc",
+            root.join("result-doc"),
+        )
+        .unwrap();
+        // Only a top-level result link is a build's.
+        symlink("../flake.nix", root.join("sub/result")).unwrap();
+        symlink("/etc/passwd", root.join("link")).unwrap();
+        tree
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_missing_tar_or_zstd_is_named() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().as_os_str();
-        let error = archive_tools(Some(path)).unwrap_err().to_string();
-        assert!(error.contains("needs GNU tar"), "{error}");
-        let tar = program(directory.path(), "tar", "exit 0");
-        let error = archive_tools(Some(path)).unwrap_err().to_string();
-        assert!(error.contains("needs zstd"), "{error}");
-        assert!(archive_tools(None).is_err());
-        program(directory.path(), "zstd", "exit 0");
-        assert_eq!(archive_tools(Some(path)).unwrap(), tar);
+    fn a_source_packs_the_same_bytes_in_order_without_git_or_results() -> Result<()> {
+        let tree = tree();
+        let out = tempfile::tempdir()?;
+        let first = out.path().join("first.tar.zst");
+        pack_tree(tree.path(), &first, MAX_SOURCE)?;
+        // Another time and another order on disk change nothing.
+        let flake = File::options()
+            .write(true)
+            .open(tree.path().join("flake.nix"))?;
+        flake.set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000))?;
+        let second = out.path().join("second.tar.zst");
+        pack_tree(tree.path(), &second, MAX_SOURCE)?;
+        assert_eq!(fs::read(&first)?, fs::read(&second)?);
+        let long = format!("long/{}", "n".repeat(120));
+        let entry =
+            |path: &str, kind, mode, target: &str| (path.to_owned(), kind, mode, target.to_owned());
+        assert_eq!(
+            listed(&first),
+            [
+                entry("a/", 'd', 0o755, ""),
+                entry("a/b", 'f', 0o444, ""),
+                entry("a-c", 'f', 0o644, ""),
+                entry("bin/", 'd', 0o755, ""),
+                entry("bin/run", 'f', 0o755, ""),
+                entry("flake.nix", 'f', 0o644, ""),
+                entry("link", 'l', 0o777, "/etc/passwd"),
+                entry("long/", 'd', 0o755, ""),
+                entry(&long, 'f', 0o644, ""),
+                entry("sub/", 'd', 0o755, ""),
+                entry("sub/result", 'l', 0o777, "../flake.nix"),
+            ]
+        );
+        Ok(())
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_failed_tar_is_not_reported_as_the_size_limit() {
-        let directory = tempfile::tempdir().unwrap();
-        let destination = directory.path().join("source.tar.zst");
-        // Like GNU tar when its zstd child is not found: no output, failed.
-        let error = pack_source(Path::new("false"), &destination, directory.path())
-            .await
+    #[test]
+    fn a_source_with_a_socket_is_refused() {
+        let tree = tempfile::tempdir().unwrap();
+        fs::write(tree.path().join("flake.nix"), "{}").unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(tree.path().join("socket")).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let error = pack_tree(tree.path(), &out.path().join("s.tar.zst"), MAX_SOURCE)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("failed to pack"), "{error}");
-        assert!(!error.contains("256 MiB"), "{error}");
+        assert!(
+            error.contains("socket is not a file, directory or symlink"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_size_bound_stops_the_pack_while_it_writes() {
+        let tree = tempfile::tempdir().unwrap();
+        // Bytes zstd cannot shrink.
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let noise: Vec<u8> = (0..4 * 1024 * 1024)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state.to_le_bytes()[0]
+            })
+            .collect();
+        fs::write(tree.path().join("noise"), &noise).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let destination = out.path().join("big.tar.zst");
+        let limit = 256 * 1024;
+        let error = pack_tree(tree.path(), &destination, limit).unwrap_err();
+        assert_eq!(error.to_string(), SOURCE_TOO_LARGE);
+        assert!(fs::metadata(&destination).unwrap().len() <= limit);
+        // The same source within its bound.
+        pack_tree(tree.path(), &destination, MAX_SOURCE).unwrap();
+    }
+
+    /// The builder unpacks the source with GNU tar and zstd
+    /// (`builder::build_source`): the same tree comes out.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn gnu_tar_unpacks_a_packed_source_to_the_same_tree() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+        fn walk(root: &Path, relative: &Path, into: &mut Vec<(PathBuf, u32, Vec<u8>)>) {
+            let mut names: Vec<_> = fs::read_dir(root.join(relative))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            names.sort();
+            for name in names {
+                let entry = relative.join(&name);
+                let path = root.join(&entry);
+                let metadata = fs::symlink_metadata(&path).unwrap();
+                let mode = metadata.permissions().mode();
+                if metadata.is_symlink() {
+                    let target = fs::read_link(&path).unwrap();
+                    into.push((entry, 0, target.into_os_string().into_encoded_bytes()));
+                } else if metadata.is_dir() {
+                    into.push((entry.clone(), mode & 0o7777, Vec::new()));
+                    walk(root, &entry, into);
+                } else {
+                    into.push((entry, mode & 0o7777, fs::read(&path).unwrap()));
+                }
+            }
+        }
+        let tree = tree();
+        let out = tempfile::tempdir()?;
+        let archive = out.path().join("source.tar.zst");
+        export_source(&archive, tree.path()).await?;
+        let unpacked = out.path().join("tree");
+        fs::create_dir(&unpacked)?;
+        super::super::build::run(
+            tokio::process::Command::new("tar")
+                .args(["--zstd", "--no-same-owner", "-xf"])
+                .arg(&archive)
+                .arg("-C")
+                .arg(&unpacked),
+            "tar",
+        )
+        .await?;
+        let (mut expected, mut found) = (Vec::new(), Vec::new());
+        walk(tree.path(), Path::new(""), &mut expected);
+        walk(&unpacked, Path::new(""), &mut found);
+        expected.retain(|(path, _, _)| {
+            !path.components().any(|part| part.as_os_str() == ".git")
+                && !["result", "result-doc"].contains(&path.to_str().unwrap())
+        });
+        assert_eq!(found, expected);
+        Ok(())
     }
 
     #[test]
@@ -825,11 +1074,13 @@ mod tests {
 
 #[cfg(test)]
 mod native_tests {
+    use tokio::process::Command;
+
     use super::*;
     use crate::nixos::build;
 
     #[tokio::test]
-    #[ignore = "requires the disposable native Git flake, Nix, GNU tar and zstd"]
+    #[ignore = "requires a disposable Git flake whose configuration Nix builds, in GHOSTRACK_NIX_FIXTURE"]
     async fn a_locked_git_build_and_its_archive_use_the_same_source() -> Result<()> {
         let flake = PathBuf::from(
             std::env::var_os("GHOSTRACK_NIX_FIXTURE")
@@ -861,7 +1112,7 @@ mod native_tests {
                 .arg("--zstd")
                 .arg("-xOf")
                 .arg(&archive)
-                .arg("./flake.nix"),
+                .arg("flake.nix"),
             "read archived fixture source",
         )
         .await?;

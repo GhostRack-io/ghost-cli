@@ -37,6 +37,49 @@ pub(super) struct LockedInput {
     pub rev: Option<String>,
     pub nar_hash: Option<String>,
     pub rev_count: Option<u64>,
+    /// The flake's folder in its repository (`?dir=`), when not its root.
+    #[serde(default)]
+    pub dir: Option<String>,
+}
+
+/// What `nix flake prefetch --json` answers that is read: where it put the
+/// source.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Prefetched {
+    pub store_path: PathBuf,
+}
+
+/// The flake's directory in `root`, a source's store path: `dir` in it
+/// (`None` or empty: the root itself), which must stay inside it and hold
+/// `flake.nix` and `flake.lock`.
+pub(super) fn flake_directory(root: &Path, dir: Option<&str>) -> Result<PathBuf> {
+    let root = root
+        .canonicalize()
+        .context("the flake's source is not in the Nix store")?;
+    let directory = match dir.filter(|dir| !dir.is_empty()) {
+        Some(dir) => {
+            let dir = Path::new(dir);
+            ensure!(
+                dir.is_relative(),
+                "the flake's directory leaves the repository"
+            );
+            root.join(dir)
+        }
+        None => root.clone(),
+    };
+    let canonical = directory
+        .canonicalize()
+        .context("the flake's directory is not in the repository")?;
+    ensure!(
+        canonical.starts_with(&root),
+        "the flake's directory leaves the repository"
+    );
+    ensure!(
+        canonical.join("flake.nix").is_file() && canonical.join("flake.lock").is_file(),
+        "the repository has no flake.nix and flake.lock there; commit flake.lock"
+    );
+    Ok(canonical)
 }
 
 #[derive(Deserialize)]
@@ -201,19 +244,11 @@ pub(super) async fn lock(directory: &Path) -> Result<Locked> {
         .to_str()
         .context("non-UTF-8 Nix flake store path")?;
     ensure!(
-        store_basename(source).is_some() && metadata.path.join("flake.lock").is_file(),
-        "the locked flake snapshot has no valid store path or lock file"
+        store_basename(source).is_some(),
+        "the locked flake snapshot has no valid store path"
     );
-    let roots = tempfile::Builder::new()
-        .prefix("ghost-nixos-roots-")
-        .tempdir()?;
-    let mut add_source_root = Command::new("nix-store");
-    add_source_root
-        .kill_on_drop(true)
-        .args(["--realise", "--add-root"])
-        .arg(roots.path().join("source"))
-        .args(["--indirect", source]);
-    run(&mut add_source_root, "protect the locked flake source").await?;
+    let dir = metadata.locked.dir.as_deref().filter(|dir| !dir.is_empty());
+    // Checked before anything is copied to the store.
     let reference = if metadata.locked.kind == "git" {
         let url = reqwest::Url::parse(&metadata.url).context("read the resolved Git flake URL")?;
         let revision = metadata.locked.rev.as_deref();
@@ -234,10 +269,46 @@ pub(super) async fn lock(directory: &Path) -> Result<Locked> {
         );
         metadata.url.clone()
     } else {
+        // Only a Git flake sits in a folder of its source.
+        ensure!(
+            dir.is_none(),
+            "the flake's directory is not the root of its source"
+        );
         format!("path:{source}")
     };
+    // Nix 2.36 reads a flake lazily: `flake metadata` names the source's
+    // store path without copying a Git source there. `flake prefetch`
+    // copies it, from the locked reference.
+    let prefetched = run(
+        nix()
+            .args(["flake", "prefetch", "--json", "--no-use-registries"])
+            .current_dir(&directory)
+            .arg("--")
+            .arg(&reference),
+        "nix flake prefetch",
+    )
+    .await?;
+    let prefetched: Prefetched =
+        serde_json::from_slice(&prefetched).context("read Nix flake prefetch")?;
+    ensure!(
+        prefetched.store_path == metadata.path,
+        "Nix prefetched another source than the one it locked"
+    );
+    let roots = tempfile::Builder::new()
+        .prefix("ghost-nixos-roots-")
+        .tempdir()?;
+    let mut add_source_root = Command::new("nix-store");
+    add_source_root
+        .kill_on_drop(true)
+        .args(["--realise", "--add-root"])
+        .arg(roots.path().join("source"))
+        .args(["--indirect", source]);
+    run(&mut add_source_root, "protect the locked flake source").await?;
+    // A flake in a folder of its repository: only that folder is its
+    // source here (what a remote build uploads).
+    let source = flake_directory(&metadata.path, dir)?;
     Ok(Locked {
-        source: metadata.path,
+        source,
         revision: metadata.revision,
         reference,
         roots,
@@ -569,11 +640,203 @@ mod tests {
         assert!(pick(vec!["a.b".into()]).is_err());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_flake_directory_never_leaves_its_source() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        for directory in [root.path().join("app"), outside.path().to_owned()] {
+            fs::create_dir_all(&directory).unwrap();
+            fs::write(directory.join("flake.nix"), "{}").unwrap();
+            fs::write(directory.join("flake.lock"), "{}").unwrap();
+        }
+        symlink(outside.path(), root.path().join("link")).unwrap();
+        symlink("../..", root.path().join("app/up")).unwrap();
+        let app = flake_directory(root.path(), Some("app")).unwrap();
+        assert_eq!(app, root.path().canonicalize().unwrap().join("app"));
+        for dir in [
+            "link",
+            "app/up",
+            "..",
+            "app/../..",
+            outside.path().to_str().unwrap(),
+        ] {
+            let error = flake_directory(root.path(), Some(dir)).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "the flake's directory leaves the repository",
+                "{dir}"
+            );
+        }
+        let error = flake_directory(root.path(), Some("missing")).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the flake's directory is not in the repository"
+        );
+        // The root itself, as without `?dir=`, has no lock file here.
+        for dir in [None, Some("")] {
+            let error = flake_directory(root.path(), dir).unwrap_err();
+            assert!(error.to_string().contains("commit flake.lock"), "{error}");
+        }
+    }
+
     #[tokio::test]
     async fn without_nix_a_local_flake_fails_with_one_line() {
         let error = ensure_nix("ghost-test-no-such-nix").await.unwrap_err();
         assert_eq!(error.to_string(), NO_NIX);
         assert!(!NO_NIX.contains('\n'));
         assert!(NO_NIX.contains("--flake-ref") && NO_NIX.contains("--local"));
+    }
+}
+
+/// A Git command in a fixture repository, and the smallest flake.
+#[cfg(all(test, unix))]
+pub(super) mod fixtures {
+    use std::path::Path;
+
+    use anyhow::Result;
+    use tokio::process::Command;
+
+    pub const FLAKE: &str = r#"{
+  outputs = { self }: { nixosConfigurations = { }; };
+}
+"#;
+    pub const LOCK: &str = r#"{"nodes":{"root":{}},"root":"root","version":7}
+"#;
+
+    pub async fn git(directory: &Path, args: &[&str]) -> Result<String> {
+        let output = super::run(
+            Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=fixture",
+                    "-c",
+                    "user.email=fixture@example.org",
+                ])
+                .args(args)
+                // Never the repository of a hook that runs the tests.
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .current_dir(directory),
+            "git",
+        )
+        .await?;
+        Ok(String::from_utf8(output)?.trim().to_owned())
+    }
+}
+
+/// [`lock`] with Nix (the builders' version in `scripts/test.sh`) and Git.
+#[cfg(all(test, unix))]
+mod native_tests {
+    use super::{
+        fixtures::{FLAKE, LOCK, git},
+        *,
+    };
+    use crate::nixos::archive::{export_source, tests::listed};
+
+    /// The paths in the source archive a remote build uploads for `locked`.
+    async fn uploaded(locked: &Locked) -> Result<Vec<String>> {
+        let out = tempfile::tempdir()?;
+        let archive = out.path().join("source.tar.zst");
+        export_source(&archive, &locked.source).await?;
+        Ok(listed(&archive)
+            .into_iter()
+            .map(|(path, ..)| path)
+            .collect())
+    }
+
+    /// A Git repository with `files` committed.
+    async fn repository(files: &[(&str, &str)]) -> Result<tempfile::TempDir> {
+        let repository = tempfile::tempdir()?;
+        let path = repository.path();
+        git(path, &["init", "--quiet", "--initial-branch=main"]).await?;
+        for (name, contents) in files {
+            let file = path.join(name);
+            fs::create_dir_all(file.parent().unwrap())?;
+            fs::write(file, contents)?;
+            git(path, &["add", name]).await?;
+        }
+        git(path, &["commit", "--quiet", "-m", "flake"]).await?;
+        Ok(repository)
+    }
+
+    fn in_store(locked: &Locked) -> bool {
+        locked.source.starts_with("/nix/store") && locked.source.join("flake.lock").is_file()
+    }
+
+    #[tokio::test]
+    async fn a_committed_git_flake_is_copied_to_the_store_and_packed() -> Result<()> {
+        let repository = repository(&[
+            ("flake.nix", FLAKE),
+            ("flake.lock", LOCK),
+            ("README", "readme"),
+        ])
+        .await?;
+        let head = git(repository.path(), &["rev-parse", "HEAD"]).await?;
+        let locked = lock(repository.path()).await?;
+        assert!(in_store(&locked), "{}", locked.source.display());
+        assert_eq!(locked.revision.as_deref(), Some(head.as_str()));
+        assert!(locked.reference.starts_with("git+file://"));
+        assert!(locked.reference.contains(&head), "{}", locked.reference);
+        let mut paths = uploaded(&locked).await?;
+        paths.sort();
+        assert_eq!(paths, ["README", "flake.lock", "flake.nix"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_git_flake_with_an_uncommitted_change_is_refused() -> Result<()> {
+        let repository = repository(&[
+            ("flake.nix", FLAKE),
+            ("flake.lock", LOCK),
+            ("README", "readme"),
+        ])
+        .await?;
+        fs::write(repository.path().join("README"), "edited")?;
+        let error = lock(repository.path())
+            .await
+            .err()
+            .context("an uncommitted change was accepted")?;
+        assert!(
+            error.to_string().contains("commit its changes"),
+            "{error:#}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_plain_directory_flake_is_copied_to_the_store_and_packed() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        fs::write(directory.path().join("flake.nix"), FLAKE)?;
+        fs::write(directory.path().join("flake.lock"), LOCK)?;
+        let locked = lock(directory.path()).await?;
+        assert!(in_store(&locked), "{}", locked.source.display());
+        assert_eq!(locked.revision, None);
+        assert!(locked.reference.starts_with("path:/nix/store/"));
+        assert_eq!(uploaded(&locked).await?, ["flake.lock", "flake.nix"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_flake_in_a_folder_of_its_repository_uploads_only_that_folder() -> Result<()> {
+        let repository = repository(&[
+            ("README", "the repository's"),
+            ("app/flake.nix", FLAKE),
+            ("app/flake.lock", LOCK),
+            ("app/host.nix", "{ }"),
+        ])
+        .await?;
+        let locked = lock(&repository.path().join("app")).await?;
+        assert!(in_store(&locked), "{}", locked.source.display());
+        assert!(locked.source.ends_with("app"));
+        // `--local` builds the folder Nix locked.
+        assert!(locked.reference.contains("dir=app"), "{}", locked.reference);
+        assert_eq!(
+            uploaded(&locked).await?,
+            ["flake.lock", "flake.nix", "host.nix"]
+        );
+        Ok(())
     }
 }

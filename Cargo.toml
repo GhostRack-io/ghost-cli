@@ -34,6 +34,10 @@ sha2.workspace = true
 tokio.workspace = true
 tokio-util = { version = "0.7.19", features = ["io"] }
 tempfile = "3.27.0"
+# `ghost nixos`: a flake's source packed as `tar.zst` with no tar or zstd
+# on PATH; the zstd version reqwest already locks.
+tar = { version = "0.4.46", default-features = false }
+zstd = { version = "0.13.3", default-features = false }
 uuid.workspace = true
 # `ghost vpn`: a WireGuard key pair, the version `hpke` already locks.
 x25519-dalek = { version = "3.0.0", default-features = false }
