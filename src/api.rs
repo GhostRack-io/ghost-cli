@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
 use crate::keys::AuthenticationIdentity;
+use zeroize::Zeroizing;
 
 /// Attach an account signature for the exact URL and bytes the caller sends.
 pub(crate) fn sign_request(
@@ -70,6 +71,9 @@ pub struct ApiClient {
     /// command calling only public endpoints needs no account key.
     load_identity: IdentityLoader,
     read_retry_delays: Vec<Duration>,
+    /// A Deploy key (item 375) that app requests send as their bearer
+    /// instead of an account signature.
+    app_bearer: Option<Zeroizing<String>>,
 }
 
 /// A response's value, with when the server answered, by its own clock,
@@ -183,7 +187,16 @@ impl ApiClient {
             identity: OnceLock::new(),
             load_identity,
             read_retry_delays: READ_RETRY_DELAYS.to_vec(),
+            app_bearer: None,
         })
+    }
+
+    /// This client with app requests sent with `token` (a Deploy key) as
+    /// their bearer, unsigned: they need no account key.
+    #[must_use]
+    pub(crate) fn with_app_bearer(mut self, token: Zeroizing<String>) -> Self {
+        self.app_bearer = Some(token);
+        self
     }
 
     /// The identity that signs requests, loaded the first time.
@@ -533,7 +546,10 @@ impl ApiClient {
         let encoded_body = body.map(|(bytes, _)| bytes).unwrap_or_default();
         let head = method == Method::HEAD;
         let mut request = self.client.request(method.clone(), url.clone());
-        if authenticated {
+        let app = path.starts_with("/v1/apps/") || path.starts_with("/api/mut/v1/apps/");
+        if let Some(token) = self.app_bearer.as_ref().filter(|_| authenticated && app) {
+            request = request.bearer_auth(token.as_str());
+        } else if authenticated {
             request = sign_request(
                 request,
                 self.identity()?,

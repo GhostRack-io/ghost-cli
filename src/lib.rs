@@ -4206,7 +4206,10 @@ async fn execute_command(cli: &Cli) -> Result<Value> {
                 }
             }
         }
-        Command::Nixos { command } => Box::pin(nixos::execute(&api_client(cli)?, command)).await,
+        Command::Nixos { command } => {
+            let api = nixos::api_for(api_client(cli)?, command)?;
+            Box::pin(nixos::execute(&api, command)).await
+        }
         Command::Key {
             command: KeyCommand::Import { from, replace },
         } => execute_key_import(cli, from.as_deref(), *replace).await,
@@ -18647,10 +18650,10 @@ mod tests {
 
     /// The raw request heads (request line and headers) a canned server
     /// received, one per request, in the order of [`Received`].
-    type Heads = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+    pub(super) type Heads = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
 
     /// [`canned_server_with_headers`] that also records each request head.
-    async fn canned_server_recording_heads(
+    pub(super) async fn canned_server_recording_heads(
         responses: Vec<(u16, String, String)>,
     ) -> (String, Received, Heads) {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};

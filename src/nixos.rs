@@ -25,6 +25,14 @@ use crate::{
     fresh_idempotency_key, parse_idempotency_key, wait_for_job,
 };
 
+/// A Deploy key's secret (item 375): what `deploy`, `build`, `status`,
+/// `rollback` and `cancel` send instead of signing with the account key.
+pub(crate) const DEPLOY_KEY_ENV: &str = "GHOST_DEPLOY_KEY";
+
+/// The help line of the commands a Deploy key runs.
+const DEPLOY_KEY_HELP: &str =
+    "With GHOST_DEPLOY_KEY set, it uses that Deploy key instead of the account key.";
+
 #[derive(Subcommand)]
 pub(crate) enum NixosCommand {
     /// Compare a build made on this machine with the instance's active
@@ -32,6 +40,7 @@ pub(crate) enum NixosCommand {
     Diff(FlakeArgs),
     /// Build on a GhostRack builder (or here with --local) and deploy the
     /// generation.
+    #[command(after_help = DEPLOY_KEY_HELP)]
     Deploy {
         #[command(flatten)]
         build: BuildArgs,
@@ -53,6 +62,7 @@ pub(crate) enum NixosCommand {
         queue: QueueArgs,
     },
     /// Deploy an earlier retained generation.
+    #[command(after_help = DEPLOY_KEY_HELP)]
     Rollback {
         /// ID of the instance to roll back.
         instance: Uuid,
@@ -66,6 +76,7 @@ pub(crate) enum NixosCommand {
         queue: QueueArgs,
     },
     /// Read the recorded outcome of an exact deployment job.
+    #[command(after_help = DEPLOY_KEY_HELP)]
     Status {
         /// ID of the instance the deployment belongs to.
         instance: Uuid,
@@ -74,6 +85,7 @@ pub(crate) enum NixosCommand {
     },
     /// Build on a GhostRack builder and keep the generation in the
     /// instance's cache, or with --public in the public cache.
+    #[command(after_help = DEPLOY_KEY_HELP)]
     Build {
         #[command(flatten)]
         build: BuildTarget,
@@ -87,6 +99,7 @@ pub(crate) enum NixosCommand {
         wait_seconds: u64,
     },
     /// End a remote build. The seconds it used are charged.
+    #[command(after_help = DEPLOY_KEY_HELP)]
     Cancel {
         /// ID of the build.
         build: Uuid,
@@ -230,6 +243,82 @@ async fn active(api: &ApiClient, instance: Uuid) -> Result<Active> {
         .app("nix", "GET", &path(instance, "active"), None, None)
         .await?;
     Ok(serde_json::from_value(value)?)
+}
+
+/// The Deploy key in `GHOST_DEPLOY_KEY`, if set: `ghd_` and 43 base64url
+/// characters.
+fn deploy_key() -> Result<Option<Zeroizing<String>>> {
+    let secret = match std::env::var(DEPLOY_KEY_ENV) {
+        Ok(secret) => Zeroizing::new(secret),
+        Err(std::env::VarError::NotPresent) => return Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            anyhow::bail!("{DEPLOY_KEY_ENV} must be valid UTF-8")
+        }
+    };
+    ensure!(
+        valid_deploy_key(&secret),
+        "{DEPLOY_KEY_ENV} must be a Deploy key: ghd_ followed by 43 characters"
+    );
+    Ok(Some(secret))
+}
+
+fn valid_deploy_key(secret: &str) -> bool {
+    secret.strip_prefix("ghd_").is_some_and(|encoded| {
+        encoded.len() == 43
+            && encoded
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    })
+}
+
+/// The client `command` runs with: with `GHOST_DEPLOY_KEY` set, a command a
+/// Deploy key runs sends it instead of signing, and needs no account key;
+/// what it cannot do is refused before any request. Every other command
+/// ignores it.
+///
+/// # Errors
+///
+/// The variable is not a Deploy key, or the command asks for what only the
+/// account key does.
+pub(crate) fn api_for(api: ApiClient, command: &NixosCommand) -> Result<ApiClient> {
+    let needs_account_key = needs_account_key(command);
+    if matches!(
+        command,
+        NixosCommand::Diff(_) | NixosCommand::Providers { .. } | NixosCommand::Builder { .. }
+    ) {
+        return Ok(api);
+    }
+    client_with(api, needs_account_key, deploy_key()?)
+}
+
+/// The option of `command` only the account key may use, if any.
+fn needs_account_key(command: &NixosCommand) -> Option<&'static str> {
+    match command {
+        NixosCommand::Deploy {
+            local, snapshot, ..
+        } => (*local || *snapshot).then_some(if *local { "--local" } else { "--snapshot" }),
+        NixosCommand::Build { build, .. } => build.public.is_some().then_some("--public"),
+        NixosCommand::Rollback { .. }
+        | NixosCommand::Status { .. }
+        | NixosCommand::Cancel { .. }
+        | NixosCommand::Diff(_)
+        | NixosCommand::Providers { .. }
+        | NixosCommand::Builder { .. } => None,
+    }
+}
+
+fn client_with(
+    api: ApiClient,
+    needs_account_key: Option<&str>,
+    key: Option<Zeroizing<String>>,
+) -> Result<ApiClient> {
+    let Some(key) = key else {
+        return Ok(api);
+    };
+    if let Some(option) = needs_account_key {
+        anyhow::bail!("{option} needs the account key; unset {DEPLOY_KEY_ENV} to use it");
+    }
+    Ok(api.with_app_bearer(key))
 }
 
 pub(crate) async fn execute(api: &ApiClient, command: &NixosCommand) -> Result<Value> {
@@ -719,5 +808,96 @@ mod tests {
         let exact =
             format!("GET /v1/apps/nix/deployments/instances/{instance}/jobs/{job} HTTP/1.1");
         assert!(requests[1..].iter().all(|(request, _)| request == &exact));
+    }
+
+    fn a_deploy_key() -> Zeroizing<String> {
+        Zeroizing::new(format!("ghd_{}", "Ab-_9".repeat(8) + "xyz"))
+    }
+
+    #[test]
+    fn a_deploy_key_is_ghd_and_43_base64url_characters() {
+        assert!(valid_deploy_key(a_deploy_key().as_str()));
+        for wrong in [
+            String::new(),
+            "ghd_".to_owned(),
+            format!("ghb_{}", "A".repeat(43)),
+            format!("ghd_{}", "A".repeat(42)),
+            format!("ghd_{}", "A".repeat(44)),
+            format!("ghd_{}+", "A".repeat(42)),
+        ] {
+            assert!(!valid_deploy_key(&wrong), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_deploy_key_refuses_what_only_the_account_key_does() {
+        let output =
+            "github:o/r/0123456789abcdef0123456789abcdef01234567#packages.x86_64-linux.hello";
+        let api = || ApiClient::new("http://127.0.0.1:9/", None).unwrap();
+        for (args, option) in [
+            (&["deploy", INSTANCE, "--local"][..], "--local"),
+            (&["deploy", INSTANCE, "--snapshot"], "--snapshot"),
+            (&["build", "--public", output], "--public"),
+        ] {
+            let command = parse(args).unwrap();
+            assert_eq!(needs_account_key(&command), Some(option));
+            let error = client_with(api(), needs_account_key(&command), Some(a_deploy_key()))
+                .err()
+                .unwrap();
+            assert_eq!(
+                error.to_string(),
+                format!("{option} needs the account key; unset GHOST_DEPLOY_KEY to use it")
+            );
+            // Without a key they run with the account key, as before.
+            assert!(client_with(api(), needs_account_key(&command), None).is_ok());
+        }
+        let job = "0199a0b0-0000-7000-8000-000000000002";
+        for args in [
+            &["deploy", INSTANCE][..],
+            &["build", INSTANCE],
+            &["status", INSTANCE, job],
+            &["rollback", INSTANCE, job],
+            &["cancel", job],
+        ] {
+            let command = parse(args).unwrap();
+            assert_eq!(needs_account_key(&command), None, "{args:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_deploy_key_is_the_bearer_of_app_requests_and_nothing_is_signed() {
+        use ghostrack_client_api::account_auth::{AUTH_KEY_ID_HEADER, REQUEST_SIGNATURE_HEADER};
+
+        let instance = Uuid::now_v7();
+        let job = Uuid::now_v7();
+        let build = Uuid::now_v7();
+        let (url, _, heads) = crate::tests::canned_server_recording_heads(vec![
+            (200, String::new(), json!({"job_id": job}).to_string()),
+            (200, String::new(), json!({"build_id": build}).to_string()),
+        ])
+        .await;
+        // No account key: a signed request would fail.
+        let api = client_with(
+            ApiClient::new(&url, None).unwrap(),
+            None,
+            Some(a_deploy_key()),
+        )
+        .unwrap();
+        status(&api, instance, job).await.unwrap();
+        remote::cancel(&api, build).await.unwrap();
+        let heads = heads.lock().unwrap();
+        assert_eq!(heads.len(), 2);
+        let bearer = format!("authorization: Bearer {}", a_deploy_key().as_str());
+        for head in heads.iter() {
+            let lower = head.to_ascii_lowercase();
+            assert!(lower.contains(&bearer.to_ascii_lowercase()), "{head}");
+            assert!(!lower.contains(AUTH_KEY_ID_HEADER), "{head}");
+            assert!(!lower.contains(REQUEST_SIGNATURE_HEADER), "{head}");
+        }
+        assert!(heads[0].starts_with(&format!(
+            "GET /v1/apps/nix/deployments/instances/{instance}/jobs/{job} "
+        )));
+        assert!(heads[1].starts_with(&format!("POST /api/mut/v1/apps/nix/builds/{build}/cancel ")));
+        assert!(heads[1].to_ascii_lowercase().contains("idempotency-key: "));
     }
 }
