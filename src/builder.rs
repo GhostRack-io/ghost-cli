@@ -1,5 +1,5 @@
-//! Temporary builders use a Build key for the lease API and the private
-//! SSH relay. OpenSSH still authenticates both ends of the guest session.
+//! Temporary builders use the saved account key or an explicit Build key for
+//! the lease API and private SSH relay. OpenSSH authenticates the guest session.
 
 use std::{
     ffi::OsString,
