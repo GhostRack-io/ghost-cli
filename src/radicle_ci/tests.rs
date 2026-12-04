@@ -154,6 +154,11 @@ fn symlinks_are_refused_at_the_top_and_above() {
     let empty = dir.path().join("none");
     fs::create_dir(&empty).unwrap();
     assert!(scan(&Source::Directory(empty), None).unwrap().is_empty());
+    assert!(
+        scan(&Source::Directory(dir.path().join("gone")), None)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

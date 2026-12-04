@@ -484,7 +484,14 @@ pub(crate) fn scan(source: &Source, max_total_bytes: Option<u64>) -> Result<Vec<
             (root, declared.clone())
         }
         Source::Directory(directory) => {
-            let opened = anchored::open_root(directory).map_err(|error| {
+            // A directory the run removed holds no artifacts.
+            let opened = match anchored::open_root(directory) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(Vec::new());
+                }
+                opened => opened,
+            };
+            let opened = opened.map_err(|error| {
                 anyhow::anyhow!(anchored::describe("the artifacts directory", &error))
             })?;
             let mut declared = Vec::new();
