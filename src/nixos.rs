@@ -73,10 +73,10 @@ pub(crate) enum NixosCommand {
         job: Uuid,
     },
     /// Build on a GhostRack builder and keep the generation in the
-    /// instance's cache.
+    /// instance's cache, or with --public in the public cache.
     Build {
         #[command(flatten)]
-        build: BuildArgs,
+        build: BuildTarget,
         #[command(flatten)]
         remote: remote::RemoteArgs,
         /// Signed request key. Generated when omitted.
@@ -129,6 +129,46 @@ pub(crate) struct BuildArgs {
     /// or gitlab:, sourcehut: or git+https: with #NAME.
     #[arg(long, conflicts_with = "flake")]
     flake_ref: Option<String>,
+}
+
+/// What `ghost nixos build` builds: an instance's configuration, from a
+/// local flake or a hosted one, or a public build's output (item 349a).
+#[derive(Args)]
+pub(crate) struct BuildTarget {
+    /// ID of the GhostRack NixOS instance.
+    #[arg(required_unless_present = "public")]
+    instance: Option<Uuid>,
+    /// Local directory with flake.nix and flake.lock; DIR#NAME names the
+    /// configuration.
+    #[arg(long, default_value = ".", conflicts_with = "public")]
+    flake: String,
+    /// Name under nixosConfigurations. Without it, the flake's only one.
+    #[arg(long, conflicts_with = "public")]
+    configuration: Option<String>,
+    /// A public hosted flake the builder fetches: github:OWNER/REPO[/REV]#NAME,
+    /// or gitlab:, sourcehut: or git+https: with #NAME.
+    #[arg(long, conflicts_with_all = ["flake", "public"])]
+    flake_ref: Option<String>,
+    /// Build into the public cache: REF#OUTPUT, the reference at a commit,
+    /// OUTPUT packages.x86_64-linux.NAME, devShells.x86_64-linux.NAME,
+    /// checks.x86_64-linux.NAME or
+    /// nixosConfigurations.NAME.config.system.build.toplevel.
+    #[arg(long, conflicts_with = "instance")]
+    public: Option<String>,
+}
+
+impl BuildTarget {
+    /// The instance build these arguments name; `None` for a public one.
+    fn instance(&self) -> Option<BuildArgs> {
+        Some(BuildArgs {
+            flake: FlakeArgs {
+                instance: self.instance?,
+                flake: self.flake.clone(),
+                configuration: self.configuration.clone(),
+            },
+            flake_ref: self.flake_ref.clone(),
+        })
+    }
 }
 
 /// A local flake directory and the configuration named for it, if any.
@@ -241,7 +281,14 @@ pub(crate) async fn execute(api: &ApiClient, command: &NixosCommand) -> Result<V
                 .clone()
                 .unwrap_or_else(fresh_idempotency_key);
             let wait = Some(Duration::from_secs(*wait_seconds));
-            match remote::build(api, build, remote, &key, wait).await?.0 {
+            let outcome = match (build.instance(), &build.public) {
+                (Some(build), _) => remote::build(api, &build, remote, &key, wait).await?.0,
+                (None, Some(public)) => {
+                    remote::public_build(api, public, remote, &key, wait).await?
+                }
+                (None, None) => anyhow::bail!("name the instance, or --public"),
+            };
+            match outcome {
                 remote::Outcome::Done(status) => Ok(status.receipt()),
                 remote::Outcome::Running(receipt) => Ok(receipt),
             }
@@ -575,6 +622,33 @@ mod tests {
         }
         // Diff builds here: no hosted flake.
         assert!(parse(&["diff", INSTANCE, "--flake-ref", "github:o/r#web"]).is_err());
+    }
+
+    #[test]
+    fn a_public_build_names_no_instance_and_no_local_flake() {
+        let output =
+            "github:o/r/0123456789abcdef0123456789abcdef01234567#packages.x86_64-linux.hello";
+        let Ok(NixosCommand::Build { build, .. }) =
+            parse(&["build", "--public", output, "--tier", "4k"])
+        else {
+            panic!("a public build parses");
+        };
+        assert!(build.instance().is_none());
+        assert_eq!(build.public.as_deref(), Some(output));
+        for refused in [
+            &["build", INSTANCE, "--public", output][..],
+            &["build", "--public", output, "--flake", "./site"],
+            &["build", "--public", output, "--flake-ref", "github:o/r#web"],
+            &["build", "--public", output, "--configuration", "web"],
+            &["build"],
+        ] {
+            assert!(parse(refused).is_err(), "{refused:?}");
+        }
+        let Ok(NixosCommand::Build { build, .. }) = parse(&["build", INSTANCE]) else {
+            panic!("an instance build parses");
+        };
+        let instance = build.instance().expect("an instance build");
+        assert_eq!(instance.flake.flake, ".");
     }
 
     #[test]

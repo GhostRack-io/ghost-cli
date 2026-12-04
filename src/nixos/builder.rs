@@ -35,14 +35,27 @@ pub(crate) enum BuilderCommand {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Build a source archive's NixOS configuration and pack its generation.
+    /// Build a source archive's NixOS configuration, or one flake output
+    /// for the public cache, and pack its generation.
     Build {
         /// The flake source as `tar.zst`, as `ghost nixos deploy` exports it.
         #[arg(long)]
         source: PathBuf,
         /// Name under nixosConfigurations.
+        #[arg(
+            long,
+            required_unless_present = "attribute",
+            conflicts_with = "attribute"
+        )]
+        configuration: Option<String>,
+        /// A public build's output (item 349a), such as
+        /// packages.x86_64-linux.NAME: all its default outputs and their
+        /// closure; the first output is the generation's root.
         #[arg(long)]
-        configuration: String,
+        attribute: Option<String>,
+        /// The only binary caches the build substitutes from, by URL.
+        #[arg(long = "substituter", conflicts_with = "configuration")]
+        substituters: Vec<String>,
         /// Directory for the generation archive and its figures.
         #[arg(long)]
         out: PathBuf,
@@ -66,8 +79,17 @@ pub(crate) async fn execute(command: &BuilderCommand) -> Result<Value> {
         BuilderCommand::Build {
             source,
             configuration,
+            attribute,
+            substituters,
             out,
-        } => build_source(source, configuration, out).await,
+        } => {
+            let target = match (configuration, attribute) {
+                (Some(name), None) => Target::Configuration(name),
+                (None, Some(attribute)) => Target::Attribute(attribute, substituters),
+                _ => anyhow::bail!("name --configuration or --attribute"),
+            };
+            build_source(source, target, out).await
+        }
         BuilderCommand::Send {
             archive,
             grant_file,
@@ -75,7 +97,27 @@ pub(crate) async fn execute(command: &BuilderCommand) -> Result<Value> {
     }
 }
 
-async fn build_source(source: &Path, configuration: &str, out: &Path) -> Result<Value> {
+/// What `build` builds: a NixOS configuration, or a public build's output
+/// with the only substituters it may use.
+enum Target<'a> {
+    Configuration(&'a str),
+    Attribute(&'a str, &'a [String]),
+}
+
+async fn build_source(source: &Path, target: Target<'_>, out: &Path) -> Result<Value> {
+    // Checked before the source is unpacked.
+    if let Target::Attribute(attribute, substituters) = target {
+        ensure!(
+            flake_ref::public_output(attribute),
+            "the attribute is not an output a public build takes"
+        );
+        ensure!(
+            substituters
+                .iter()
+                .all(|url| url.starts_with("https://") && !url.contains(char::is_whitespace)),
+            "a substituter is an https:// URL"
+        );
+    }
     let bytes = tokio::fs::read(source)
         .await
         .context("read the source archive")?;
@@ -97,7 +139,12 @@ async fn build_source(source: &Path, configuration: &str, out: &Path) -> Result<
         "the source archive did not unpack ({status})"
     );
     let locked = build::lock(tree.path()).await?;
-    let candidate = build::local(locked, configuration).await?;
+    let candidate = match target {
+        Target::Configuration(configuration) => build::local(locked, configuration).await?,
+        Target::Attribute(attribute, substituters) => {
+            build::output(locked, attribute, substituters).await?
+        }
+    };
     let archive = archive::prepare_with_source(&client()?, &candidate, &digest, source).await?;
     ensure!(
         archive.source_sha256 == digest,
@@ -401,8 +448,49 @@ mod tests {
         .unwrap();
         assert!(matches!(
             parsed.command,
-            BuilderCommand::Build { ref configuration, .. } if configuration == "web"
+            BuilderCommand::Build { configuration: Some(ref configuration), .. }
+                if configuration == "web"
         ));
+        // A public build's output, with its only substituter.
+        let parsed = Probe::try_parse_from([
+            "builder",
+            "build",
+            "--source",
+            "/home/ci/builds/b/source.tar.zst",
+            "--attribute",
+            "packages.x86_64-linux.hello",
+            "--substituter",
+            "https://cache.nixos.org",
+            "--out",
+            "/home/ci/builds/b/out",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.command,
+            BuilderCommand::Build { configuration: None, attribute: Some(ref attribute), ref substituters, .. }
+                if attribute == "packages.x86_64-linux.hello"
+                    && substituters == &["https://cache.nixos.org"]
+        ));
+        // One of the two, never both or neither.
+        for refused in [
+            &[
+                "--configuration",
+                "web",
+                "--attribute",
+                "packages.x86_64-linux.hello",
+            ][..],
+            &[],
+            &[
+                "--configuration",
+                "web",
+                "--substituter",
+                "https://cache.nixos.org",
+            ],
+        ] {
+            let mut args = vec!["builder", "build", "--source", "s", "--out", "o"];
+            args.extend_from_slice(refused);
+            assert!(Probe::try_parse_from(args).is_err(), "{refused:?}");
+        }
         let parsed = Probe::try_parse_from([
             "builder",
             "send",

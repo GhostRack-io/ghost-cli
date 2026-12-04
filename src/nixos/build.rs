@@ -297,6 +297,64 @@ pub(super) async fn local(locked: Locked, name: &str) -> Result<Build> {
     })
 }
 
+/// Build `locked`'s flake output `attribute` on this machine for the
+/// public cache (item 349a): every default output and their closure,
+/// substituting from `substituters` alone; the first output is the root.
+pub(super) async fn output(
+    locked: Locked,
+    attribute: &str,
+    substituters: &[String],
+) -> Result<Build> {
+    ensure!(
+        cfg!(all(target_os = "linux", target_arch = "x86_64")),
+        "local Nix builds require x86-64 Linux"
+    );
+    let Locked {
+        source,
+        revision,
+        reference,
+        roots,
+    } = locked;
+    let mut command = nix();
+    command.args([
+        "build",
+        "--print-out-paths",
+        "--option",
+        "system",
+        "x86_64-linux",
+        "--option",
+        "builders",
+        "",
+        "--option",
+        "substituters",
+    ]);
+    command
+        .arg(substituters.join(" "))
+        .arg("--out-link")
+        .arg(roots.path().join("candidate"))
+        .args(LOCK_FLAGS)
+        .arg(format!("{reference}#{attribute}"));
+    let printed = run(&mut command, "nix build").await?;
+    let outputs: Vec<String> = String::from_utf8(printed)?
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect();
+    ensure!(
+        !outputs.is_empty() && outputs.iter().all(|path| store_basename(path).is_some()),
+        "Nix did not build the output"
+    );
+    let closure = closure_of(&outputs).await?;
+    Ok(Build {
+        source,
+        revision,
+        root: outputs[0].clone(),
+        closure,
+        _roots: roots,
+    })
+}
+
 pub(super) async fn flake_metadata(
     directory: &Path,
     reference: &str,
@@ -315,16 +373,26 @@ pub(super) async fn flake_metadata(
 }
 
 async fn closure(root: &str) -> Result<BTreeMap<String, PathInfo>> {
-    ensure!(store_basename(root).is_some(), "invalid system store path");
+    closure_of(&[root.to_owned()]).await
+}
+
+/// The closure of `roots`, each of them in it.
+async fn closure_of(roots: &[String]) -> Result<BTreeMap<String, PathInfo>> {
+    ensure!(
+        roots.iter().all(|root| store_basename(root).is_some()),
+        "invalid store path"
+    );
     let bytes = run(
-        nix().args(["path-info", "--recursive", "--json", "--", root]),
+        nix()
+            .args(["path-info", "--recursive", "--json", "--"])
+            .args(roots),
         "nix path-info",
     )
     .await?;
     let paths: BTreeMap<String, PathInfo> =
         serde_json::from_slice(&bytes).context("read Nix closure metadata")?;
     ensure!(
-        paths.contains_key(root)
+        roots.iter().all(|root| paths.contains_key(root))
             && paths.len() <= 100_000
             && paths.iter().all(|(path, info)| {
                 store_basename(path).is_some()

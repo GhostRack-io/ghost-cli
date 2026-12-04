@@ -280,6 +280,66 @@ pub(super) async fn build(
     Ok((outcome, revision))
 }
 
+/// A public build's reference and output (item 349a), from `REF#OUTPUT`:
+/// the reference pinned to a commit, the output one a public build takes.
+pub(super) fn public_target(text: &str) -> Result<(String, String)> {
+    let (reference, output) = flake_ref::split_configuration(text);
+    let output = output.with_context(|| {
+        format!("name the output: --public {reference}#packages.x86_64-linux.NAME")
+    })?;
+    let checked = flake_ref::check(reference).map_err(|error| anyhow::anyhow!(error))?;
+    ensure!(
+        checked.commit.is_some(),
+        "a public build names a commit: github:OWNER/REPO/COMMIT or ?rev=COMMIT"
+    );
+    ensure!(
+        flake_ref::public_output(output),
+        "the output is packages.x86_64-linux.NAME, devShells.x86_64-linux.NAME, checks.x86_64-linux.NAME or nixosConfigurations.NAME.config.system.build.toplevel"
+    );
+    Ok((reference.to_owned(), output.to_owned()))
+}
+
+/// `ghost nixos build --public REF#OUTPUT`: build one output of a flake at a
+/// commit into the public cache under `key`, then follow it for `wait` as
+/// an instance's build.
+pub(super) async fn public_build(
+    api: &ApiClient,
+    text: &str,
+    remote: &RemoteArgs,
+    key: &str,
+    wait: Option<Duration>,
+) -> Result<Outcome> {
+    let (reference, output) = public_target(text)?;
+    let mut body = json!({ "flake_ref": reference, "output": output });
+    if let Some(tier) = &remote.tier {
+        body["tier"] = json!(tier);
+    }
+    if let Some(minutes) = remote.max_time {
+        body["max_seconds"] = json!(minutes * 60);
+    }
+    let created: Created = serde_json::from_value(
+        app_mutation(
+            api,
+            "/public/builds",
+            &body,
+            &derived_key("public-build", key),
+        )
+        .await?,
+    )
+    .context("invalid build receipt")?;
+    if let Some(line) = created.hold_line() {
+        eprintln!("{line}");
+    }
+    if wait == Some(Duration::ZERO) {
+        return Ok(Outcome::Running(json!({
+            "build_id": created.build_id,
+            "settled": false,
+            "status_target": format!("/builds/{}", created.build_id),
+        })));
+    }
+    follow(api, created.build_id, wait).await
+}
+
 /// Send `bytes` as the created build's source, then queue it: what `done`
 /// answers. A build past `receiving` (its create repeated) is sent none;
 /// its `done` answers where it is.
@@ -593,6 +653,86 @@ mod tests {
         assert_eq!(
             created.hold_line().as_deref(),
             Some("Holds $1.0000 for a ≥ 32,000 builder, 2\u{a0}h at most")
+        );
+    }
+
+    #[test]
+    fn a_public_build_names_a_commit_and_an_output() {
+        const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(
+            public_target(&format!(
+                "github:org/repo/{COMMIT}#packages.x86_64-linux.hello"
+            ))
+            .unwrap(),
+            (
+                format!("github:org/repo/{COMMIT}"),
+                "packages.x86_64-linux.hello".to_owned()
+            )
+        );
+        assert!(
+            public_target(&format!(
+                "git+https://codeberg.org/a/b?rev={COMMIT}#nixosConfigurations.web.config.system.build.toplevel"
+            ))
+            .is_ok()
+        );
+        let unpinned = public_target("github:org/repo/main#packages.x86_64-linux.hello")
+            .unwrap_err()
+            .to_string();
+        assert!(unpinned.contains("names a commit"), "{unpinned}");
+        let output = public_target(&format!("github:org/repo/{COMMIT}#hello"))
+            .unwrap_err()
+            .to_string();
+        assert!(output.contains("packages.x86_64-linux.NAME"), "{output}");
+        let none = public_target(&format!("github:org/repo/{COMMIT}"))
+            .unwrap_err()
+            .to_string();
+        assert!(none.contains("name the output"), "{none}");
+    }
+
+    #[tokio::test]
+    async fn a_public_build_posts_its_reference_and_output() {
+        #[derive(clap::Parser)]
+        struct RemoteCli {
+            #[command(flatten)]
+            remote: RemoteArgs,
+        }
+        let options =
+            <RemoteCli as clap::Parser>::try_parse_from(["build", "--max-time", "30"]).unwrap();
+        let id = Uuid::now_v7();
+        let created = json!({"build_id": id, "state": "queued", "chunk_bytes": 1_048_576,
+                             "tier": "8k", "max_seconds": 1800, "hold_microusd": 1_000});
+        let (url, requests) = crate::tests::canned_server(vec![(201, created.to_string())]).await;
+        let api = ApiClient::new(
+            &url,
+            Some(crate::keys::authentication_identity(&[3; 32]).unwrap()),
+        )
+        .unwrap();
+        let text = "github:org/repo/0123456789abcdef0123456789abcdef01234567#devShells.x86_64-linux.default";
+        let outcome = public_build(
+            &api,
+            text,
+            &options.remote,
+            "remote-fixture-key-02",
+            Some(Duration::ZERO),
+        )
+        .await
+        .unwrap();
+        let Outcome::Running(receipt) = outcome else {
+            panic!("the build was not followed");
+        };
+        assert_eq!(receipt["build_id"], json!(id));
+        assert_eq!(
+            crate::tests::request_lines(&requests),
+            ["POST /api/mut/v1/apps/nix/public/builds".to_owned()]
+        );
+        let body: Value = serde_json::from_slice(&requests.lock().unwrap()[0].1).unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "flake_ref": "github:org/repo/0123456789abcdef0123456789abcdef01234567",
+                "output": "devShells.x86_64-linux.default",
+                "max_seconds": 1800,
+            })
         );
     }
 

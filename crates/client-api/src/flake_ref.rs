@@ -131,6 +131,78 @@ pub fn split_configuration(text: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// The repository a checked reference names, normalized: what a public
+/// cache project is (item 349a). `github:owner/repo` and `gitlab:owner/repo`
+/// lower-cased, `sourcehut:~owner/repo` as given, `git+https://host/path`
+/// with the host lower-cased and a trailing `.git` dropped; never a commit,
+/// a ref, a subdirectory or a fragment.
+///
+/// # Errors
+/// A reference [`check`] refuses.
+pub fn repository(text: &str) -> Result<String, FlakeRefError> {
+    check(text)?;
+    let body = text.split_once('?').map_or(text, |(body, _)| body);
+    for (scheme, lower) in [("github:", true), ("gitlab:", true), ("sourcehut:", false)] {
+        if let Some(path) = body.strip_prefix(scheme) {
+            let mut segments = path.split('/');
+            let (owner, repo) = (
+                segments.next().unwrap_or_default(),
+                segments.next().unwrap_or_default(),
+            );
+            let named = format!("{scheme}{owner}/{repo}");
+            return Ok(if lower {
+                named.to_ascii_lowercase()
+            } else {
+                named
+            });
+        }
+    }
+    let rest = body
+        .strip_prefix("git+https://")
+        .ok_or(FlakeRefError::Scheme)?;
+    let (authority, path) = rest.split_once('/').ok_or(FlakeRefError::Invalid("path"))?;
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    Ok(format!(
+        "git+https://{}/{path}",
+        authority.to_ascii_lowercase()
+    ))
+}
+
+/// The longest attribute name a public output takes, in bytes.
+pub const MAXIMUM_ATTRIBUTE_NAME: usize = 100;
+
+/// Whether `output` is a flake output a public build builds (item 349a):
+/// `packages.x86_64-linux.NAME`, `devShells.x86_64-linux.NAME`,
+/// `checks.x86_64-linux.NAME` or
+/// `nixosConfigurations.NAME.config.system.build.toplevel`, `NAME` a Nix
+/// attribute name of at most 100 bytes.
+#[must_use]
+pub fn public_output(output: &str) -> bool {
+    for prefix in [
+        "packages.x86_64-linux.",
+        "devShells.x86_64-linux.",
+        "checks.x86_64-linux.",
+    ] {
+        if let Some(name) = output.strip_prefix(prefix) {
+            return attribute_name(name);
+        }
+    }
+    output
+        .strip_prefix("nixosConfigurations.")
+        .and_then(|rest| rest.strip_suffix(".config.system.build.toplevel"))
+        .is_some_and(attribute_name)
+}
+
+/// `[A-Za-z_][A-Za-z0-9_'-]*`, at most [`MAXIMUM_ATTRIBUTE_NAME`] bytes.
+fn attribute_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    name.len() <= MAXIMUM_ATTRIBUTE_NAME
+        && bytes
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || b"_'-".contains(&byte))
+}
+
 /// `OWNER/REPO[/REF]` of a shorthand reference: the commit, if `REF` is one.
 fn shorthand(path: &str, owner_prefix: &str) -> Result<Option<String>, FlakeRefError> {
     let segments: Vec<&str> = path.split('/').collect();
@@ -378,6 +450,74 @@ mod tests {
             ("sourcehut:user/repo", E::Invalid("owner")),
         ] {
             assert_eq!(check(text), Err(error), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_repository_is_the_reference_without_its_commit_ref_or_dir() {
+        for (text, expected) in [
+            ("github:Org/Repo", "github:org/repo"),
+            (&format!("github:Org/Repo/{COMMIT}"), "github:org/repo"),
+            ("github:org/repo/main?dir=nix", "github:org/repo"),
+            ("gitlab:Group/Project/v1.2", "gitlab:group/project"),
+            ("sourcehut:~User/Repo", "sourcehut:~User/Repo"),
+            (
+                &format!("sourcehut:~user/repo/{COMMIT}"),
+                "sourcehut:~user/repo",
+            ),
+            (
+                "git+https://Codeberg.org/User/Repo.git?ref=main",
+                "git+https://codeberg.org/User/Repo",
+            ),
+            (
+                &format!("git+https://Git.Example.org:3000/a/b?ref=x&rev={COMMIT}&dir=c"),
+                "git+https://git.example.org:3000/a/b",
+            ),
+            (
+                "git+https://codeberg.org/user/repo",
+                "git+https://codeberg.org/user/repo",
+            ),
+        ] {
+            assert_eq!(repository(text).as_deref(), Ok(expected), "{text}");
+        }
+        assert_eq!(
+            repository("github:org/repo#x"),
+            Err(FlakeRefError::Fragment)
+        );
+        assert_eq!(repository("path:/etc"), Err(FlakeRefError::Scheme));
+    }
+
+    #[test]
+    fn a_public_output_is_one_of_four_forms() {
+        for output in [
+            "packages.x86_64-linux.hello",
+            "packages.x86_64-linux.default",
+            "devShells.x86_64-linux.default",
+            "checks.x86_64-linux.fmt-check",
+            "packages.x86_64-linux.foo'",
+            "packages.x86_64-linux._private",
+            "nixosConfigurations.web.config.system.build.toplevel",
+        ] {
+            assert!(public_output(output), "{output}");
+        }
+        let long = format!(
+            "packages.x86_64-linux.{}",
+            "a".repeat(MAXIMUM_ATTRIBUTE_NAME + 1)
+        );
+        for output in [
+            "packages.aarch64-linux.hello",
+            "packages.x86_64-linux.",
+            "packages.x86_64-linux.1st",
+            "packages.x86_64-linux.a.b",
+            "packages.x86_64-linux.a\"b",
+            "legacyPackages.x86_64-linux.hello",
+            "nixosConfigurations.web",
+            "nixosConfigurations.web.config.system.build.vm",
+            "nixosConfigurations..config.system.build.toplevel",
+            "hello",
+            &long,
+        ] {
+            assert!(!public_output(output), "{output}");
         }
     }
 
