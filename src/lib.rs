@@ -233,8 +233,8 @@ enum Command {
         #[command(subcommand)]
         command: RadicleCiCommand,
     },
-    /// Stage the image refresh's builds for their canaries: the platform's
-    /// image refresh account alone.
+    /// Stage the image refresh's builds for their canaries and record its
+    /// platform checks: the platform's image refresh account alone.
     #[command(hide = true)]
     ImageRefresh {
         #[command(subcommand)]
@@ -348,6 +348,15 @@ enum ImageRefreshCommand {
     /// Stage the changed stock container images of a release: the JSON of
     /// a `StageContainerCandidates` request.
     StageContainers {
+        /// The request's JSON.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        #[command(flatten)]
+        idempotency: IdempotencyArgs,
+    },
+    /// Record the results of a run's platform checks: the JSON of a
+    /// `RecordPlatformChecks` request. Sending it again replaces them.
+    RecordChecks {
         /// The request's JSON.
         #[arg(long, value_name = "FILE")]
         file: PathBuf,
@@ -4166,6 +4175,19 @@ async fn execute_command(cli: &Cli) -> Result<Value> {
                     to_value(
                         api.write_retryable(
                             &ghostrack_client_api::api::StageContainerCandidates,
+                            &request,
+                            &idempotency.key(),
+                        )
+                        .await?,
+                    )
+                }
+                ImageRefreshCommand::RecordChecks { file, idempotency } => {
+                    let request: ghostrack_client_api::website::RecordPlatformChecksRequest =
+                        serde_json::from_str(&read_text_file(file)?)
+                            .with_context(|| format!("decode {}", file.display()))?;
+                    to_value(
+                        api.write_retryable(
+                            &ghostrack_client_api::api::RecordPlatformChecks,
                             &request,
                             &idempotency.key(),
                         )

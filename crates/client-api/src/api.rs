@@ -21,11 +21,12 @@ use crate::website::{
     InstanceSystemView, InstanceTagView, InstanceUpgradeView, InstanceView, JobAccepted, JobPage,
     JobView, LocationView, LoginGrant, MigrateAccountSeedRequest, NotificationsReadView,
     OfferingView, PasswordChallenge, PasswordChallengeRequest, PasswordLoginRequest,
-    PendingAccountActionView, PrivateRenterView, ProtectedBalanceView, ProviderAgentsView,
-    ProviderBalanceView, ProviderDisplayNameView, ProviderHostDetailView, ProviderHostView,
-    ProviderIncidentView, ProviderOutageDetailView, ProviderOutagePage, ProviderPayoutAddressView,
-    ProviderPayoutView, ProviderReliabilityView, ProviderRentalView, ProviderSecurityDepositView,
-    ProviderUptimeView, RecoverHostBackupRequest, RecoverHostBackupView, RedeemCreditLinkRequest,
+    PendingAccountActionView, PlatformChecksRecordedView, PrivateRenterView, ProtectedBalanceView,
+    ProviderAgentsView, ProviderBalanceView, ProviderDisplayNameView, ProviderHostDetailView,
+    ProviderHostView, ProviderIncidentView, ProviderOutageDetailView, ProviderOutagePage,
+    ProviderPayoutAddressView, ProviderPayoutView, ProviderReliabilityView, ProviderRentalView,
+    ProviderSecurityDepositView, ProviderUptimeView, RecordPlatformChecksRequest,
+    RecoverHostBackupRequest, RecoverHostBackupView, RedeemCreditLinkRequest,
     RedeemLoginGrantRequest, RedeemLoginGrantResponse, RedeployInstanceRequest,
     ReinstallInstanceRequest, ReleaseChannelsView, RemoveAccountSshKeyRequest,
     RenameInstanceRequest, RequestAccountCloseRequest, RequestProviderDisplayNameRequest,
@@ -516,6 +517,10 @@ endpoints! {
     /// canary (item 363): the platform's `image_refresh` account alone.
     StageContainerCandidates = wallet POST "/api/mut/v1/image-refresh/container-candidates"
         (StageContainerCandidatesRequest) => ContainerCandidatesView;
+    /// Record the results of a refresh run's platform checks on its
+    /// canaries (item 367): the platform's `image_refresh` account alone.
+    RecordPlatformChecks = wallet POST "/api/mut/v1/image-refresh/platform-checks"
+        (RecordPlatformChecksRequest) => PlatformChecksRecordedView;
     /// Reset a VM's SSH access through cloud-init at its next boot, which the reset starts.
     ResetInstanceAccess { instance_id: Uuid } = wallet POST
         "/api/mut/v1/instances/{instance_id}/reset-access"

@@ -10274,3 +10274,52 @@ pub struct ContainerCandidatesView {
     /// The staged images' slugs, sorted.
     pub images: Vec<String>,
 }
+
+/// The most results one [`RecordPlatformChecksRequest`] carries.
+pub const MOST_PLATFORM_CHECK_RESULTS: usize = 32;
+
+/// The longest [`PlatformCheckResult::message`], in characters.
+pub const PLATFORM_CHECK_MESSAGE_CHARS: usize = 500;
+
+/// The results of a refresh run's platform checks on its canaries
+/// (`RecordPlatformChecks`, item 367): snapshots, backups, power, clones and
+/// the console, tested each run apart from any image. Only the platform's
+/// `image_refresh` account records them. A result sent again for the same
+/// run, runtime and check replaces the one recorded.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordPlatformChecksRequest {
+    /// The refresh run that ran the checks.
+    pub run_id: Uuid,
+    /// 1 to [`MOST_PLATFORM_CHECK_RESULTS`].
+    pub results: Vec<PlatformCheckResult>,
+}
+
+/// One platform check's result ([`RecordPlatformChecksRequest`]).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlatformCheckResult {
+    /// `vm` or `container`: the canary it ran on.
+    pub runtime: String,
+    /// The check's name, such as `snapshot` or `backup_hosted`.
+    pub check: String,
+    /// `passed`, `failed` or `skipped`.
+    pub outcome: String,
+    /// Why it failed or was skipped; at most
+    /// [`PLATFORM_CHECK_MESSAGE_CHARS`] characters.
+    #[serde(default)]
+    pub message: String,
+    pub duration_ms: u32,
+    /// The canary it ran on, one of the account's instances.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<Uuid>,
+    pub finished_at: DateTime<Utc>,
+}
+
+/// The recorded platform checks of a run ([`RecordPlatformChecksRequest`]).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PlatformChecksRecordedView {
+    pub run_id: Uuid,
+    /// How many results the request carried, each now recorded.
+    pub recorded: u32,
+}
