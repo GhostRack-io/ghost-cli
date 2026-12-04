@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicUsize;
 
 use clap::Parser as _;
 
@@ -183,6 +184,16 @@ fn past_a_limit_only_sizes_are_listed() {
 }
 
 #[test]
+fn a_directory_of_too_many_artifacts_is_refused_before_listing_them() {
+    let dir = tempfile::tempdir().unwrap();
+    for n in 0..=MAX_ARTIFACTS {
+        write(dir.path(), &format!("{n:0>200}"), b"x");
+    }
+    let error = scan(&Source::Directory(dir.path().to_owned()), None).unwrap_err();
+    assert_eq!(error.to_string(), "more than 256 artifacts");
+}
+
+#[test]
 fn a_collections_tar_is_what_tar_reads_and_as_long_as_computed() {
     let dir = tempfile::tempdir().unwrap();
     let long = format!("{}/{}.txt", "d".repeat(80), "n".repeat(60));
@@ -250,7 +261,8 @@ fn pax_records_count_their_own_length() {
 }
 
 /// A fake artifact node: pings answer 204 after `delay`, uploads `status`
-/// with the node's answer, and each upload's body is kept.
+/// with the node's answer, and each upload's body is kept. Its first
+/// `busy` uploads are answered 503 busy, and `too_large`'s 413.
 #[derive(Clone)]
 struct FakeNode {
     name: &'static str,
@@ -258,6 +270,8 @@ struct FakeNode {
     status: u16,
     code: &'static str,
     received: Received,
+    busy: Arc<AtomicUsize>,
+    too_large: Option<String>,
 }
 
 /// Each upload's CID and body.
@@ -317,17 +331,29 @@ async fn serve(node: FakeNode) -> String {
                             .contains("authorization: grant token.sig")
                     );
                     node.received.lock().unwrap().push((cid.to_owned(), body));
-                    let json = if node.status == 201 {
+                    let (status, code) = if node.too_large.as_deref() == Some(cid) {
+                        (413, "too_large")
+                    } else if node
+                        .busy
+                        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                            left.checked_sub(1)
+                        })
+                        .is_ok()
+                    {
+                        (503, "busy")
+                    } else {
+                        (node.status, node.code)
+                    };
+                    let json = if status == 201 {
                         format!(
                             r#"{{"cid":"{cid}","node":"{}","https":"https://{}.example/v1/blobs/{cid}","radiroh":null}}"#,
                             node.name, node.name
                         )
                     } else {
-                        format!(r#"{{"code":"{}"}}"#, node.code)
+                        format!(r#"{{"code":"{code}"}}"#)
                     };
                     format!(
-                        "HTTP/1.1 {} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{json}",
-                        node.status,
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{json}",
                         json.len()
                     )
                 } else {
@@ -349,6 +375,8 @@ fn fake(name: &'static str, delay_ms: u64, status: u16, code: &'static str) -> F
         status,
         code,
         received: Arc::default(),
+        busy: Arc::default(),
+        too_large: None,
     }
 }
 
@@ -379,6 +407,7 @@ fn source(dir: &Path) -> GrantFile {
                 bytes: scanned.bytes,
             })
             .collect(),
+        deadline: None,
     }
 }
 
@@ -408,8 +437,8 @@ async fn publish_takes_the_nearest_node_and_passes_over_a_full_or_silent_one() {
     assert_eq!(published.len(), 2);
     assert!(published.iter().all(|published| published.node == "far"));
     assert_eq!(published[0].cid, grant.artifacts[0].cid);
-    // The full node was tried once, for the first artifact only.
-    assert_eq!(near_full.received.lock().unwrap().len(), 1);
+    // The full node was tried for each artifact: a smaller one may fit.
+    assert_eq!(near_full.received.lock().unwrap().len(), 2);
     assert!(farther.received.lock().unwrap().is_empty());
     let received = far.received.lock().unwrap();
     assert_eq!(received[0], (grant.artifacts[0].cid.clone(), vec![5; 3000]));
@@ -433,6 +462,59 @@ async fn publish_takes_the_nearest_node_and_passes_over_a_full_or_silent_one() {
         serde_json::to_value(&published[0]).unwrap()["https"],
         format!("https://far.example/v1/blobs/{}", grant.artifacts[0].cid)
     );
+}
+
+#[tokio::test]
+async fn publish_waits_for_busy_nodes_and_takes_the_nearest_once_free() {
+    let dir = tempfile::tempdir().unwrap();
+    let grant = source(dir.path());
+    let near = fake("near", 0, 201, "");
+    let far = fake("far", 150, 201, "");
+    // Every slot of both nodes taken at first.
+    near.busy.store(1, Ordering::Relaxed);
+    far.busy.store(1, Ordering::Relaxed);
+    let origins = vec![serve(far.clone()).await, serve(near.clone()).await];
+    let published = publish(&client(false).unwrap(), &grant, &origins, true)
+        .await
+        .unwrap();
+    assert!(published.iter().all(|published| published.node == "near"));
+    assert_eq!(near.received.lock().unwrap().len(), 3);
+    assert_eq!(far.received.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_node_that_refuses_one_artifact_still_takes_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let grant = source(dir.path());
+    let mut near = fake("near", 0, 201, "");
+    near.too_large = Some(grant.artifacts[0].cid.clone());
+    let far = fake("far", 150, 201, "");
+    let origins = vec![serve(far.clone()).await, serve(near.clone()).await];
+    let published = publish(&client(false).unwrap(), &grant, &origins, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        published
+            .iter()
+            .map(|published| published.node.as_str())
+            .collect::<Vec<_>>(),
+        ["far", "near"]
+    );
+    assert_eq!(far.received.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn busy_nodes_are_waited_for_until_the_deadline_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut grant = source(dir.path());
+    grant.deadline = Some(chrono::Utc::now().timestamp());
+    let busy = fake("busy", 0, 503, "busy");
+    let origins = vec![serve(busy.clone()).await];
+    let error = publish(&client(false).unwrap(), &grant, &origins, true)
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "no artifact node took tool (busy)");
+    assert_eq!(busy.received.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

@@ -5,7 +5,9 @@
 //! - `scan` computes each declared artifact's CID: a file is a blob, a
 //!   directory a collection by the canonical walk.
 //! - `publish` uploads each artifact once, with the run's upload grant, to
-//!   the artifact node with the lowest round trip that takes it.
+//!   the artifact node with the lowest round trip that takes it. A node
+//!   that is busy or does not answer is tried again after a wait, until
+//!   the grant file's deadline.
 //!
 //! Every path is opened component by component from `/` without following
 //! a symlink, so nothing the build left behind can point the scan or the
@@ -115,6 +117,10 @@ pub(crate) struct GrantFile {
     /// The directory the artifacts' paths are relative to.
     pub root: PathBuf,
     pub artifacts: Vec<ToPublish>,
+    /// When busy nodes are no longer waited for, in Unix seconds: before
+    /// the run's builder lease ends. An hour from the start when absent.
+    #[serde(default)]
+    pub deadline: Option<i64>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -494,8 +500,13 @@ pub(crate) fn scan(source: &Source, max_total_bytes: Option<u64>) -> Result<Vec<
             let opened = opened.map_err(|error| {
                 anyhow::anyhow!(anchored::describe("the artifacts directory", &error))
             })?;
+            let names = anchored::names(&opened.fd).context("read the artifacts directory")?;
+            anyhow::ensure!(
+                names.len() <= MAX_ARTIFACTS,
+                "more than {MAX_ARTIFACTS} artifacts"
+            );
             let mut declared = Vec::new();
-            for name in anchored::names(&opened.fd).context("read the artifacts directory")? {
+            for name in names {
                 let stat = rustix::fs::statat(
                     &opened.fd,
                     name.as_str(),
@@ -733,6 +744,15 @@ const IDLE: Duration = Duration::from_mins(2);
 /// How long a ping may take.
 #[cfg(unix)]
 const PING_TIMEOUT: Duration = Duration::from_secs(5);
+/// The first wait before nodes that were busy or did not answer are tried
+/// again; it doubles up to [`LONGEST_WAIT`].
+#[cfg(unix)]
+const FIRST_WAIT: Duration = Duration::from_secs(1);
+#[cfg(unix)]
+const LONGEST_WAIT: Duration = Duration::from_secs(30);
+/// How long busy nodes are waited for without a deadline.
+#[cfg(unix)]
+const DEFAULT_DEADLINE: Duration = Duration::from_hours(1);
 
 #[cfg(unix)]
 fn client(https_only: bool) -> Result<reqwest::Client> {
@@ -787,8 +807,11 @@ async fn nearest(client: &reqwest::Client, origins: &[String]) -> Vec<String> {
 #[cfg(unix)]
 enum Sent {
     Taken(Published),
-    /// The node refused or did not answer: the next one is tried.
+    /// The node refused this artifact (its size, its storage, the grant):
+    /// the next node is tried for it, and this one for the next artifact.
     Refused(String),
+    /// The node was busy or did not answer: tried again after a wait.
+    Unavailable(String),
     /// The artifact is not what was granted: no node would take it.
     Changed(String),
 }
@@ -842,7 +865,7 @@ async fn send(
         return Sent::Changed(format!("{} changed after it was scanned", artifact.name));
     }
     let Some(Ok(mut response)) = response else {
-        return Sent::Refused("no answer".into());
+        return Sent::Unavailable(NO_ANSWER.into());
     };
     let status = response.status();
     let mut body = Vec::new();
@@ -869,14 +892,33 @@ async fn send(
             code.replace('_', " ")
         ));
     }
+    // All of a node's upload slots taken, or a proxy before it without
+    // an answer: a moment later it may take the artifact.
+    if matches!(
+        status,
+        reqwest::StatusCode::TOO_MANY_REQUESTS
+            | reqwest::StatusCode::BAD_GATEWAY
+            | reqwest::StatusCode::SERVICE_UNAVAILABLE
+            | reqwest::StatusCode::GATEWAY_TIMEOUT
+    ) {
+        return Sent::Unavailable(code.replace('_', " "));
+    }
     Sent::Refused(code.replace('_', " "))
 }
 
+/// Why a node was passed over that did not answer.
+#[cfg(unix)]
+const NO_ANSWER: &str = "no answer";
+
 /// `publish`: each artifact to the nearest node that takes it. A node
-/// that refuses or does not answer is passed over for the rest.
+/// that refuses an artifact is passed over for that artifact; one that
+/// does not answer goes to the end of the order. When every node that may
+/// take an artifact was busy or did not answer, they are tried again after
+/// a growing wait, until the grant file's deadline.
 ///
 /// # Errors
-/// An artifact no node took, or one changed since its scan.
+/// An artifact no node took by the deadline, or one changed since its
+/// scan.
 #[cfg(unix)]
 pub(crate) async fn publish(
     client: &reqwest::Client,
@@ -908,6 +950,14 @@ pub(crate) async fn publish(
             .await??,
         )
     };
+    let left = grant.deadline.map_or(DEFAULT_DEADLINE, |at| {
+        Duration::from_secs(
+            u64::try_from(at.saturating_sub(chrono::Utc::now().timestamp())).unwrap_or(0),
+        )
+    });
+    let deadline = Instant::now()
+        .checked_add(left)
+        .unwrap_or_else(|| Instant::now() + DEFAULT_DEADLINE);
     let mut nodes = nearest(client, origins).await;
     let mut published = Vec::with_capacity(grant.artifacts.len());
     for artifact in &grant.artifacts {
@@ -941,31 +991,47 @@ pub(crate) async fn publish(
             }
         };
         let mut reason = String::from("no node is online");
-        let mut taken = None;
-        while let Some(origin) = nodes.first().cloned() {
-            match send(
-                client,
-                &origin,
-                &grant.authorization,
-                &root,
-                artifact,
-                &members,
-            )
-            .await
-            {
-                Sent::Taken(answer) => {
-                    taken = Some(answer);
-                    break;
+        // The nodes that refused this artifact.
+        let mut refused: Vec<String> = Vec::new();
+        let mut wait = FIRST_WAIT;
+        let answer = 'tried: loop {
+            let mut unavailable = false;
+            for origin in nodes.clone() {
+                if refused.contains(&origin) {
+                    continue;
                 }
-                Sent::Changed(why) => anyhow::bail!(why),
-                Sent::Refused(why) => {
-                    reason = why;
-                    nodes.remove(0);
+                match send(
+                    client,
+                    &origin,
+                    &grant.authorization,
+                    &root,
+                    artifact,
+                    &members,
+                )
+                .await
+                {
+                    Sent::Taken(answer) => break 'tried answer,
+                    Sent::Changed(why) => anyhow::bail!(why),
+                    Sent::Refused(why) => {
+                        reason = why;
+                        refused.push(origin);
+                    }
+                    Sent::Unavailable(why) => {
+                        unavailable = true;
+                        if why == NO_ANSWER {
+                            // Tried last from now on.
+                            nodes.retain(|node| *node != origin);
+                            nodes.push(origin);
+                        }
+                        reason = why;
+                    }
                 }
             }
-        }
-        let Some(answer) = taken else {
-            anyhow::bail!("no artifact node took {} ({reason})", artifact.name);
+            if !unavailable || Instant::now() + wait > deadline {
+                anyhow::bail!("no artifact node took {} ({reason})", artifact.name);
+            }
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(LONGEST_WAIT);
         };
         published.push(answer);
     }
