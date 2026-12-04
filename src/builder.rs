@@ -1,39 +1,26 @@
 //! Temporary builders use the saved account key or an explicit Build key for
-//! the lease API and private SSH relay. OpenSSH authenticates the guest session.
+//! the lease API. OpenSSH connects directly to the pinned guest.
 
 use std::{
     ffi::OsString,
+    io::Write as _,
+    net::Ipv4Addr,
     path::{Path, PathBuf},
     time::Duration,
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
 use clap::{Args, Subcommand, ValueEnum};
-use futures_util::{SinkExt as _, StreamExt as _};
 use reqwest::{
-    Method, Response, StatusCode, Upgraded, Url,
-    header::{
-        AUTHORIZATION, CONNECTION, CONTENT_TYPE, HeaderMap, HeaderValue, SEC_WEBSOCKET_ACCEPT,
-        SEC_WEBSOCKET_EXTENSIONS, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_PROTOCOL, SEC_WEBSOCKET_VERSION,
-        UPGRADE,
-    },
+    Method, Response, StatusCode, Url,
+    header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tempfile::NamedTempFile;
 use tokio::{
-    io::{AsyncReadExt as _, AsyncWriteExt as _},
-    net::{TcpListener, TcpStream},
     process::Command as Process,
-    task::JoinHandle,
     time::{sleep, timeout},
-};
-use tokio_tungstenite::{
-    WebSocketStream,
-    tungstenite::{
-        Error as WebSocketError,
-        handshake::{client::generate_key, derive_accept_key},
-        protocol::{Message, Role, WebSocketConfig},
-    },
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -46,14 +33,12 @@ use crate::{
 
 pub(crate) const BUILD_KEY_ENV: &str = "GHOST_BUILD_KEY";
 const LEASES: &str = "v1/builders/leases";
+const DIRECT_LEASES: &str = "api/mut/v1/builders/direct-leases";
 const MUTATE_LEASES: &str = "api/mut/v1/builders/leases";
 const VM_IMAGE: &str = "ghostrack-renter-builder";
 const MAX_DURATION_SECONDS: u64 = 43_200;
 const MAX_ERROR_BODY: usize = 8 * 1024;
-const CHUNK: usize = 16 * 1024;
 const READINESS_POLL_INTERVAL: Duration = Duration::from_secs(2);
-const IO_TIMEOUT: Duration = Duration::from_secs(30);
-const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Subcommand)]
 pub(crate) enum BuilderCommand {
@@ -329,6 +314,11 @@ impl BuilderApi {
             });
         let code = fields.code.filter(|code| self.safe_error_code(code));
         let message = match (status, ssh_lease) {
+            (StatusCode::CONFLICT, Some(id)) if code.as_deref() == Some("builder_ssh_legacy") => {
+                format!(
+                    "builder {id} predates direct SSH. Use the previous ghost CLI until the lease ends"
+                )
+            }
             (StatusCode::NOT_FOUND, Some(id)) => {
                 format!("builder {id} is unavailable for SSH")
             }
@@ -364,6 +354,13 @@ impl BuilderApi {
             .context("send builder API request")?;
         if !response.status().is_success() {
             return Err(self.refusal(response, None).await);
+        }
+        if response
+            .headers()
+            .get("x-ghost-builder-ssh-transport")
+            .is_some_and(|value| value == "legacy")
+        {
+            bail!("This lease predates direct SSH. Use the previous ghost CLI until it ends");
         }
         let body = response
             .bytes()
@@ -409,56 +406,29 @@ impl BuilderApi {
         .with_context(|| format!("builder {id} did not become ready within {seconds} seconds"))?
     }
 
-    async fn open_ssh(&self, id: Uuid) -> Result<WebSocketStream<Upgraded>> {
-        // Reuse the API client's TLS validation, timeouts and no-redirect
-        // policy. A WebSocket starts as an HTTP/1.1 upgrade on the same URL.
-        let key = generate_key();
+    async fn ssh_endpoint(&self, id: Uuid) -> Result<SshEndpoint> {
         let response = self
-            .request(&Method::GET, &format!("{LEASES}/{id}/ssh"))?
-            .version(reqwest::Version::HTTP_11)
-            .header(UPGRADE, "websocket")
-            .header(CONNECTION, "Upgrade")
-            .header(SEC_WEBSOCKET_VERSION, "13")
-            .header(SEC_WEBSOCKET_KEY, &key)
+            .request(&Method::GET, &format!("{LEASES}/{id}/ssh-endpoint"))?
             .send()
             .await
             .map_err(reqwest::Error::without_url)
-            .context("open builder SSH relay")?;
-        if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+            .context("look up the builder SSH endpoint")?;
+        if !response.status().is_success() {
             return Err(self.refusal(response, Some(id)).await);
         }
-        let headers = response.headers();
-        let accept = derive_accept_key(key.as_bytes());
-        ensure!(
-            has_header_token(headers, UPGRADE, "websocket")
-                && has_header_token(headers, CONNECTION, "upgrade")
-                && headers
-                    .get(SEC_WEBSOCKET_ACCEPT)
-                    .is_some_and(|value| value.as_bytes() == accept.as_bytes())
-                && !headers.contains_key(SEC_WEBSOCKET_EXTENSIONS)
-                && !headers.contains_key(SEC_WEBSOCKET_PROTOCOL),
-            "invalid WebSocket handshake from the builder API"
-        );
-        let io = timeout(IO_TIMEOUT, response.upgrade())
+        response
+            .json()
             .await
-            .context("builder SSH upgrade timed out")?
-            .context("upgrade the builder SSH relay")?;
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(CHUNK))
-            .max_frame_size(Some(CHUNK))
-            .write_buffer_size(CHUNK)
-            .max_write_buffer_size(CHUNK * 4);
-        Ok(WebSocketStream::from_raw_socket(io, Role::Client, Some(config)).await)
+            .map_err(reqwest::Error::without_url)
+            .context("decode the builder SSH endpoint")
     }
 }
 
-fn has_header_token(headers: &HeaderMap, name: reqwest::header::HeaderName, token: &str) -> bool {
-    headers
-        .get_all(name)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .any(|value| token.eq_ignore_ascii_case(value.trim()))
+#[derive(Deserialize)]
+struct SshEndpoint {
+    host: Ipv4Addr,
+    port: std::num::NonZeroU16,
+    host_key: String,
 }
 
 pub(crate) async fn execute(cli: &Cli, command: &BuilderCommand) -> Result<Value> {
@@ -494,7 +464,7 @@ pub(crate) async fn execute(cli: &Cli, command: &BuilderCommand) -> Result<Value
             let mut lease = api
                 .receive(api.encoded_request(
                     &Method::POST,
-                    &api.base.join(MUTATE_LEASES)?,
+                    &api.base.join(DIRECT_LEASES)?,
                     Some(serde_json::to_vec(&body).context("encode builder request")?),
                     Some(&idempotency_key),
                 ))
@@ -542,22 +512,13 @@ pub(crate) fn host_alias(id: Uuid) -> String {
     format!("ghost-builder-{id}")
 }
 
-/// Own one authenticated stream until its SSH process or caller is done.
-pub(crate) struct Relay(JoinHandle<Result<()>>);
-
-impl Drop for Relay {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 pub(crate) async fn ssh_command(
     api_url: &str,
     seed_file: Option<&Path>,
     id: Uuid,
     identity: Option<&Path>,
     batch: bool,
-) -> Result<(Process, Relay)> {
+) -> Result<(Process, NamedTempFile)> {
     let identity = identity
         .map(std::path::absolute)
         .transpose()
@@ -570,32 +531,42 @@ pub(crate) async fn ssh_command(
         );
         std::fs::File::open(identity).context("open SSH identity file (-i)")?;
     }
-    #[cfg(unix)]
-    let known_hosts = crate::ghostd::known_hosts_file()?;
-    let socket = BuilderApi::new(api_url, seed_file)?.open_ssh(id).await?;
-    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .await
-        .context("listen for the local OpenSSH connection")?;
-    let port = listener.local_addr()?.port();
+    let endpoint = BuilderApi::new(api_url, seed_file)?
+        .ssh_endpoint(id)
+        .await?;
+    ensure!(
+        crate::valid_ssh_public_key(&endpoint.host_key),
+        "the builder API returned an invalid SSH host key"
+    );
+    let alias = host_alias(id);
+    let mut key = endpoint.host_key.split_ascii_whitespace();
+    let algorithm = key.next().expect("validated SSH key type");
+    let blob = key.next().expect("validated SSH key blob");
+    let mut known_hosts =
+        NamedTempFile::new().context("create the builder SSH known-hosts file")?;
+    writeln!(known_hosts, "{alias} {algorithm} {blob}")
+        .context("write the builder SSH host key")?;
     let mut ssh = Process::new("ssh");
     ssh.args(["-F", "none"])
-        .args(["-o", "StrictHostKeyChecking=accept-new"])
+        .args(["-o", "StrictHostKeyChecking=yes"])
         .args(["-o", "GlobalKnownHostsFile=none"])
-        .args(["-o", "HashKnownHosts=no"])
         .args(["-o", "CheckHostIP=no"])
         .args(["-o", "UpdateHostKeys=no"])
         .args(["-o", "ForwardAgent=no"])
         .args(["-o", "ClearAllForwardings=yes"])
-        .args(["-o", "ConnectTimeout=30"])
+        .args(["-o", "PreferredAuthentications=publickey"])
+        .args(["-o", "ConnectTimeout=15"])
+        .args(["-o", "ConnectionAttempts=10"])
         .args(["-o", "ServerAliveInterval=15"])
         .args(["-o", "ServerAliveCountMax=3"])
         .arg("-o")
-        .arg(format!("HostKeyAlias={}", host_alias(id)))
+        .arg(format!("HostKeyAlias={alias}"))
+        .args(["-o", "UserKnownHostsFile=${GHOST_BUILDER_KNOWN_HOSTS_FILE}"])
+        .env("GHOST_BUILDER_KNOWN_HOSTS_FILE", known_hosts.path())
         .env_remove(BUILD_KEY_ENV)
+        .env_remove("GHOST_SEED_FILE")
+        .env_remove("GHOST_RECOVERY_SEED_FILE")
         .kill_on_drop(true);
-    #[cfg(unix)]
-    ssh.args(["-o", "UserKnownHostsFile=${GHOST_BUILDER_KNOWN_HOSTS_FILE}"])
-        .env("GHOST_BUILDER_KNOWN_HOSTS_FILE", known_hosts);
     if batch {
         ssh.args(["-T", "-o", "BatchMode=yes"]);
     }
@@ -605,68 +576,10 @@ pub(crate) async fn ssh_command(
             .arg(identity);
     }
     ssh.arg("-p")
-        .arg(port.to_string())
-        .args(["-l", "root", "--", "127.0.0.1"]);
-    let relay = Relay(tokio::spawn(async move {
-        let (stream, _) = timeout(IO_TIMEOUT, listener.accept())
-            .await
-            .context("OpenSSH did not connect to its local relay")?
-            .context("accept the local OpenSSH connection")?;
-        drop(listener);
-        timeout(
-            Duration::from_secs(MAX_DURATION_SECONDS),
-            forward(socket, stream),
-        )
-        .await
-        .context("builder SSH relay reached its maximum lifetime")?
-    }));
-    Ok((ssh, relay))
-}
-
-async fn forward(socket: WebSocketStream<Upgraded>, ssh: TcpStream) -> Result<()> {
-    let (mut remote_out, mut remote_in) = socket.split();
-    let (mut local_in, mut local_out) = ssh.into_split();
-    let from_server = async {
-        while let Some(message) = remote_in.next().await {
-            match message {
-                Ok(Message::Binary(bytes)) => {
-                    timeout(IO_TIMEOUT, local_out.write_all(&bytes)).await??;
-                }
-                // Tungstenite queues the Pong and flushes it on the next read.
-                Ok(Message::Ping(_) | Message::Pong(_)) => {}
-                Ok(Message::Close(_))
-                | Err(WebSocketError::ConnectionClosed
-                    | WebSocketError::Protocol(tokio_tungstenite::tungstenite::error::ProtocolError::ResetWithoutClosingHandshake)) => break,
-                Ok(_) => bail!("builder SSH relay sent a non-binary data message"),
-                Err(error) => return Err(error).context("read from the builder SSH relay"),
-            }
-        }
-        local_out.shutdown().await?;
-        Ok(())
-    };
-    let from_ssh = async {
-        let mut buffer = vec![0; CHUNK];
-        loop {
-            let size = local_in.read(&mut buffer).await?;
-            if size == 0 {
-                return Ok(());
-            }
-            timeout(
-                IO_TIMEOUT,
-                remote_out.send(Message::Binary(buffer[..size].to_vec().into())),
-            )
-            .await??;
-        }
-    };
-    let result = tokio::select! {
-        biased;
-        result = from_server => result,
-        result = from_ssh => result,
-    };
-    // On a remote Close, tungstenite has queued its close reply. With
-    // local EOF, closing the WebSocket releases the primary's stream.
-    let _ = timeout(CLOSE_TIMEOUT, remote_out.close()).await;
-    result
+        .arg(endpoint.port.to_string())
+        .args(["-l", "root", "--"])
+        .arg(endpoint.host.to_string());
+    Ok((ssh, known_hosts))
 }
 
 /// Run `ghost builder connect`, leaving OpenSSH's terminal and exit status
@@ -684,7 +597,7 @@ pub async fn run_builder_connect(cli: &Cli) -> Option<u8> {
         return None;
     };
     let result: Result<u8> = async {
-        let (mut ssh, mut relay) = ssh_command(
+        let (mut ssh, _known_hosts) = ssh_command(
             &cli.globals.api_url,
             cli.globals.seed_file.as_deref(),
             *id,
@@ -692,20 +605,11 @@ pub async fn run_builder_connect(cli: &Cli) -> Option<u8> {
             false,
         )
         .await?;
-        let mut child = ssh
+        let status = ssh
             .args(command)
-            .spawn()
+            .status()
+            .await
             .context("run OpenSSH for the builder")?;
-        let status = tokio::select! {
-            biased;
-            status = child.wait() => status?,
-            result = &mut relay.0 => {
-                result??;
-                timeout(CLOSE_TIMEOUT, child.wait())
-                    .await
-                    .context("OpenSSH did not exit after its relay closed")??
-            }
-        };
         Ok(status
             .code()
             .and_then(|code| u8::try_from(code).ok())

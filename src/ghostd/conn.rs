@@ -153,7 +153,7 @@ pub(crate) fn is_remote(error: &anyhow::Error, kind: ErrorKind) -> bool {
 pub(crate) struct Link {
     connection: Connection,
     child: Mutex<Child>,
-    _relay: Option<crate::builder::Relay>,
+    _known_hosts: Option<tempfile::NamedTempFile>,
     #[cfg(test)]
     pid: Option<u32>,
     dead: AtomicBool,
@@ -365,11 +365,11 @@ fn lost_change(label: &str, request: &v2::Request, reason: &str) -> anyhow::Erro
 
 /// Spawns `endpoint`'s command and opens a ghostd connection over it.
 async fn open(label: &str, endpoint: &Endpoint) -> Result<Link> {
-    let (mut command, relay) = if let Some((command, relay)) = endpoint
+    let (mut command, known_hosts) = if let Some((command, known_hosts)) = endpoint
         .builder_command(super::target::REMOTE_COMMAND)
         .await?
     {
-        (command, Some(relay))
+        (command, Some(known_hosts))
     } else {
         let argv = endpoint.argv();
         let mut command = Command::new(&argv[0]);
@@ -431,7 +431,7 @@ async fn open(label: &str, endpoint: &Endpoint) -> Result<Link> {
             return Ok(Link {
                 connection,
                 child: Mutex::new(child),
-                _relay: relay,
+                _known_hosts: known_hosts,
                 #[cfg(test)]
                 pid,
                 dead: AtomicBool::new(false),

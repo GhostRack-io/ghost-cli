@@ -55,7 +55,7 @@ pub(crate) const CACHE_LIFETIME: Duration = Duration::from_hours(24);
 pub(crate) enum Target {
     /// An instance of the account, by its ID or name.
     Instance(InstanceReference),
-    /// A temporary builder, reached by its authorized SSH relay.
+    /// A temporary builder, reached through its authenticated direct SSH endpoint.
     Builder(Uuid),
     /// `ssh://[user@]host[:port]`: any machine the user can reach.
     Ssh {
@@ -286,7 +286,7 @@ impl Endpoint {
     /// The argv that reaches `ghostd stdio`.
     pub(crate) fn argv(&self) -> Vec<OsString> {
         match self {
-            Self::Builder { .. } => unreachable!("builder SSH needs a live relay"),
+            Self::Builder { .. } => unreachable!("builder SSH needs its authenticated endpoint"),
             Self::Ssh { .. } => {
                 let mut argv = self.ssh_prefix();
                 argv.push(REMOTE_COMMAND.into());
@@ -301,11 +301,11 @@ impl Endpoint {
         }
     }
 
-    /// Open a separate authorized relay for a builder's SSH subprocess.
+    /// Get a fresh address and pinned host key for a builder's SSH subprocess.
     pub(crate) async fn builder_command(
         &self,
         remote: &str,
-    ) -> Result<Option<(tokio::process::Command, crate::builder::Relay)>> {
+    ) -> Result<Option<(tokio::process::Command, tempfile::NamedTempFile)>> {
         let Self::Builder {
             api_url,
             seed_file,
@@ -315,7 +315,7 @@ impl Endpoint {
         else {
             return Ok(None);
         };
-        let (mut ssh, relay) = crate::builder::ssh_command(
+        let (mut ssh, known_hosts) = crate::builder::ssh_command(
             api_url,
             seed_file.as_deref(),
             *id,
@@ -324,7 +324,7 @@ impl Endpoint {
         )
         .await?;
         ssh.arg(remote);
-        Ok(Some((ssh, relay)))
+        Ok(Some((ssh, known_hosts)))
     }
 
     /// `ssh` with its options and the host, before the remote command.

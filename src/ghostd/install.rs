@@ -328,12 +328,12 @@ async fn command(
     endpoint: &Endpoint,
     remote: &str,
     local: &[String],
-) -> Result<(Command, Option<crate::builder::Relay>)> {
-    if let Some((command, relay)) = endpoint.builder_command(remote).await? {
-        return Ok((command, Some(relay)));
+) -> Result<(Command, Option<tempfile::NamedTempFile>)> {
+    if let Some((command, known_hosts)) = endpoint.builder_command(remote).await? {
+        return Ok((command, Some(known_hosts)));
     }
     let mut command = match endpoint {
-        Endpoint::Builder { .. } => unreachable!("builder SSH needs a live relay"),
+        Endpoint::Builder { .. } => unreachable!("builder SSH needs its authenticated endpoint"),
         Endpoint::Ssh { .. } => {
             let mut argv = endpoint.ssh_prefix();
             argv.push(OsString::from(remote));
@@ -358,7 +358,7 @@ pub(crate) async fn machine(pool: &Pool) -> Result<String> {
     let mut endpoint = pool.endpoint().await?;
     let mut fell_back = false;
     loop {
-        let (mut command, _relay) = command(&endpoint, ARCH_COMMAND, &local).await?;
+        let (mut command, _known_hosts) = command(&endpoint, ARCH_COMMAND, &local).await?;
         let output = tokio::time::timeout(
             Duration::from_mins(1),
             command.stdin(Stdio::null()).kill_on_drop(true).output(),
@@ -449,7 +449,7 @@ async fn run_on(
     stdin: Option<&[u8]>,
     mut output: impl FnMut(&str) + Send,
 ) -> Result<InstallNotes, Refused> {
-    let (mut command, _relay) = command(endpoint, remote, local).await?;
+    let (mut command, _known_hosts) = command(endpoint, remote, local).await?;
     command
         .stdin(if stdin.is_some() {
             Stdio::piped()

@@ -11,7 +11,6 @@ mod mcp;
 mod ops;
 mod sessions;
 mod target;
-pub(crate) use target::known_hosts_file;
 #[cfg(test)]
 mod tests;
 mod x;

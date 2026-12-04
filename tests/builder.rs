@@ -69,7 +69,13 @@ fn empty_build_key_does_not_fall_back_to_a_seed() {
 
 #[cfg(unix)]
 mod requests {
-    use std::{path::Path, process::Stdio, time::Duration};
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt as _,
+        path::Path,
+        process::{Output, Stdio},
+        time::Duration,
+    };
 
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use ed25519_dalek::{Signature, VerifyingKey};
@@ -151,7 +157,21 @@ mod requests {
         }
     }
 
-    async fn capture(mut command: Command, status: &str) -> anyhow::Result<Received> {
+    async fn capture(command: Command, status: &str) -> anyhow::Result<Received> {
+        let (request, output) = exchange(command, status, &json!({})).await?;
+        assert_eq!(
+            output.status.success(),
+            status.starts_with('2'),
+            "{output:?}"
+        );
+        Ok(request)
+    }
+
+    async fn exchange(
+        mut command: Command,
+        status: &str,
+        reply: &Value,
+    ) -> anyhow::Result<(Received, Output)> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?);
         let output = command
@@ -189,9 +209,11 @@ mod requests {
                 .map_or(0, |value| value.to_str().unwrap().parse().unwrap());
             let mut body = vec![0; length];
             stream.read_exact(&mut body).await?;
+            let reply = serde_json::to_vec(reply)?;
             stream.get_mut().write_all(
-                format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}").as_bytes()
+                format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", reply.len()).as_bytes()
             ).await?;
+            stream.get_mut().write_all(&reply).await?;
             anyhow::Ok(Received {
                 method,
                 target,
@@ -203,12 +225,12 @@ mod requests {
             tokio::try_join!(request, async { Ok(output.wait_with_output().await?) })
         })
         .await??;
-        assert_eq!(
-            output.status.success(),
-            status.starts_with('2'),
-            "{output:?}"
+        assert!(
+            timeout(Duration::from_millis(50), listener.accept())
+                .await
+                .is_err()
         );
-        Ok(request)
+        Ok((request, output))
     }
 
     #[tokio::test]
@@ -258,7 +280,11 @@ mod requests {
         let start = capture(start, "202 Accepted").await?;
         assert_ne!(
             nonce,
-            start.verify(&selected["keys"], "POST", "/api/mut/v1/builders/leases")?
+            start.verify(
+                &selected["keys"],
+                "POST",
+                "/api/mut/v1/builders/direct-leases"
+            )?
         );
         assert_eq!(start.headers["idempotency-key"], "fixture-idempotency-key");
         assert_eq!(start.headers["content-type"], "application/json");
@@ -296,30 +322,122 @@ mod requests {
         Ok(())
     }
 
+    const HOST_KEY: &str =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ";
+
     #[tokio::test]
-    async fn builder_connect_and_ghostd_sign_the_selected_seed_on_the_ssh_upgrade()
-    -> anyhow::Result<()> {
+    async fn builder_connect_and_ghostd_use_a_fresh_pinned_direct_endpoint() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let config = directory.path();
         generate(config, None).await?;
         let seed = config.join("selected.seed");
+        let identity = config.join("private-key");
+        fs::write(&identity, "SSH stub only")?;
         let key = generate(config, Some(&seed)).await?;
+        let ssh = config.join("ssh");
+        fs::write(
+            &ssh,
+            r#"#!/bin/sh
+set -eu
+[ -z "${GHOST_BUILD_KEY+x}${GHOST_SEED_FILE+x}${GHOST_RECOVERY_SEED_FILE+x}" ]
+printf '%s\n' "$@" > "$XDG_CONFIG_HOME/args"
+printf '%s\n' "$GHOST_BUILDER_KNOWN_HOSTS_FILE" > "$XDG_CONFIG_HOME/pin-file"
+cat -- "$GHOST_BUILDER_KNOWN_HOSTS_FILE" > "$XDG_CONFIG_HOME/pin"
+exit 37
+"#,
+        )?;
+        fs::set_permissions(ssh, fs::Permissions::from_mode(0o700))?;
         let target = format!("builder:{LEASE_ID}");
-        for args in [
-            vec!["builder", "connect", LEASE_ID],
-            vec!["x", &target, "--", "true"],
+        let route = format!("/v1/builders/leases/{LEASE_ID}/ssh-endpoint");
+        for args in [vec!["builder", "connect", LEASE_ID], vec!["x", &target]] {
+            let shell = args[0] == "builder";
+            let port = if shell { "46022" } else { "46023" };
+            let mut cli = ghost(config);
+            cli.env("PATH", format!("{}:/usr/bin:/bin", config.display()))
+                .env("GHOST_SEED_FILE", &seed)
+                .env("GHOST_RECOVERY_SEED_FILE", &seed)
+                .args(args)
+                .arg(if shell { "-i" } else { "--identity" })
+                .arg(&identity)
+                .args(["--", "true"]);
+            let reply =
+                json!({"host":"203.0.113.42", "port":port.parse::<u16>()?, "host_key":HOST_KEY});
+            let (received, output) = exchange(cli, "200 OK", &reply).await?;
+            received.verify(&key["keys"], "GET", &route)?;
+            assert!(received.body.is_empty());
+            assert!(!received.headers.contains_key("upgrade"));
+            assert_eq!(
+                output.status.code(),
+                Some(if shell { 37 } else { 255 }),
+                "{output:?}"
+            );
+            let argv = fs::read_to_string(config.join("args"))?;
+            assert!(argv.contains("-F\nnone\n"));
+            assert!(argv.contains("StrictHostKeyChecking=yes\n"));
+            assert!(argv.contains("GlobalKnownHostsFile=none\n"));
+            assert!(argv.contains("ForwardAgent=no\n"));
+            assert!(argv.contains("ClearAllForwardings=yes\n"));
+            assert!(argv.contains(&format!("-i\n{}\n", identity.display())));
+            assert!(argv.contains(&format!("-p\n{port}\n-l\nroot\n--\n203.0.113.42\n")));
+            assert_eq!(
+                fs::read_to_string(config.join("pin"))?,
+                format!("ghost-builder-{LEASE_ID} {HOST_KEY}\n")
+            );
+            let pin = fs::read_to_string(config.join("pin-file"))?;
+            assert!(!Path::new(pin.trim_end()).exists());
+        }
+
+        let mut cli = ghost(config);
+        cli.env("PATH", format!("{}:/usr/bin:/bin", config.display()))
+            .env(
+                "GHOST_BUILD_KEY",
+                "ghb_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq",
+            )
+            .args(["builder", "connect", LEASE_ID]);
+        let reply = json!({"host":"203.0.113.42", "port":46022, "host_key":HOST_KEY});
+        let (received, output) = exchange(cli, "200 OK", &reply).await?;
+        assert_eq!(received.target, route);
+        assert_eq!(
+            received.headers["authorization"],
+            "Bearer ghb_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq"
+        );
+        assert_eq!(output.status.code(), Some(37), "{output:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn legacy_or_invalid_builder_endpoint_never_starts_ssh() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let config = directory.path();
+        let ssh = config.join("ssh");
+        fs::write(&ssh, "#!/bin/sh\nexit 37\n")?;
+        fs::set_permissions(ssh, fs::Permissions::from_mode(0o700))?;
+        for (status, reply, diagnostic) in [
+            (
+                "409 Conflict",
+                json!({"code":"builder_ssh_legacy"}),
+                "Use the previous ghost CLI until the lease ends",
+            ),
+            (
+                "200 OK",
+                json!({"host":"203.0.113.42","port":46022,"host_key":format!("{HOST_KEY}\n* {HOST_KEY}")}),
+                "invalid SSH host key",
+            ),
         ] {
             let mut cli = ghost(config);
-            cli.arg("--seed-file").arg(&seed).args(args);
-            let received = capture(cli, "404 Not Found").await?;
-            received.verify(
-                &key["keys"],
-                "GET",
-                &format!("/v1/builders/leases/{LEASE_ID}/ssh"),
-            )?;
-            assert!(received.body.is_empty());
-            assert_eq!(received.headers["upgrade"], "websocket");
-            assert_eq!(received.headers["sec-websocket-version"], "13");
+            cli.env("PATH", format!("{}:/usr/bin:/bin", config.display()))
+                .env(
+                    "GHOST_BUILD_KEY",
+                    "ghb_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq",
+                )
+                .args(["builder", "connect", LEASE_ID]);
+            let (received, output) = exchange(cli, status, &reply).await?;
+            assert_eq!(
+                received.target,
+                format!("/v1/builders/leases/{LEASE_ID}/ssh-endpoint")
+            );
+            assert_eq!(output.status.code(), Some(255), "{output:?}");
+            assert!(String::from_utf8(output.stderr)?.contains(diagnostic));
         }
         Ok(())
     }
