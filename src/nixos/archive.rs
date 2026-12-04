@@ -392,15 +392,34 @@ async fn stage_source(given: Option<&Path>, destination: &Path, source: &Path) -
     let length = tokio::fs::copy(given, destination)
         .await
         .context("read the given source archive")?;
-    ensure!(
-        (1..=MAX_SOURCE).contains(&length),
-        "flake source archive exceeds 256 MiB"
-    );
+    ensure!(length > 0, "the given source archive is empty");
+    ensure!(length <= MAX_SOURCE, "flake source archive exceeds 256 MiB");
     Ok(())
 }
 
 pub(super) async fn export_source(destination: &Path, source: &Path) -> Result<()> {
-    let mut tar = Command::new("tar");
+    let tar = archive_tools(std::env::var_os("PATH").as_deref())?;
+    pack_source(&tar, destination, source).await
+}
+
+/// The `tar` that packs a flake's source, once it and the `zstd` it runs are
+/// both on `path`.
+fn archive_tools(path: Option<&std::ffi::OsStr>) -> Result<PathBuf> {
+    let find = |name: &str| {
+        path.and_then(|path| {
+            std::env::split_paths(path)
+                .map(|directory| directory.join(name))
+                .find(|candidate| crate::dispatch::is_executable(candidate))
+        })
+    };
+    let tar =
+        find("tar").context("packing the flake's source needs GNU tar, which is not on PATH")?;
+    find("zstd").context("packing the flake's source needs zstd, which is not on PATH")?;
+    Ok(tar)
+}
+
+async fn pack_source(tar_program: &Path, destination: &Path, source: &Path) -> Result<()> {
+    let mut tar = Command::new(tar_program);
     tar.args([
         "--sort=name",
         "--mtime=@0",
@@ -443,13 +462,17 @@ pub(super) async fn export_source(destination: &Path, source: &Path) -> Result<(
         &mut writer,
     )
     .await?;
-    ensure!(
-        (1..=MAX_SOURCE).contains(&length),
-        "flake source archive exceeds 256 MiB"
-    );
+    ensure!(length <= MAX_SOURCE, "flake source archive exceeds 256 MiB");
     writer.flush().await?;
     let status = child.wait().await?;
-    ensure!(status.success(), "source archive export failed ({status})");
+    ensure!(
+        status.success(),
+        "tar and zstd failed to pack the flake's source ({status})"
+    );
+    ensure!(
+        length > 0,
+        "tar and zstd packed the flake's source as an empty archive"
+    );
     Ok(())
 }
 
@@ -678,6 +701,44 @@ fn pack(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn program(directory: &Path, name: &str, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = directory.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_tar_or_zstd_is_named() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().as_os_str();
+        let error = archive_tools(Some(path)).unwrap_err().to_string();
+        assert!(error.contains("needs GNU tar"), "{error}");
+        let tar = program(directory.path(), "tar", "exit 0");
+        let error = archive_tools(Some(path)).unwrap_err().to_string();
+        assert!(error.contains("needs zstd"), "{error}");
+        assert!(archive_tools(None).is_err());
+        program(directory.path(), "zstd", "exit 0");
+        assert_eq!(archive_tools(Some(path)).unwrap(), tar);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_tar_is_not_reported_as_the_size_limit() {
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("source.tar.zst");
+        // Like GNU tar when its zstd child is not found: no output, failed.
+        let error = pack_source(Path::new("false"), &destination, directory.path())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("failed to pack"), "{error}");
+        assert!(!error.contains("256 MiB"), "{error}");
+    }
 
     #[test]
     fn a_busy_location_is_waited_for_without_using_attempts() {

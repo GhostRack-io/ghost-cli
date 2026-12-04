@@ -136,7 +136,7 @@ fn resolve(executable: &Path, command: &str) -> Option<PathBuf> {
         })
         .and_then(|path| std::fs::canonicalize(path).ok())
 }
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     let Ok(metadata) = std::fs::metadata(path) else {
         return false;
     };
