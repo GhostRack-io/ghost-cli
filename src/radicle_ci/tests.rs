@@ -1,0 +1,583 @@
+use std::fs;
+use std::path::Path;
+use std::sync::Mutex;
+
+use clap::Parser as _;
+
+use super::*;
+
+const FIXTURE: &str =
+    include_str!("../../crates/artifact-cid/tests/fixtures/rad-artifact-0.23.3.txt");
+
+fn write(root: &Path, name: &str, bytes: &[u8]) {
+    let path = root.join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
+/// The golden inputs, as `crates/artifact-cid/tests/golden.rs` writes them
+/// for upstream's CIDs.
+fn golden_inputs(root: &Path) {
+    write(root, "empty.bin", b"");
+    let mib: Vec<u8> = (0..1_u32 << 20)
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect();
+    write(root, "mib.bin", &mib);
+    let chunk: Vec<u8> = (0..=16 * 1024_u32)
+        .map(|i| u8::try_from((i * 7 + 3) % 256).unwrap())
+        .collect();
+    write(root, "chunk.bin", &chunk);
+    for (name, bytes) in [
+        ("B.txt", &b"upper b"[..]),
+        ("a.txt", b"lower a"),
+        ("_under", b"underscore"),
+        ("empty", b""),
+        ("sub/alpha", b"alpha"),
+        ("sub/Zeta", b"zeta"),
+        ("sub/inner/deep.txt", b"deep"),
+        ("z/\u{fc}.bin", b"u umlaut"),
+        ("\u{e9}.txt", b"e acute"),
+    ] {
+        write(&root.join("tree"), name, bytes);
+    }
+    fs::create_dir_all(root.join("tree/void")).unwrap();
+    std::os::unix::fs::symlink("a.txt", root.join("tree/link")).unwrap();
+}
+
+fn expected() -> Vec<(&'static str, &'static str)> {
+    FIXTURE
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| line.split_once(' ').unwrap())
+        .collect()
+}
+
+fn manifest(entries: &[(&str, &str)]) -> Vec<Declared> {
+    entries
+        .iter()
+        .map(|(name, path)| Declared {
+            name: (*name).to_owned(),
+            path: (*path).to_owned(),
+        })
+        .collect()
+}
+
+#[test]
+fn scan_computes_upstreams_cids_and_skips_symlinks_inside_collections() {
+    let dir = tempfile::tempdir().unwrap();
+    golden_inputs(dir.path());
+    let expected = expected();
+    let declared: Vec<(&str, &str)> = expected.iter().map(|(path, _)| (*path, *path)).collect();
+    let scanned = scan(
+        &Source::Manifest(dir.path().to_owned(), manifest(&declared)),
+        None,
+    )
+    .unwrap();
+    assert_eq!(scanned.len(), 4);
+    for (scanned, (path, cid)) in scanned.iter().zip(&expected) {
+        assert_eq!(scanned.path, *path);
+        assert_eq!(scanned.cid.as_deref(), Some(*cid), "{path}");
+    }
+    let tree = &scanned[3];
+    assert_eq!(tree.kind, Kind::Collection);
+    // The symlink and the empty directory are not members.
+    assert_eq!(tree.files, 9);
+    assert_eq!(tree.bytes, 7 + 7 + 10 + 5 + 4 + 4 + 8 + 7);
+    assert_eq!(scanned[1].kind, Kind::Blob);
+    assert_eq!((scanned[1].bytes, scanned[1].files), (1 << 20, 1));
+    // The same through a directory of artifacts: one per entry, by name.
+    let scanned = scan(&Source::Directory(dir.path().to_owned()), None).unwrap();
+    let mut by_name: Vec<(String, Option<String>)> = scanned
+        .into_iter()
+        .map(|scanned| (scanned.name, scanned.cid))
+        .collect();
+    by_name.sort();
+    let mut wanted: Vec<(String, Option<String>)> = expected
+        .iter()
+        .map(|(name, cid)| ((*name).to_owned(), Some((*cid).to_owned())))
+        .collect();
+    wanted.sort();
+    assert_eq!(by_name, wanted);
+}
+
+#[test]
+fn symlinks_are_refused_at_the_top_and_above() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "src/real/tool", b"tool");
+    let outside = dir.path().join("outside");
+    write(&outside, "secret", b"secret");
+    std::os::unix::fs::symlink(&outside, dir.path().join("src/escape")).unwrap();
+    std::os::unix::fs::symlink("real/tool", dir.path().join("src/link")).unwrap();
+    let root = dir.path().join("src");
+    for (path, wanted) in [
+        ("link", "is a symlink"),
+        ("escape", "is a symlink"),
+        ("escape/secret", "is a symlink"),
+        ("missing", "does not exist"),
+    ] {
+        let error = scan(
+            &Source::Manifest(root.clone(), manifest(&[("a", path)])),
+            None,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains(wanted), "{path}: {error}");
+    }
+    // A root reached through a symlink is refused too.
+    std::os::unix::fs::symlink(&root, dir.path().join("root-link")).unwrap();
+    let error = scan(
+        &Source::Manifest(
+            dir.path().join("root-link"),
+            manifest(&[("a", "real/tool")]),
+        ),
+        None,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("symlink"), "{error}");
+    let ok = scan(
+        &Source::Manifest(root.clone(), manifest(&[("tool", "real/tool")])),
+        None,
+    )
+    .unwrap();
+    assert_eq!(ok[0].bytes, 4);
+    // In an artifacts directory, a symlink entry is refused by name.
+    let artifacts = dir.path().join("artifacts");
+    write(&artifacts, "ok.bin", b"ok");
+    std::os::unix::fs::symlink(&outside, artifacts.join("evil")).unwrap();
+    let error = scan(&Source::Directory(artifacts.clone()), None).unwrap_err();
+    assert_eq!(error.to_string(), "evil is a symlink");
+    fs::remove_file(artifacts.join("evil")).unwrap();
+    assert_eq!(
+        scan(&Source::Directory(artifacts), None).unwrap()[0].name,
+        "ok.bin"
+    );
+    // An empty artifacts directory has no artifacts.
+    let empty = dir.path().join("none");
+    fs::create_dir(&empty).unwrap();
+    assert!(scan(&Source::Directory(empty), None).unwrap().is_empty());
+}
+
+#[test]
+fn past_a_limit_only_sizes_are_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "a.bin", &[1; 100]);
+    write(dir.path(), "b.bin", &[2; 100]);
+    let declared = manifest(&[("a", "a.bin"), ("b", "b.bin")]);
+    let scanned = scan(
+        &Source::Manifest(dir.path().to_owned(), declared.clone()),
+        Some(150),
+    )
+    .unwrap();
+    assert!(scanned.iter().all(|scanned| scanned.cid.is_none()));
+    assert_eq!(scanned[1].bytes, 100);
+    let scanned = scan(
+        &Source::Manifest(dir.path().to_owned(), declared),
+        Some(200),
+    )
+    .unwrap();
+    assert!(scanned.iter().all(|scanned| scanned.cid.is_some()));
+}
+
+#[test]
+fn a_collections_tar_is_what_tar_reads_and_as_long_as_computed() {
+    let dir = tempfile::tempdir().unwrap();
+    let long = format!("{}/{}.txt", "d".repeat(80), "n".repeat(60));
+    write(&dir.path().join("src/dist"), "a.txt", b"alpha");
+    write(&dir.path().join("src/dist"), "sub/b.bin", &[7; 1000]);
+    write(&dir.path().join("src/dist"), &long, b"long name");
+    let root = dir.path().join("src");
+    let scanned = scan(
+        &Source::Manifest(root.clone(), manifest(&[("dist", "dist")])),
+        None,
+    )
+    .unwrap();
+    let artifact = ToPublish {
+        name: "dist".into(),
+        path: "dist".into(),
+        cid: scanned[0].cid.clone().unwrap(),
+        kind: Kind::Collection,
+        bytes: scanned[0].bytes,
+    };
+    let opened = Arc::new(anchored::open_root(&root).unwrap());
+    let entry = anchored::open(&opened.fd, "dist").unwrap();
+    let members = walk(&entry, MAX_FILES).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let bytes = runtime.block_on(async {
+        let progress = Arc::new(Progress::default());
+        let stream = body(opened, artifact, members.clone(), &progress);
+        let mut stream = std::pin::pin!(stream);
+        let mut bytes = Vec::new();
+        while let Some(chunk) = futures_util::StreamExt::next(&mut stream).await {
+            bytes.extend_from_slice(&chunk.unwrap());
+        }
+        assert!(progress.done.load(Ordering::Relaxed));
+        bytes
+    });
+    assert_eq!(bytes.len() as u64, tar_length(&members));
+    let out = dir.path().join("out");
+    fs::create_dir(&out).unwrap();
+    fs::write(dir.path().join("dist.tar"), &bytes).unwrap();
+    let status = std::process::Command::new("tar")
+        .arg("-xf")
+        .arg(dir.path().join("dist.tar"))
+        .arg("-C")
+        .arg(&out)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"alpha");
+    assert_eq!(fs::read(out.join("sub/b.bin")).unwrap(), vec![7; 1000]);
+    assert_eq!(fs::read(out.join(&long)).unwrap(), b"long name");
+    // Sizes above ustar's octal field use GNU's base-256.
+    let header = ustar_header(b"big", 20 << 30, b'0');
+    assert_eq!(header[124], 0x80);
+    assert_eq!(&header[128..136], &(20_u64 << 30).to_be_bytes());
+}
+
+#[test]
+fn pax_records_count_their_own_length() {
+    for name in ["a".repeat(101), "b".repeat(984), "c".repeat(990)] {
+        let record = pax_path(&name);
+        let text = String::from_utf8(record.clone()).unwrap();
+        let (length, rest) = text.split_once(' ').unwrap();
+        assert_eq!(length.parse::<usize>().unwrap(), record.len());
+        assert_eq!(rest, format!("path={name}\n"));
+    }
+}
+
+/// A fake artifact node: pings answer 204 after `delay`, uploads `status`
+/// with the node's answer, and each upload's body is kept.
+#[derive(Clone)]
+struct FakeNode {
+    name: &'static str,
+    delay: Duration,
+    status: u16,
+    code: &'static str,
+    received: Received,
+}
+
+/// Each upload's CID and body.
+type Received = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
+async fn serve(node: FakeNode) -> String {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let node = node.clone();
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 8192];
+                let end = loop {
+                    if let Some(at) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break at + 4;
+                    }
+                    let read = stream.read(&mut chunk).await.unwrap_or(0);
+                    if read == 0 {
+                        return;
+                    }
+                    request.extend_from_slice(&chunk[..read]);
+                };
+                let head = String::from_utf8_lossy(&request[..end]).to_string();
+                let line = head.lines().next().unwrap_or_default().to_owned();
+                let length: usize = head
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse().ok())?
+                    })
+                    .unwrap_or(0);
+                let mut body = request[end..].to_vec();
+                while body.len() < length {
+                    let read = stream.read(&mut chunk).await.unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    body.extend_from_slice(&chunk[..read]);
+                }
+                let answer = if line.starts_with("GET /v1/ping ") {
+                    tokio::time::sleep(node.delay).await;
+                    "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n".to_owned()
+                } else if let Some(cid) = line
+                    .strip_prefix("PUT /v1/uploads/")
+                    .and_then(|rest| rest.split(' ').next())
+                {
+                    assert!(
+                        head.to_ascii_lowercase()
+                            .contains("authorization: grant token.sig")
+                    );
+                    node.received.lock().unwrap().push((cid.to_owned(), body));
+                    let json = if node.status == 201 {
+                        format!(
+                            r#"{{"cid":"{cid}","node":"{}","https":"https://{}.example/v1/blobs/{cid}","radiroh":null}}"#,
+                            node.name, node.name
+                        )
+                    } else {
+                        format!(r#"{{"code":"{}"}}"#, node.code)
+                    };
+                    format!(
+                        "HTTP/1.1 {} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{json}",
+                        node.status,
+                        json.len()
+                    )
+                } else {
+                    "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                        .to_owned()
+                };
+                let _ = stream.write_all(answer.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    origin
+}
+
+fn fake(name: &'static str, delay_ms: u64, status: u16, code: &'static str) -> FakeNode {
+    FakeNode {
+        name,
+        delay: Duration::from_millis(delay_ms),
+        status,
+        code,
+        received: Arc::default(),
+    }
+}
+
+/// A run's source with a blob and a collection, and its grant file.
+fn source(dir: &Path) -> GrantFile {
+    let root = dir.join("src");
+    write(&root, "target/tool", &[5; 3000]);
+    write(&root, "dist/index.html", b"<p>hi</p>");
+    write(&root, "dist/assets/app.js", b"run()");
+    let scanned = scan(
+        &Source::Manifest(
+            root.clone(),
+            manifest(&[("tool", "target/tool"), ("site", "dist")]),
+        ),
+        None,
+    )
+    .unwrap();
+    GrantFile {
+        authorization: "Grant token.sig".into(),
+        root,
+        artifacts: scanned
+            .into_iter()
+            .map(|scanned| ToPublish {
+                name: scanned.name,
+                path: scanned.path,
+                cid: scanned.cid.unwrap(),
+                kind: scanned.kind,
+                bytes: scanned.bytes,
+            })
+            .collect(),
+    }
+}
+
+#[tokio::test]
+async fn publish_takes_the_nearest_node_and_passes_over_a_full_or_silent_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let grant = source(dir.path());
+    let near_full = fake("near", 0, 507, "insufficient_storage");
+    let far = fake("far", 150, 201, "");
+    let farther = fake("farther", 300, 201, "");
+    // A node that does not answer at all.
+    let silent = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        origin
+    };
+    let origins = vec![
+        serve(farther.clone()).await,
+        silent,
+        serve(far.clone()).await,
+        serve(near_full.clone()).await,
+    ];
+    let published = publish(&client(false).unwrap(), &grant, &origins, true)
+        .await
+        .unwrap();
+    assert_eq!(published.len(), 2);
+    assert!(published.iter().all(|published| published.node == "far"));
+    assert_eq!(published[0].cid, grant.artifacts[0].cid);
+    // The full node was tried once, for the first artifact only.
+    assert_eq!(near_full.received.lock().unwrap().len(), 1);
+    assert!(farther.received.lock().unwrap().is_empty());
+    let received = far.received.lock().unwrap();
+    assert_eq!(received[0], (grant.artifacts[0].cid.clone(), vec![5; 3000]));
+    // The collection came as a tar of its members.
+    let tar = &received[1].1;
+    fs::write(dir.path().join("site.tar"), tar).unwrap();
+    let out = dir.path().join("site");
+    fs::create_dir(&out).unwrap();
+    assert!(
+        std::process::Command::new("tar")
+            .arg("-xf")
+            .arg(dir.path().join("site.tar"))
+            .arg("-C")
+            .arg(&out)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(fs::read(out.join("assets/app.js")).unwrap(), b"run()");
+    assert_eq!(
+        serde_json::to_value(&published[0]).unwrap()["https"],
+        format!("https://far.example/v1/blobs/{}", grant.artifacts[0].cid)
+    );
+}
+
+#[tokio::test]
+async fn publish_fails_when_no_node_takes_an_artifact_or_it_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let grant = source(dir.path());
+    let full = fake("full", 0, 507, "insufficient_storage");
+    let origins = vec![serve(full).await];
+    let error = publish(&client(false).unwrap(), &grant, &origins, true)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "no artifact node took tool (insufficient storage)"
+    );
+    let mismatch = fake("strict", 0, 422, "cid_mismatch");
+    let origins = vec![
+        serve(mismatch).await,
+        serve(fake("other", 50, 201, "")).await,
+    ];
+    let error = publish(&client(false).unwrap(), &grant, &origins, true)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "tool changed after it was scanned (cid mismatch)"
+    );
+    // A file changed since the scan is not sent at all.
+    write(&dir.path().join("src"), "target/tool", &[5; 10]);
+    let origins = vec![serve(fake("any", 0, 201, "")).await];
+    let error = publish(&client(false).unwrap(), &grant, &origins, true)
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "tool changed after it was scanned");
+    // Plain HTTP is refused outside tests.
+    let error = publish(&client(false).unwrap(), &grant, &origins, false)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().starts_with("invalid node origin"));
+}
+
+#[derive(clap::Parser)]
+struct Probe {
+    #[command(subcommand)]
+    command: BuilderCommand,
+}
+
+#[test]
+fn the_commands_parse_as_the_app_calls_them() {
+    let parsed = Probe::try_parse_from([
+        "builder",
+        "artifacts",
+        "scan",
+        "--root",
+        "/home/ci/runs/r/src",
+        "--manifest",
+        "/var/lib/ghostrack-ci/artifacts/r/manifest.json",
+        "--max-total-bytes",
+        "10737418240",
+    ])
+    .unwrap();
+    assert!(matches!(
+        parsed.command,
+        BuilderCommand::Artifacts {
+            command: ArtifactsCommand::Scan {
+                root: Some(_),
+                manifest: Some(_),
+                directory: None,
+                max_total_bytes: Some(10_737_418_240),
+            }
+        }
+    ));
+    let parsed = Probe::try_parse_from([
+        "builder",
+        "artifacts",
+        "scan",
+        "--directory",
+        "/home/ci/runs/r/artifacts",
+    ])
+    .unwrap();
+    assert!(matches!(
+        parsed.command,
+        BuilderCommand::Artifacts {
+            command: ArtifactsCommand::Scan {
+                directory: Some(_),
+                root: None,
+                ..
+            }
+        }
+    ));
+    for refused in [
+        &["builder", "artifacts", "scan"][..],
+        &["builder", "artifacts", "scan", "--root", "/r"],
+        &["builder", "artifacts", "scan", "--manifest", "/m"],
+        &[
+            "builder",
+            "artifacts",
+            "scan",
+            "--directory",
+            "/d",
+            "--root",
+            "/r",
+            "--manifest",
+            "/m",
+        ],
+        &["builder", "artifacts", "publish", "--grant-file", "/g"],
+    ] {
+        assert!(Probe::try_parse_from(refused).is_err(), "{refused:?}");
+    }
+    let parsed = Probe::try_parse_from([
+        "builder",
+        "artifacts",
+        "publish",
+        "--grant-file",
+        "/var/lib/ghostrack-ci/artifacts/r/grant.json",
+        "--nodes",
+        "/var/lib/ghostrack-ci/artifacts/r/nodes.json",
+    ])
+    .unwrap();
+    assert!(matches!(
+        parsed.command,
+        BuilderCommand::Artifacts {
+            command: ArtifactsCommand::Publish { .. }
+        }
+    ));
+    assert!(
+        crate::Cli::try_parse_from([
+            "ghost",
+            "--compact",
+            "radicle-ci",
+            "builder",
+            "artifacts",
+            "scan",
+            "--directory",
+            "/d"
+        ])
+        .is_ok()
+    );
+}
+
+#[test]
+fn names_and_paths_are_plain() {
+    for good in ["a", "dist/x", ".hidden", "a b"] {
+        assert!(plain_relative(good), "{good}");
+    }
+    for bad in ["", "/a", "a/", "a//b", "./a", "a/../b", ".."] {
+        assert!(!plain_relative(bad), "{bad:?}");
+    }
+    assert!(valid_name("tool-x86_64-linux"));
+    assert!(!valid_name(""));
+    assert!(!valid_name("a\nb"));
+    assert!(!valid_name(&"x".repeat(256)));
+}

@@ -17,6 +17,7 @@ mod ghostd;
 mod keys;
 mod nixos;
 mod pretty;
+mod radicle_ci;
 mod recover;
 mod vpn;
 
@@ -378,6 +379,12 @@ enum RadicleCiCommand {
         /// Key for repeating the exact request. Generated when omitted.
         #[arg(long, value_parser = parse_idempotency_key)]
         idempotency_key: Option<String>,
+    },
+    /// A run's steps on its builder.
+    #[command(hide = true)]
+    Builder {
+        #[command(subcommand)]
+        command: radicle_ci::BuilderCommand,
     },
 }
 
@@ -4134,6 +4141,9 @@ async fn execute_command(cli: &Cli) -> Result<Value> {
                 )
                 .await
         }
+        Command::RadicleCi {
+            command: RadicleCiCommand::Builder { command },
+        } => radicle_ci::execute(command).await,
         Command::RadicleCi {
             command:
                 RadicleCiCommand::Run {
