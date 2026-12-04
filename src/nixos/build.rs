@@ -727,7 +727,7 @@ pub(super) mod fixtures {
     }
 }
 
-/// [`lock`] with Nix (the builders' version in `scripts/test.sh`) and Git.
+/// [`lock`] with Nix (Nix 2.36.0, the version CI installs) and Git.
 #[cfg(all(test, unix))]
 mod native_tests {
     use super::{

@@ -393,7 +393,7 @@ async fn stage_source(given: Option<&Path>, destination: &Path, source: &Path) -
         .await
         .context("read the given source archive")?;
     ensure!(length > 0, "the given source archive is empty");
-    ensure!(length <= MAX_SOURCE, "flake source archive exceeds 256 MiB");
+    ensure!(length <= MAX_SOURCE, SOURCE_TOO_LARGE);
     Ok(())
 }
 
@@ -865,7 +865,7 @@ pub(super) mod tests {
         let out = tempfile::tempdir()?;
         let first = out.path().join("first.tar.zst");
         pack_tree(tree.path(), &first, MAX_SOURCE)?;
-        // Another time and another order on disk change nothing.
+        // Another mtime changes nothing.
         let flake = File::options()
             .write(true)
             .open(tree.path().join("flake.nix"))?;
