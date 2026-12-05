@@ -6972,6 +6972,11 @@ pub struct ProviderHostView {
     /// from a backend of before, which needed them: true.
     #[serde(default = "has_cloud_addresses_before")]
     pub has_cloud_addresses: bool,
+    /// The host's own public IPv4 address, its Shared IP, as its agent
+    /// reports it; absent for a host without one and from a backend of
+    /// before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_ipv4: Option<String>,
     /// When the host's last heartbeat arrived; absent before its first.
     #[serde(default)]
     pub last_heartbeat_at: Option<DateTime<Utc>>,
