@@ -396,10 +396,12 @@ fn instance_addresses_are_validated() {
         PortForwardView {
             public_port: 8080,
             guest_port: 80,
+            proxied: false,
         },
         PortForwardView {
             public_port: 22022,
             guest_port: 22,
+            proxied: false,
         },
     ];
     let address = instance_address(&instance).unwrap();
@@ -1057,6 +1059,7 @@ async fn a_failed_connection_looks_the_instance_up_again() {
         instance.port_forwards = vec![PortForwardView {
             public_port: port,
             guest_port: 22,
+            proxied: false,
         }];
         instance
     };
@@ -3825,6 +3828,7 @@ fn a_rescues_host_key_is_filed_in_advance_and_checked() {
     instance.port_forwards = vec![ghostrack_client_api::website::PortForwardView {
         public_port: 20022,
         guest_port: 22,
+        proxied: false,
     }];
     let spaced = std::path::Path::new("/home/a b/ghost/known_hosts");
     assert_eq!(

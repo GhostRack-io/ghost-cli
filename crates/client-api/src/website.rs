@@ -4902,6 +4902,11 @@ pub struct PortForwardChange {
 pub struct PortForwardView {
     pub public_port: u16,
     pub guest_port: u16,
+    /// An app route selects the guest port, which then takes TCP only
+    /// through the proxy; UDP is forwarded as before. False from a backend
+    /// of before.
+    #[serde(default)]
+    pub proxied: bool,
 }
 
 /// `ports` ports in a row from `first_port`.

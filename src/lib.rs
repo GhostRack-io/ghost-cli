@@ -6329,6 +6329,12 @@ fn readable_sections(command: &Command, output: &Value, terminal: Terminal) -> O
     if let Command::Vpn { command } = command {
         return vpn::readable(command, output, terminal);
     }
+    if let Command::Instance {
+        command: InstanceCommand::Ports(_),
+    } = command
+    {
+        return Some(pretty::render(&readable_port_forwards(output)?, terminal));
+    }
     // Results whose hints are shown apart: a hint is not a row of the
     // table. The hints go to standard error ([`result_hint_notes`]), or are
     // already said by a notice; `--json` keeps every key.
@@ -16666,6 +16672,21 @@ fn port_forwards_output(instance: &InstanceView) -> Value {
     })
 }
 
+/// `ghost instance ports`' result for reading: a forward whose guest port
+/// an app route selects says `proxy only` (it takes TCP only through the
+/// proxy), the others nothing; `--json` keeps `proxied` on each.
+fn readable_port_forwards(output: &Value) -> Option<Value> {
+    let mut fields = output.as_object()?.clone();
+    if let Some(Value::Array(forwards)) = fields.get_mut("port_forwards") {
+        for forward in forwards.iter_mut().filter_map(Value::as_object_mut) {
+            if forward.remove("proxied") == Some(Value::Bool(true)) {
+                forward.insert("tcp".to_owned(), json!("proxy only"));
+            }
+        }
+    }
+    Some(Value::Object(fields))
+}
+
 /// Accept the hostnames the backend accepts, so a mistake is refused
 /// before anything is sent or charged.
 /// A tag as `valid_tag` takes it, refused in the API's words.
@@ -18899,7 +18920,10 @@ mod tests {
             "hostname": "web-1", "root_disk_bytes": 1, "state": "running",
             "desired_power_state": "running", "holds_capacity": true,
             "public_ipv4": "203.0.113.7", "gateway_tier": "shared_ip",
-            "port_forwards": [{"public_port": 1020, "guest_port": 22}, {"public_port": 1021, "guest_port": 80}],
+            "port_forwards": [
+                {"public_port": 1020, "guest_port": 22},
+                {"public_port": 1021, "guest_port": 80, "proxied": true},
+            ],
             "outgoing_ports": {"first_port": 11100, "ports": 100},
             "network_microusd_per_tib": 0, "created_at": Utc::now(), "billing_started_at": null,
             "balance_reservation_microusd": 0, "provider_termination": null
@@ -18919,9 +18943,30 @@ mod tests {
             json!({
                 "public_ipv4": "203.0.113.7",
                 "ssh": "ssh -p 1020 root@203.0.113.7",
-                "port_forwards": [{"public_port": 1020, "guest_port": 22}, {"public_port": 1021, "guest_port": 80}],
+                "port_forwards": [
+                    {"public_port": 1020, "guest_port": 22, "proxied": false},
+                    {"public_port": 1021, "guest_port": 80, "proxied": true},
+                ],
                 "outgoing_ports": "11100-11199",
             })
+        );
+        // For reading, a proxied forward says so and the others nothing
+        // (item 384).
+        let cli = Cli::try_parse_from(["ghost", "instance", "ports", "web-1"]).unwrap();
+        assert_eq!(
+            render_result(
+                &cli,
+                &port_forwards_output(&instance),
+                crate::pretty::Terminal::plain()
+            ),
+            "  outgoing_ports  11100-11199
+  public_ipv4     203.0.113.7
+  ssh             ssh -p 1020 root@203.0.113.7
+
+  ==> port_forwards
+      GUEST_PORT  PUBLIC_PORT  TCP
+      22          1020         -
+      80          1021         proxy only"
         );
     }
 
