@@ -365,7 +365,15 @@ async fn export(cache: &Path, key: &Path, paths: &[(&String, &PathInfo)]) -> Res
             key.to_str().context("invalid scratch key path")?,
         );
     let mut child = nix()
-        .args(["copy", "--no-recursive", "--to", url.as_str(), "--stdin"])
+        // Without a line per path in the build log; errors still print.
+        .args([
+            "copy",
+            "--quiet",
+            "--no-recursive",
+            "--to",
+            url.as_str(),
+            "--stdin",
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()

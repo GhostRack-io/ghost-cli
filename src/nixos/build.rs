@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fs,
+    io::IsTerminal as _,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -105,12 +106,19 @@ pub(super) fn nix() -> Command {
     command
 }
 
+/// Run `command` with its stderr passed through (Nix's progress and its
+/// errors) and its stdout returned. Not `output()`: tokio's pipes both
+/// streams whatever was set, and Nix's messages were lost.
 pub(super) async fn run(command: &mut Command, operation: &str) -> Result<Vec<u8>> {
     let output = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
-        .output()
+        .spawn()
+        .with_context(|| format!("start {operation}"))?
+        .wait_with_output()
         .await
-        .with_context(|| format!("start {operation}"))?;
+        .with_context(|| format!("run {operation}"))?;
     ensure!(
         output.status.success(),
         "{operation} failed ({})",
@@ -315,6 +323,16 @@ pub(super) async fn lock(directory: &Path) -> Result<Locked> {
     })
 }
 
+/// `nix build` without a terminal prints no build output unless asked:
+/// on a builder or in CI, each derivation's output, prefixed with its
+/// name. A terminal keeps Nix's progress bar.
+fn build_logs(command: &mut Command) -> &mut Command {
+    if !std::io::stderr().is_terminal() {
+        command.arg("--print-build-logs");
+    }
+    command
+}
+
 /// Build `locked`'s configuration `name` on this machine.
 pub(super) async fn local(locked: Locked, name: &str) -> Result<Build> {
     ensure!(
@@ -331,10 +349,11 @@ pub(super) async fn local(locked: Locked, name: &str) -> Result<Build> {
     let lock = LOCK_FLAGS;
     let installable =
         format!("{reference}#nixosConfigurations.\"{name}\".config.system.build.toplevel");
+    let mut command = nix();
+    command.arg("build");
     let root = run(
-        nix()
+        build_logs(&mut command)
             .args([
-                "build",
                 "--print-out-paths",
                 "--option",
                 "system",
@@ -387,8 +406,8 @@ pub(super) async fn output(
         roots,
     } = locked;
     let mut command = nix();
-    command.args([
-        "build",
+    command.arg("build");
+    build_logs(&mut command).args([
         "--print-out-paths",
         "--option",
         "system",
