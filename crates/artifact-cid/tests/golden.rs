@@ -3,6 +3,9 @@
 //! BLAKE3 chunk group and a byte, and a directory with nested directories,
 //! a symlink (skipped), an empty directory and names whose byte order
 //! differs from a case-insensitive one, non-ASCII UTF-8 among them.
+//! Unix only: the tree holds a symlink.
+#![cfg(unix)]
+
 use std::fs;
 use std::path::Path;
 

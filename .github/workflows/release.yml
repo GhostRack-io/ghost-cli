@@ -87,7 +87,8 @@ jobs:
           set -euo pipefail
           cargo fmt -- --check
           cargo clippy --locked --workspace --all-targets --all-features --target "$RELEASE_TARGET" -- -D warnings
-          cargo test --locked --workspace --target "$RELEASE_TARGET"
+          # The local-flake tests need Nix; CI runs them on Linux with it.
+          cargo test --locked --workspace --target "$RELEASE_TARGET" -- --skip native_tests
           cargo test --locked -p ghostrack-client-api --no-default-features --target "$RELEASE_TARGET"
           cargo test --locked -p ghostrack-client-api --all-features --target "$RELEASE_TARGET"
       - name: Build and check native release archive
