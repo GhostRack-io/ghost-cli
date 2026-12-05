@@ -472,13 +472,7 @@ async fn closure_of(roots: &[String]) -> Result<BTreeMap<String, PathInfo>> {
         roots.iter().all(|root| store_basename(root).is_some()),
         "invalid store path"
     );
-    let bytes = run(
-        nix()
-            .args(["path-info", "--recursive", "--json", "--"])
-            .args(roots),
-        "nix path-info",
-    )
-    .await?;
+    let bytes = path_info(roots).await?;
     let paths: BTreeMap<String, PathInfo> =
         serde_json::from_slice(&bytes).context("read Nix closure metadata")?;
     ensure!(
@@ -494,6 +488,41 @@ async fn closure_of(roots: &[String]) -> Result<BTreeMap<String, PathInfo>> {
         "invalid or oversized Nix closure"
     );
     Ok(paths)
+}
+
+/// `nix path-info --recursive --json` of `roots`, keyed by full store
+/// path. Nix 2.35 warns about `--json` without `--json-format 1`, a flag
+/// older releases refuse: those are asked again without it.
+async fn path_info(roots: &[String]) -> Result<Vec<u8>> {
+    let mut error = String::new();
+    for with_format in [true, false] {
+        let mut command = nix();
+        command.args(["path-info", "--recursive", "--json"]);
+        if with_format {
+            command.args(["--json-format", "1"]);
+        }
+        let output = command
+            .arg("--")
+            .args(roots)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("start nix path-info")?
+            .wait_with_output()
+            .await
+            .context("run nix path-info")?;
+        if output.status.success() {
+            return Ok(output.stdout);
+        }
+        String::from_utf8_lossy(&output.stderr)
+            .trim()
+            .clone_into(&mut error);
+        if !(with_format && error.contains("--json-format")) {
+            break;
+        }
+    }
+    anyhow::bail!("nix path-info failed: {error}")
 }
 
 pub(super) async fn diff(
