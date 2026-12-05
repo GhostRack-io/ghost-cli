@@ -696,16 +696,6 @@ pub fn authentication_identity(seed: &[u8; 32]) -> Result<AuthenticationIdentity
     })
 }
 
-pub fn sign_billing_authorization(
-    seed: &[u8; 32],
-    message: &[u8],
-) -> Result<ed25519_dalek::Signature> {
-    use ed25519_dalek::Signer as _;
-
-    let material = derive_material(seed, BILLING_KEY_LABEL)?;
-    Ok(SigningKey::from_bytes(&material).sign(message))
-}
-
 pub fn recovery_key_pair(seed: &[u8; 32]) -> Result<RecoveryKeyPair> {
     let material = derive_material(seed, RECOVERY_KEY_LABEL)?;
     let (private_key, public_key) = X25519HkdfSha256::derive_keypair(material.as_ref());
@@ -1770,18 +1760,13 @@ mod tests {
         text.parse().unwrap()
     }
 
-    /// Hosted restore vectors: the billing authorization of the `sevens`
-    /// account vector, its message and signature, the approval request bodies,
-    /// and a key rewrap with fixed IDs and fixed randomness.
+    /// Hosted restore vectors: the charge a restore of the `sevens` account
+    /// vector accepts, the approval request bodies, and a key rewrap with
+    /// fixed IDs and fixed randomness.
     fn backup_key_vectors() -> serde_json::Value {
-        use ghostrack_client_api::{
-            account_auth::{
-                BackupBillingAuthorizationInput, canonical_backup_billing_authorization,
-            },
-            website::{
-                BillingAuthorization, CreateInstanceRequest, GatewayTier, InstanceSource,
-                RestoreBackupRequest, backup_byte_charge,
-            },
+        use ghostrack_client_api::website::{
+            AcceptedCharge, CreateInstanceRequest, GatewayTier, InstanceSource,
+            RestoreBackupRequest, backup_byte_charge,
         };
 
         let seed = [7_u8; 32];
@@ -1796,29 +1781,14 @@ mod tests {
         let (_, maximum_charge_microusd) =
             backup_byte_charge(size_bytes, restore_charge_microusd_per_gib).unwrap();
         let idempotency_key = format!("browser-intent-{intent_id}");
-        let message = canonical_backup_billing_authorization(&BackupBillingAuthorizationInput {
-            operation: "restore_backup",
-            instance_id: source_instance_id,
-            backup_id: Some(backup_id),
-            destination: "gigahost_s3",
+        let accepted = AcceptedCharge {
             pricing_revision,
             maximum_charge_microusd,
-            idempotency_key: &idempotency_key,
-        });
-        let signature = sign_billing_authorization(&seed, &message).unwrap();
-        let billing_public =
-            SigningKey::from_bytes(&derive_material(&seed, BILLING_KEY_LABEL).unwrap())
-                .verifying_key();
-        billing_public.verify_strict(&message, &signature).unwrap();
-        let authorization = BillingAuthorization {
-            pricing_revision,
-            maximum_charge_microusd,
-            signature: URL_SAFE_NO_PAD.encode(signature.to_bytes()),
         };
         let restore_body = serde_json::to_string(&RestoreBackupRequest {
             supports_key_rewrap: false,
-            billing_authorization: Some(authorization.clone()),
-            accepted_charge: None,
+            billing_authorization: None,
+            accepted_charge: Some(accepted),
             accept_forced_backup: false,
         })
         .unwrap();
@@ -1830,8 +1800,8 @@ mod tests {
             source: Some(InstanceSource::Backup {
                 supports_key_rewrap: false,
                 backup_id,
-                billing_authorization: Some(authorization),
-                accepted_charge: None,
+                billing_authorization: None,
+                accepted_charge: Some(accepted),
             }),
             container: None,
             gateway_tier: Some(GatewayTier::SharedIp),
@@ -1927,7 +1897,7 @@ mod tests {
         assert_eq!(open(&random), data_key);
 
         serde_json::json!({
-            "description": "Fixed vectors of a hosted backup's restore (src/keys.rs): the billing authorization the account key of the vector sevens of account-seed-vectors.json signs for it, with the bodies `ghost account approve` sends it in, and one rewrap of the backup's data key from the account's recovery key to a restore's destination, HPKE base mode with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and ChaCha20-Poly1305, its ephemeral keys derived from the fixed input keying material given (RFC 9180 DeriveKeyPair). Every client that approves a hosted restore reproduces them byte for byte. Regenerate with `cargo test -p ghost -- --ignored write_backup_key_vectors`.",
+            "description": "Fixed vectors of a hosted backup's restore (src/keys.rs): the charge a restore of the account of the vector sevens of account-seed-vectors.json accepts, with the bodies `ghost account approve` sends it in, and one rewrap of the backup's data key from the account's recovery key to a restore's destination, HPKE base mode with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and ChaCha20-Poly1305, its ephemeral keys derived from the fixed input keying material given (RFC 9180 DeriveKeyPair). Every client that approves a hosted restore reproduces them byte for byte. Regenerate with `cargo test -p ghost -- --ignored write_backup_key_vectors`.",
             "seed_hex": hex(&seed),
             "billing": {
                 "operation": "restore_backup",
@@ -1939,9 +1909,6 @@ mod tests {
                 "pricing_revision": pricing_revision,
                 "maximum_charge_microusd": maximum_charge_microusd,
                 "idempotency_key": idempotency_key,
-                "message": String::from_utf8(message).unwrap(),
-                "billing_public_key_b64url": URL_SAFE_NO_PAD.encode(billing_public.to_bytes()),
-                "signature_b64url": URL_SAFE_NO_PAD.encode(signature.to_bytes()),
                 "restore_body": restore_body,
                 "create_body": create_body,
             },
@@ -1987,10 +1954,6 @@ mod tests {
             .find(|vector| vector["name"] == "sevens")
             .unwrap();
         assert_eq!(file["seed_hex"], sevens["seed_hex"]);
-        assert_eq!(
-            file["billing"]["billing_public_key_b64url"],
-            sevens["billing_public_key_b64url"]
-        );
         assert_eq!(
             file["rewrap"]["recovery_key_fingerprint_b64url"],
             sevens["recovery_key_fingerprint_b64url"]

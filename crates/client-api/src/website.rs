@@ -3607,9 +3607,9 @@ pub enum InstanceSource {
     Backup {
         backup_id: Uuid,
         /// Restore pricing is immutable on the backup, but the user still
-        /// authorizes the byte-metered charge for this particular request:
-        /// a request signed with the account key by the billing key's
-        /// signature, a website session by the charge it accepted.
+        /// authorizes the byte-metered charge for this particular request
+        /// with the charge it accepted; an older `ghost` sends the billing
+        /// key's signature instead.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         billing_authorization: Option<BillingAuthorization>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -8632,9 +8632,9 @@ pub struct AddCloudIpAddressesRequest {
 }
 
 /// Every backup destination has a byte-metered creation charge, which the
-/// request consents to: a request signed with the account key carries the
-/// billing key's signature (`billing_authorization`), a website session the
-/// charge its page showed (`accepted_charge`), never both.
+/// request consents to with the charge it accepted (`accepted_charge`). A
+/// request signed with the account key by a `ghost` before 1.9.0 carries the
+/// billing key's signature (`billing_authorization`) instead, never both.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateBackupRequest {
@@ -8645,6 +8645,7 @@ pub struct CreateBackupRequest {
     /// format. A signed request carries it; for a website session, which
     /// leaves it out, the backend takes the account's current one.
     pub recipient_public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billing_authorization: Option<BillingAuthorization>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted_charge: Option<AcceptedCharge>,
@@ -8655,6 +8656,7 @@ pub struct CreateBackupRequest {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RestoreBackupRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billing_authorization: Option<BillingAuthorization>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted_charge: Option<AcceptedCharge>,
@@ -8671,12 +8673,13 @@ pub struct RestoreBackupRequest {
 }
 
 /// A download of a hosted backup, which costs what its restore costs and
-/// is consented to as a restore is ([`RestoreBackupRequest`]): a request
-/// signed with the account key signs `download_backup` with the billing
-/// key, a website session sends the charge its page showed.
+/// is consented to as a restore is ([`RestoreBackupRequest`]), with the
+/// charge it accepted; an older `ghost` signs `download_backup` with the
+/// billing key instead.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DownloadBackupRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billing_authorization: Option<BillingAuthorization>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted_charge: Option<AcceptedCharge>,
@@ -8749,10 +8752,11 @@ pub struct BillingAuthorization {
     pub signature: String,
 }
 
-/// The charge of a paid backup operation as a website session accepted it:
-/// the pricing revision and the most it costs, as the page showed them. The
-/// backend refuses the operation when the prices changed since or the
-/// operation costs more, and records the session's consent with the charge.
+/// The charge of a paid backup operation as the request accepted it: the
+/// pricing revision and the most it costs, as they were shown. The backend
+/// refuses the operation when the prices changed since or the operation
+/// costs more, and records the consent with the charge: the account key
+/// that signed the request, or the website session.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AcceptedCharge {

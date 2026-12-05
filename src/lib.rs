@@ -45,10 +45,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use clap::{Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand, ValueEnum};
 use ghostrack_client_api::{
-    account_auth::{
-        BackupBillingAuthorizationInput, SeedMigrationInput,
-        canonical_backup_billing_authorization, canonical_seed_migration,
-    },
+    account_auth::{SeedMigrationInput, canonical_seed_migration},
     api::{
         AccountDeposits, AccountHistory, AccountSlaCredits, ActivateAccount, AddIpAddresses,
         AddPrivateRenter, AddTicketMessage, ApproveHostAgentUpdate, AuthorizeBackupRestore,
@@ -86,23 +83,22 @@ use ghostrack_client_api::{
     },
     hypervisor::{GuestInitializationStatus, HostMode, PowerState, RestartPolicy},
     website::{
-        AccessResetState, AccountActivationTerms, AccountAuthKeyView, AccountBackupListQuery,
-        AccountBalanceView, AccountGithubView, AccountProjectionView, AccountView,
-        ActivateAccountRequest, ActiveSessionView, AddCloudIpAddressesRequest,
+        AcceptedCharge, AccessResetState, AccountActivationTerms, AccountAuthKeyView,
+        AccountBackupListQuery, AccountBalanceView, AccountGithubView, AccountProjectionView,
+        AccountView, ActivateAccountRequest, ActiveSessionView, AddCloudIpAddressesRequest,
         AddPrivateRenterRequest, AddSupportTicketMessageRequest, AgentUpdateAttemptRequest,
         AgentUpdateAttemptView, AgentUpdatePolicy, AgentUpdateSequenceHostPhase,
         AgentUpdateSequenceView, AgentUpdateState, AgentUpdateWindow, ApproveAgentUpdateRequest,
         AuthorizeBackupRestoreRequest, BACKUP_DOWNLOAD_RENEWAL, BackupDestinationFilter,
         BackupDestinationKind, BackupDownloadView, BackupPricingView, BackupScheduleFrequency,
         BackupScheduleRuleInput, BackupScheduleRuleView, BackupScheduleView, BackupSort,
-        BackupStateFilter, BackupView, BillingAuthorization, ChangeGatewayRequest, CloneHost,
-        CloudIpAddressInput, CloudIpAddressView, CloudIpPoolScope, CloudIpPoolView,
-        ContainerEnvVar, ContainerImageView, ContainerLogView, CreateBackupRequest,
-        CreateCloudIpPoolRequest, CreateContainerRequest, CreateHostEnrollmentTokenRequest,
-        CreateInstanceRequest, CreateInstanceSnapshotRequest, CreateProviderPayoutRequest,
-        CreateSupportTicketRequest, DeclareHostEmergencyRequest, DepositLookupView, DiskChoice,
-        DownloadBackupRequest, GatewayTier, GatewayTrafficView, GithubUnlinked,
-        HandOverCloudIpPoolRequest, HostAgentUpdateView, HostBackupRecoveryView,
+        BackupStateFilter, BackupView, ChangeGatewayRequest, CloneHost, CloudIpAddressInput,
+        CloudIpAddressView, CloudIpPoolScope, CloudIpPoolView, ContainerEnvVar, ContainerImageView,
+        ContainerLogView, CreateBackupRequest, CreateCloudIpPoolRequest, CreateContainerRequest,
+        CreateHostEnrollmentTokenRequest, CreateInstanceRequest, CreateInstanceSnapshotRequest,
+        CreateProviderPayoutRequest, CreateSupportTicketRequest, DeclareHostEmergencyRequest,
+        DepositLookupView, DiskChoice, DownloadBackupRequest, GatewayTier, GatewayTrafficView,
+        GithubUnlinked, HandOverCloudIpPoolRequest, HostAgentUpdateView, HostBackupRecoveryView,
         HostEnrollmentToken, HostModeFilter, HostPrivacyView, HttpProxyEntry, HttpProxyEntryView,
         HttpProxyProtocol, HttpProxyView, ImageView, InstanceConsoleLogView, InstanceEgressLevel,
         InstanceKind, InstanceListQuery, InstanceMeshView, InstanceMovePreview,
@@ -6546,6 +6542,10 @@ fn readable_sections(command: &Command, output: &Value, terminal: Terminal) -> O
         }
     ) {
         let mut fields = output.as_object()?.clone();
+        // A platform app's account has no deposit memo (item 383): no line.
+        if fields.get("deposit_memo").and_then(Value::as_str) == Some("") {
+            fields.remove("deposit_memo");
+        }
         if let Some(github) = fields.get("github").filter(|github| !github.is_null()) {
             let github: AccountGithubView = serde_json::from_value(github.clone()).ok()?;
             fields.insert("github".to_owned(), json!(github_line(&github)));
@@ -10493,20 +10493,16 @@ async fn execute_instance(
             } else if let Some(backup_id) = args.backup {
                 let backup: BackupView = api.read(&GetBackup { backup_id }, "").await?;
                 ensure_backup_available(&backup, "used to create an instance")?;
-                let (authorization, recovery) = backup_restore_credentials(
-                    cli,
-                    &backup,
-                    &key.key,
-                    args.mutation.idempotency.has_key(),
-                )?;
+                let (accepted_charge, recovery) =
+                    backup_restore_credentials(cli, &backup, args.mutation.idempotency.has_key())?;
                 let supports_key_rewrap = backup.restore_key_rewrap_required && recovery.is_some();
                 restore_recovery = recovery;
                 selected_backup = Some(backup);
                 Some(InstanceSource::Backup {
                     supports_key_rewrap,
                     backup_id,
-                    billing_authorization: Some(authorization),
-                    accepted_charge: None,
+                    billing_authorization: None,
+                    accepted_charge: Some(accepted_charge),
                 })
             } else if let Some(clone) = &args.clone {
                 Some(InstanceSource::Instance {
@@ -11911,10 +11907,6 @@ async fn execute_backup(cli: &Cli, api: &ApiClient, command: &BackupCommand) -> 
             let instance_id = resolve_instance(api, &args.instance_id, InstanceUse::Change).await?;
             let mut key = retried_by_id(args.mutation.key(), &args.instance_id, instance_id);
             let seed = load_account_seed(cli)?;
-            let destination = match args.destination {
-                BackupDestinationArg::Hosted => "gigahost_s3",
-                BackupDestinationArg::Local => "local",
-            };
             let BackupCreationTerms {
                 pricing_revision,
                 maximum_charge_microusd,
@@ -11940,33 +11932,24 @@ async fn execute_backup(cli: &Cli, api: &ApiClient, command: &BackupCommand) -> 
             } else {
                 backup_creation_terms(api, instance_id, args.destination).await?
             };
-            // The signed prices are part of the request body, so an exact
-            // retry must sign the same ones even if prices changed since.
+            // The accepted prices are part of the signed request body, so an
+            // exact retry must send the same ones even if prices changed since.
             if args.mutation.browser_intent.is_none() {
                 let _ = write!(
                     key.retry,
                     " --pricing-revision {pricing_revision} --maximum-charge-microusd {maximum_charge_microusd}"
                 );
             }
-            let billing_authorization = backup_billing_authorization(
-                &seed,
-                &BackupBillingAuthorizationInput {
-                    operation: "create_backup",
-                    instance_id,
-                    backup_id: None,
-                    destination,
-                    pricing_revision,
-                    maximum_charge_microusd,
-                    idempotency_key: &key.key,
-                },
-            )?;
             let request = CreateBackupRequest {
                 destination: args.destination.into(),
                 recipient_public_key: Some(
                     URL_SAFE_NO_PAD.encode(keys::recovery_key_pair(&seed)?.public_key),
                 ),
-                billing_authorization: Some(billing_authorization),
-                accepted_charge: None,
+                billing_authorization: None,
+                accepted_charge: Some(AcceptedCharge {
+                    pricing_revision,
+                    maximum_charge_microusd,
+                }),
             };
             if !cli.globals.compact {
                 notice(&quote);
@@ -12471,7 +12454,7 @@ async fn download_backup(cli: &Cli, api: &ApiClient, args: &DownloadBackupArgs) 
             // The renter paid for the backup's link, here or on the
             // website: it is used while it works (item 285).
             Some(working) => (working, false),
-            None => buy_download_link(cli, api, args, &backup).await?,
+            None => buy_download_link(api, args, &backup).await?,
         };
         if !charged && !cli.globals.compact {
             notice(&format!(
@@ -12548,11 +12531,10 @@ fn saved_download_link(link: &BackupDownloadView) -> backup_file::SavedLink {
 }
 
 /// A new download link of `backup`, bought with the renter's consent to
-/// its charge and signed with the billing key, and whether it was charged:
+/// its charge, and whether it was charged:
 /// a link bought meanwhile (`download_link_active`) is read from the
 /// backup and used instead.
 async fn buy_download_link(
-    cli: &Cli,
     api: &ApiClient,
     args: &DownloadBackupArgs,
     backup: &BackupView,
@@ -12586,25 +12568,15 @@ async fn buy_download_link(
         bail!("Nothing was downloaded or charged.");
     }
     let key = args.idempotency.key();
-    let seed = load_account_seed(cli)?;
-    let billing_authorization = backup_billing_authorization(
-        &seed,
-        &BackupBillingAuthorizationInput {
-            operation: "download_backup",
-            instance_id: backup.instance_id,
-            backup_id: Some(backup_id),
-            destination: "gigahost_s3",
-            pricing_revision: backup.restore_pricing_revision,
-            maximum_charge_microusd: charge,
-            idempotency_key: &key.key,
-        },
-    )?;
     let bought = api
         .write_retryable(
             &DownloadBackup { backup_id },
             &DownloadBackupRequest {
-                billing_authorization: Some(billing_authorization),
-                accepted_charge: None,
+                billing_authorization: None,
+                accepted_charge: Some(AcceptedCharge {
+                    pricing_revision: backup.restore_pricing_revision,
+                    maximum_charge_microusd: charge,
+                }),
             },
             &key,
         )
@@ -12688,8 +12660,7 @@ async fn restore_backup(cli: &Cli, api: &ApiClient, args: &RestoreBackupArgs) ->
     }
     let key = args.mutation.key();
     let retry = args.mutation.idempotency.has_key();
-    let (billing_authorization, restore_recovery) =
-        backup_restore_credentials(cli, &backup, &key.key, retry)?;
+    let (accepted_charge, restore_recovery) = backup_restore_credentials(cli, &backup, retry)?;
     if !cli.globals.compact
         && let Some(quote) = restore_quote(&backup, Terminal::stderr().colors)
     {
@@ -12704,8 +12675,8 @@ async fn restore_backup(cli: &Cli, api: &ApiClient, args: &RestoreBackupArgs) ->
             &RestoreBackupRequest {
                 supports_key_rewrap: backup.restore_key_rewrap_required
                     && restore_recovery.is_some(),
-                billing_authorization: Some(billing_authorization),
-                accepted_charge: None,
+                billing_authorization: None,
+                accepted_charge: Some(accepted_charge),
                 accept_forced_backup: forced.is_some(),
             },
             &key,
@@ -12990,12 +12961,13 @@ fn backup_recovery_key(cli: &Cli, backup: &BackupView) -> Result<keys::RecoveryK
     Ok(recovery)
 }
 
+/// The restore charge `backup`'s restore accepts, and the recovery key that
+/// a hosted restore or a key rewrap needs.
 fn backup_restore_credentials(
     cli: &Cli,
     backup: &BackupView,
-    restore_idempotency_key: &str,
     retry: bool,
-) -> Result<(BillingAuthorization, Option<keys::RecoveryKeyPair>)> {
+) -> Result<(AcceptedCharge, Option<keys::RecoveryKeyPair>)> {
     let recovery = if backup.destination == BackupDestinationKind::GigahostS3
         || backup.restore_key_rewrap_required
     {
@@ -13012,48 +12984,23 @@ fn backup_restore_credentials(
     let processed_bytes = backup
         .size_bytes
         .context("backup is missing its immutable artifact size")?;
-    let destination = match backup.destination {
-        BackupDestinationKind::GigahostS3 => "gigahost_s3",
-        BackupDestinationKind::Local => "local",
-        BackupDestinationKind::Unknown => refuse!(
+    if backup.destination == BackupDestinationKind::Unknown {
+        refuse!(
             "invalid_request",
             "backup {} is kept in a place this release of ghost does not know; update ghost to restore it",
             backup.backup_id
-        ),
-    };
-    let pricing_revision = backup.restore_pricing_revision;
-    let price_microusd_per_gib = backup.restore_charge_microusd_per_gib;
-    let (_, maximum_charge_microusd) = backup_byte_charge(processed_bytes, price_microusd_per_gib)
-        .context("backup restore charge overflow")?;
-    let seed = load_account_seed(cli)?;
-    let billing_authorization = backup_billing_authorization(
-        &seed,
-        &BackupBillingAuthorizationInput {
-            operation: "restore_backup",
-            instance_id: backup.instance_id,
-            backup_id: Some(backup.backup_id),
-            destination,
-            pricing_revision,
+        );
+    }
+    let (_, maximum_charge_microusd) =
+        backup_byte_charge(processed_bytes, backup.restore_charge_microusd_per_gib)
+            .context("backup restore charge overflow")?;
+    Ok((
+        AcceptedCharge {
+            pricing_revision: backup.restore_pricing_revision,
             maximum_charge_microusd,
-            idempotency_key: restore_idempotency_key,
         },
-    )?;
-    Ok((billing_authorization, recovery))
-}
-
-/// The account's signed consent to `input`: one backup operation charging
-/// at most its maximum at its pricing revision.
-fn backup_billing_authorization(
-    seed: &[u8; 32],
-    input: &BackupBillingAuthorizationInput<'_>,
-) -> Result<BillingAuthorization> {
-    let signature =
-        keys::sign_billing_authorization(seed, &canonical_backup_billing_authorization(input))?;
-    Ok(BillingAuthorization {
-        pricing_revision: input.pricing_revision,
-        maximum_charge_microusd: input.maximum_charge_microusd,
-        signature: URL_SAFE_NO_PAD.encode(signature.to_bytes()),
-    })
+        recovery,
+    ))
 }
 
 struct RestoreAuthorization<'a> {
@@ -17985,42 +17932,6 @@ mod tests {
         );
     }
 
-    /// The authorization carries the limits it signed, and the account's
-    /// billing key verifies it over the canonical message.
-    #[test]
-    fn a_backup_billing_authorization_signs_what_it_carries() {
-        let seed = [9_u8; 32];
-        let input = BackupBillingAuthorizationInput {
-            operation: "restore_backup",
-            instance_id: Uuid::now_v7(),
-            backup_id: Some(Uuid::now_v7()),
-            destination: "local",
-            pricing_revision: 7,
-            maximum_charge_microusd: 1_234,
-            idempotency_key: "restore-key-0001",
-        };
-        let authorization = backup_billing_authorization(&seed, &input).unwrap();
-        assert_eq!(authorization.pricing_revision, 7);
-        assert_eq!(authorization.maximum_charge_microusd, 1_234);
-        let public_key: [u8; 32] = URL_SAFE_NO_PAD
-            .decode(keys::key_summary(&seed).unwrap().billing_verifying_key)
-            .unwrap()
-            .try_into()
-            .unwrap();
-        let signature: [u8; 64] = URL_SAFE_NO_PAD
-            .decode(&authorization.signature)
-            .unwrap()
-            .try_into()
-            .unwrap();
-        ed25519_dalek::VerifyingKey::from_bytes(&public_key)
-            .unwrap()
-            .verify_strict(
-                &canonical_backup_billing_authorization(&input),
-                &ed25519_dalek::Signature::from_bytes(&signature),
-            )
-            .expect("the billing key signed the canonical message");
-    }
-
     #[test]
     fn offering_filters_become_the_catalog_query() {
         // Parsed from the command line, so the query is checked as typed and
@@ -19703,6 +19614,11 @@ mod tests {
                 let body: Value = serde_json::from_slice(&writes[0].1).unwrap();
                 let body = if restore { &body } else { &body["source"] };
                 assert!(body.get("supports_key_rewrap").is_none());
+                // The signed request accepts the charge; no billing key
+                // signs it (item 383).
+                assert!(body.get("billing_authorization").is_none(), "{body}");
+                assert_eq!(body["accepted_charge"]["pricing_revision"], 1, "{body}");
+                assert!(body["accepted_charge"]["maximum_charge_microusd"].as_u64() > Some(0));
                 if step == Some(JobStepState::Pending) {
                     assert_eq!(writes.len(), 2);
                     assert!(writes[1].0.contains(&format!(
@@ -20396,6 +20312,13 @@ mod tests {
         for part in ["website_password", "created_at", "expires_at", "2027-01-10"] {
             assert!(shown.contains(part), "{shown}");
         }
+        assert!(shown.contains("memo000000000001"), "{shown}");
+        // A platform app's account has no deposit memo (item 383): no line.
+        let mut platform = account.clone();
+        platform["deposit_memo"] = json!("");
+        let shown = render_result(&cli, &platform, Terminal::plain());
+        assert!(!shown.contains("deposit_memo"), "{shown}");
+        assert!(shown.contains("gh-abcdefgh"), "{shown}");
         let sessions = json!([{
             "session_id": Uuid::nil(),
             "created_at": "2026-10-12T10:00:00Z",
@@ -26390,7 +26313,7 @@ mod tests {
         let key = format!(
             "the key hosted backup {backup_id} was encrypted for (recipient key fingerprint b3RoZXIgc2VlZA)"
         );
-        let error = backup_restore_credentials(&restore(&[]), &backup, "restore-key-0001", false)
+        let error = backup_restore_credentials(&restore(&[]), &backup, false)
             .err()
             .unwrap();
         assert_eq!(
@@ -26401,10 +26324,9 @@ mod tests {
         );
         assert_eq!(error_output(&error)["error"]["code"], RECOVERY_KEY_MISMATCH);
         let recovery = ["--recovery-seed-file", older.to_str().unwrap()];
-        let error =
-            backup_restore_credentials(&restore(&recovery), &backup, "restore-key-0001", false)
-                .err()
-                .unwrap();
+        let error = backup_restore_credentials(&restore(&recovery), &backup, false)
+            .err()
+            .unwrap();
         assert_eq!(
             error.to_string(),
             format!(
@@ -27431,6 +27353,14 @@ mod tests {
             received[6].1, received[7].1,
             "the retried body is identical"
         );
+        // The signed request accepts the charge it was shown; no billing key
+        // signs it (item 383).
+        let body: Value = serde_json::from_slice(&received[7].1).unwrap();
+        assert!(body.get("billing_authorization").is_none(), "{body}");
+        assert_eq!(
+            body["accepted_charge"],
+            json!({"pricing_revision": 7, "maximum_charge_microusd": 1000})
+        );
     }
 
     #[tokio::test]
@@ -27565,10 +27495,11 @@ mod tests {
         keys::import_seed(path, &[7_u8; 32], false).unwrap();
     }
 
-    /// `ghost backup download` shows the charge, signs it with the billing
-    /// key, fetches the file with the link it was charged for, resuming
-    /// after a cut, checks it, and saves the key file beside it; the link
-    /// it kept while it ran goes.
+    /// `ghost backup download` shows the charge, accepts it in the signed
+    /// request without the billing key's signature (item 383), fetches the
+    /// file with the link it was charged for, resuming after a cut, checks
+    /// it, and saves the key file beside it; the link it kept while it ran
+    /// goes.
     #[tokio::test]
     async fn a_hosted_backup_downloads_with_its_key_file_beside_it() {
         let directory = tempfile::tempdir().unwrap();
@@ -27610,11 +27541,11 @@ mod tests {
             ]
         );
         let body: Value = serde_json::from_slice(&received.lock().unwrap()[1].1).unwrap();
-        let authorization = &body["billing_authorization"];
-        assert_eq!(authorization["pricing_revision"], 1);
         let (_, charge) = backup_byte_charge(container.len() as u64, 10_000).unwrap();
-        assert_eq!(authorization["maximum_charge_microusd"], json!(charge));
-        assert_eq!(body["accepted_charge"], Value::Null);
+        assert_eq!(
+            body,
+            json!({"accepted_charge": {"pricing_revision": 1, "maximum_charge_microusd": charge}})
+        );
         assert_eq!(fs::read(&file).unwrap(), container);
         let key_file = directory.path().join("web.ghb.key.json");
         let saved: ghostrack_client_api::website::BackupKeyFile =
