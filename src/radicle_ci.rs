@@ -14,7 +14,7 @@
 //! upload outside the run's directory. A node checks each CID it receives,
 //! so a file changed after the scan is refused, never published.
 // Off Unix the commands only refuse to run.
-#![cfg_attr(not(unix), allow(dead_code))]
+#![cfg_attr(not(unix), allow(dead_code, clippy::unused_async))]
 
 use std::path::PathBuf;
 #[cfg(unix)]
