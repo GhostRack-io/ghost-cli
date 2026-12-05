@@ -76,8 +76,18 @@ struct PublicationReceipt {
     root_path: String,
 }
 
+/// A location's `202` to an upload sent with `Prefer: respond-async`: it
+/// holds the generation and publishes it on its own.
+#[derive(Deserialize)]
+struct AcceptedReceipt {
+    generation_id: Uuid,
+    state: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 enum Sent {
     Published,
+    Accepted,
     Rejected(StatusCode),
     // The account's other uploads are in progress: retry after this long.
     Busy(Duration),
@@ -161,8 +171,15 @@ impl Archive {
 
     /// Send the archive with `grant`, the generation's upload grant (no
     /// account key: a builder has the grant alone), with the same retries
-    /// as [`Archive::upload`] while the grant is valid.
-    pub async fn send_with(&self, client: &Client, grant: &Grant) -> Result<Uuid> {
+    /// as [`Archive::upload`] while the grant is valid. With `accepted`,
+    /// the location may answer once it holds the archive: the second value
+    /// says whether it did, before publishing.
+    pub async fn send_with(
+        &self,
+        client: &Client,
+        grant: &Grant,
+        accepted: bool,
+    ) -> Result<(Uuid, bool)> {
         let url = https_url(&grant.url)?;
         let generation = url
             .path()
@@ -172,8 +189,9 @@ impl Archive {
         let mut retries = Retries::new(Instant::now());
         loop {
             let mut busy = None;
-            match self.send(client, generation, grant).await? {
-                Sent::Published => return Ok(generation),
+            match self.send(client, generation, grant, accepted).await? {
+                Sent::Published => return Ok((generation, false)),
+                Sent::Accepted => return Ok((generation, true)),
                 Sent::Busy(wait) => busy = Some(wait),
                 Sent::Rejected(status) => ensure!(
                     status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT,
@@ -203,8 +221,8 @@ impl Archive {
                 Ok(value) => {
                     let grant: Grant =
                         serde_json::from_value(value).context("invalid Nix upload grant")?;
-                    match self.send(client, generation, &grant).await? {
-                        Sent::Published => return Ok(()),
+                    match self.send(client, generation, &grant, false).await? {
+                        Sent::Published | Sent::Accepted => return Ok(()),
                         Sent::Busy(wait) => busy = Some(wait),
                         Sent::Rejected(status) => ensure!(
                             status.is_server_error()
@@ -235,7 +253,13 @@ impl Archive {
         }
     }
 
-    async fn send(&self, client: &Client, generation: Uuid, grant: &Grant) -> Result<Sent> {
+    async fn send(
+        &self,
+        client: &Client,
+        generation: Uuid,
+        grant: &Grant,
+        accepted: bool,
+    ) -> Result<Sent> {
         let url = https_url(&grant.url)?;
         ensure!(
             url.path() == format!("/v1/nix/uploads/{generation}"),
@@ -247,10 +271,7 @@ impl Archive {
         if grant.expires_at <= chrono::Utc::now().timestamp().unsigned_abs() {
             return Ok(Sent::Unknown);
         }
-        let response = client
-            .put(url)
-            .bearer_auth(grant.token.as_str())
-            .header(header::CONTENT_LENGTH, length)
+        let response = put_request(client, url, grant, length, accepted)
             .body(reqwest::Body::wrap_stream(ReaderStream::new(file)))
             .timeout(PUT_TIMEOUT)
             .send()
@@ -262,7 +283,7 @@ impl Archive {
         if status == StatusCode::TOO_MANY_REQUESTS {
             return Ok(Sent::Busy(retry_after(response.headers())));
         }
-        if status != StatusCode::OK {
+        if !answers(status, accepted) {
             return Ok(Sent::Rejected(status));
         }
         let mut body = Vec::new();
@@ -275,16 +296,53 @@ impl Archive {
                 _ => return Ok(Sent::Unknown),
             }
         }
-        let Some(receipt) = serde_json::from_slice::<PublicationReceipt>(&body).ok() else {
-            return Ok(Sent::Unknown);
+        Ok(received(status, &body, generation, &self.root))
+    }
+}
+
+/// The upload's `PUT`: with `accepted`, it prefers `202` once the location
+/// holds the archive.
+fn put_request(
+    client: &Client,
+    url: reqwest::Url,
+    grant: &Grant,
+    length: u64,
+    accepted: bool,
+) -> reqwest::RequestBuilder {
+    let request = client
+        .put(url)
+        .bearer_auth(grant.token.as_str())
+        .header(header::CONTENT_LENGTH, length);
+    if accepted {
+        request.header("prefer", "respond-async")
+    } else {
+        request
+    }
+}
+
+/// Whether `status` is an answer to read: `200`, and `202` only when the
+/// upload preferred it.
+fn answers(status: StatusCode, accepted: bool) -> bool {
+    status == StatusCode::OK || (accepted && status == StatusCode::ACCEPTED)
+}
+
+/// What an answer's body says about the generation. A location that
+/// answered at once and published since keeps the connection moving with
+/// spaces before its receipt, which JSON skips.
+fn received(status: StatusCode, body: &[u8], generation: Uuid, root: &str) -> Sent {
+    if status == StatusCode::ACCEPTED {
+        return match serde_json::from_slice::<AcceptedReceipt>(body) {
+            Ok(receipt) if receipt.generation_id == generation && receipt.state == "accepted" => {
+                Sent::Accepted
+            }
+            _ => Sent::Unknown,
         };
-        Ok(
-            if receipt.generation_id == generation && receipt.root_path == self.root {
-                Sent::Published
-            } else {
-                Sent::Unknown
-            },
-        )
+    }
+    match serde_json::from_slice::<PublicationReceipt>(body) {
+        Ok(receipt) if receipt.generation_id == generation && receipt.root_path == root => {
+            Sent::Published
+        }
+        _ => Sent::Unknown,
     }
 }
 
@@ -1012,6 +1070,61 @@ pub(super) mod tests {
         assert_eq!(retries.after(busy, late), Some(Duration::from_secs(1)));
         assert_eq!(retries.after(None, late), Some(Duration::from_secs(2)));
         assert_eq!(retries.after(None, late), None);
+    }
+
+    #[test]
+    fn an_accepted_upload_prefers_202_and_takes_it() -> Result<()> {
+        let generation = Uuid::new_v4();
+        let root = "/nix/store/00000000000000000000000000000000-root";
+        let grant = Grant {
+            url: format!("https://cache.example/v1/nix/uploads/{generation}"),
+            token: Zeroizing::new("token".into()),
+            expires_at: u64::MAX,
+        };
+        let client = Client::new();
+        let url = https_url(&grant.url)?;
+        let preferred = put_request(&client, url.clone(), &grant, 9, true).build()?;
+        assert_eq!(preferred.headers()["prefer"], "respond-async");
+        let plain = put_request(&client, url, &grant, 9, false).build()?;
+        assert!(!plain.headers().contains_key("prefer"));
+
+        // A 202 counts only when the upload preferred it.
+        assert!(answers(StatusCode::ACCEPTED, true));
+        assert!(!answers(StatusCode::ACCEPTED, false));
+        assert!(answers(StatusCode::OK, false));
+        let accepted =
+            serde_json::json!({"generation_id": generation, "state": "accepted"}).to_string();
+        assert_eq!(
+            received(StatusCode::ACCEPTED, accepted.as_bytes(), generation, root),
+            Sent::Accepted
+        );
+        let other =
+            serde_json::json!({"generation_id": Uuid::new_v4(), "state": "accepted"}).to_string();
+        assert_eq!(
+            received(StatusCode::ACCEPTED, other.as_bytes(), generation, root),
+            Sent::Unknown
+        );
+
+        // A kept-alive answer's spaces come before the receipt.
+        let receipt = format!(
+            "   {}",
+            serde_json::json!({"generation_id": generation, "root_path": root, "account_id": Uuid::nil()})
+        );
+        assert_eq!(
+            received(StatusCode::OK, receipt.as_bytes(), generation, root),
+            Sent::Published
+        );
+        // A failure there leaves the outcome unknown.
+        assert_eq!(
+            received(
+                StatusCode::OK,
+                b"     {\"code\":\"invalid_archive\"}",
+                generation,
+                root
+            ),
+            Sent::Unknown
+        );
+        Ok(())
     }
 
     #[test]

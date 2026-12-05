@@ -68,6 +68,9 @@ pub(crate) enum BuilderCommand {
         /// JSON file with the generation's upload grant.
         #[arg(long)]
         grant_file: PathBuf,
+        /// Done once the location holds the generation, before it publishes.
+        #[arg(long)]
+        accepted: bool,
     },
 }
 
@@ -93,7 +96,8 @@ pub(crate) async fn execute(command: &BuilderCommand) -> Result<Value> {
         BuilderCommand::Send {
             archive,
             grant_file,
-        } => send(archive, grant_file).await,
+            accepted,
+        } => send(archive, grant_file, *accepted).await,
     }
 }
 
@@ -391,7 +395,7 @@ fn listed_commit(listing: &str, wanted: &[String]) -> Option<String> {
         .filter(|commit| flake_ref::is_commit(commit))
 }
 
-async fn send(directory: &Path, grant_file: &Path) -> Result<Value> {
+async fn send(directory: &Path, grant_file: &Path, accepted: bool) -> Result<Value> {
     let grant: Grant = serde_json::from_slice(
         &tokio::fs::read(grant_file)
             .await
@@ -399,8 +403,13 @@ async fn send(directory: &Path, grant_file: &Path) -> Result<Value> {
     )
     .context("invalid Nix upload grant")?;
     let archive = Archive::open(directory)?;
-    let generation = archive.send_with(&client()?, &grant).await?;
-    Ok(json!({"generation_id": generation, "root_path": archive.figures().root_path}))
+    let (generation, held) = archive.send_with(&client()?, &grant, accepted).await?;
+    let root_path = archive.figures().root_path;
+    Ok(if held {
+        json!({"generation_id": generation, "root_path": root_path, "state": "accepted"})
+    } else {
+        json!({"generation_id": generation, "root_path": root_path})
+    })
 }
 
 #[cfg(test)]
@@ -413,6 +422,26 @@ mod tests {
     struct Probe {
         #[command(subcommand)]
         command: BuilderCommand,
+    }
+
+    #[test]
+    fn send_takes_accepted_as_the_runner_calls_it() {
+        for (extra, wanted) in [(None, false), (Some("--accepted"), true)] {
+            let mut args = vec![
+                "builder",
+                "send",
+                "--archive",
+                "/home/ci/builds/b/out",
+                "--grant-file",
+                "/home/ci/builds/b/grant.json",
+            ];
+            args.extend(extra);
+            let parsed = Probe::try_parse_from(args).unwrap();
+            assert!(matches!(
+                parsed.command,
+                BuilderCommand::Send { accepted, .. } if accepted == wanted
+            ));
+        }
     }
 
     #[test]
