@@ -10513,13 +10513,7 @@ async fn execute_instance(
                 None
             };
             let offering = if show_progress {
-                // A backup's kind is its instance's, which its view does not
-                // tell: the backend checks the offering takes it.
-                let kind = if container.is_some() {
-                    Some(InstanceKind::Container)
-                } else {
-                    (args.image.is_some() || args.clone.is_some()).then_some(InstanceKind::Vm)
-                };
+                let kind = quoted_kind(container.is_some(), args.image.is_some());
                 quote_offering(
                     api,
                     &args.offering,
@@ -16246,6 +16240,18 @@ fn parse_stock_image(value: &str) -> Result<String, String> {
             "must be a stock image's slug, such as debian-13, from `ghost catalog container-images`: lowercase letters, digits, . and -, of at most {} bytes",
             ghostrack_client_api::website::MAXIMUM_STOCK_IMAGE_SLUG_BYTES
         ))
+    }
+}
+
+/// The kind a creation is checked against the offering as before it is
+/// sent: a container's or an image's. A backup's or a clone's kind is its
+/// source instance's, which the request does not tell: the backend checks
+/// the offering takes it.
+fn quoted_kind(container: bool, image: bool) -> Option<InstanceKind> {
+    if container {
+        Some(InstanceKind::Container)
+    } else {
+        image.then_some(InstanceKind::Vm)
     }
 }
 
@@ -30425,6 +30431,11 @@ mod tests {
                 .unwrap()
                 .starts_with("Installing the 2 SSH keys saved")
         );
+        // A container or an image is checked as its kind; a backup or a
+        // clone (of a VM or a container instance) is left to the backend.
+        assert_eq!(quoted_kind(true, false), Some(InstanceKind::Container));
+        assert_eq!(quoted_kind(false, true), Some(InstanceKind::Vm));
+        assert_eq!(quoted_kind(false, false), None);
         // An offering is rented as the kinds it lists; one of before as a VM.
         let mut offering = listed_offering(HostMode::CloudRouted);
         assert!(check_kind(&offering, InstanceKind::Vm).is_ok());
