@@ -1074,7 +1074,7 @@ pub(super) mod tests {
 
     #[test]
     fn an_accepted_upload_prefers_202_and_takes_it() -> Result<()> {
-        let generation = Uuid::new_v4();
+        let generation = Uuid::now_v7();
         let root = "/nix/store/00000000000000000000000000000000-root";
         let grant = Grant {
             url: format!("https://cache.example/v1/nix/uploads/{generation}"),
@@ -1099,7 +1099,7 @@ pub(super) mod tests {
             Sent::Accepted
         );
         let other =
-            serde_json::json!({"generation_id": Uuid::new_v4(), "state": "accepted"}).to_string();
+            serde_json::json!({"generation_id": Uuid::now_v7(), "state": "accepted"}).to_string();
         assert_eq!(
             received(StatusCode::ACCEPTED, other.as_bytes(), generation, root),
             Sent::Unknown
