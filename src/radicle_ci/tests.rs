@@ -10,6 +10,12 @@ use super::*;
 const FIXTURE: &str =
     include_str!("../../crates/artifact-cid/tests/fixtures/rad-artifact-0.23.3.txt");
 
+/// A temporary directory with no symlink above it: the walk refuses one,
+/// and macOS keeps its temporary directories under `/var`, a symlink.
+fn tempdir() -> tempfile::TempDir {
+    tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
+}
+
 fn write(root: &Path, name: &str, bytes: &[u8]) {
     let path = root.join(name);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -65,7 +71,7 @@ fn manifest(entries: &[(&str, &str)]) -> Vec<Declared> {
 
 #[test]
 fn scan_computes_upstreams_cids_and_skips_symlinks_inside_collections() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     golden_inputs(dir.path());
     let expected = expected();
     let declared: Vec<(&str, &str)> = expected.iter().map(|(path, _)| (*path, *path)).collect();
@@ -103,7 +109,7 @@ fn scan_computes_upstreams_cids_and_skips_symlinks_inside_collections() {
 
 #[test]
 fn symlinks_are_refused_at_the_top_and_above() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     write(dir.path(), "src/real/tool", b"tool");
     let outside = dir.path().join("outside");
     write(&outside, "secret", b"secret");
@@ -164,7 +170,7 @@ fn symlinks_are_refused_at_the_top_and_above() {
 
 #[test]
 fn past_a_limit_only_sizes_are_listed() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     write(dir.path(), "a.bin", &[1; 100]);
     write(dir.path(), "b.bin", &[2; 100]);
     let declared = manifest(&[("a", "a.bin"), ("b", "b.bin")]);
@@ -185,7 +191,7 @@ fn past_a_limit_only_sizes_are_listed() {
 
 #[test]
 fn a_directory_of_too_many_artifacts_is_refused_before_listing_them() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     for n in 0..=MAX_ARTIFACTS {
         write(dir.path(), &format!("{n:0>200}"), b"x");
     }
@@ -195,7 +201,7 @@ fn a_directory_of_too_many_artifacts_is_refused_before_listing_them() {
 
 #[test]
 fn a_collections_tar_is_what_tar_reads_and_as_long_as_computed() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let long = format!("{}/{}.txt", "d".repeat(80), "n".repeat(60));
     write(&dir.path().join("src/dist"), "a.txt", b"alpha");
     write(&dir.path().join("src/dist"), "sub/b.bin", &[7; 1000]);
@@ -413,7 +419,7 @@ fn source(dir: &Path) -> GrantFile {
 
 #[tokio::test]
 async fn publish_takes_the_nearest_node_and_passes_over_a_full_or_silent_one() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let grant = source(dir.path());
     let near_full = fake("near", 0, 507, "insufficient_storage");
     let far = fake("far", 150, 201, "");
@@ -466,7 +472,7 @@ async fn publish_takes_the_nearest_node_and_passes_over_a_full_or_silent_one() {
 
 #[tokio::test]
 async fn publish_waits_for_busy_nodes_and_takes_the_nearest_once_free() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let grant = source(dir.path());
     let near = fake("near", 0, 201, "");
     let far = fake("far", 150, 201, "");
@@ -484,7 +490,7 @@ async fn publish_waits_for_busy_nodes_and_takes_the_nearest_once_free() {
 
 #[tokio::test]
 async fn a_node_that_refuses_one_artifact_still_takes_the_next() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let grant = source(dir.path());
     let mut near = fake("near", 0, 201, "");
     near.too_large = Some(grant.artifacts[0].cid.clone());
@@ -505,7 +511,7 @@ async fn a_node_that_refuses_one_artifact_still_takes_the_next() {
 
 #[tokio::test]
 async fn busy_nodes_are_waited_for_until_the_deadline_only() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let mut grant = source(dir.path());
     grant.deadline = Some(chrono::Utc::now().timestamp());
     let busy = fake("busy", 0, 503, "busy");
@@ -519,7 +525,7 @@ async fn busy_nodes_are_waited_for_until_the_deadline_only() {
 
 #[tokio::test]
 async fn publish_fails_when_no_node_takes_an_artifact_or_it_changed() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let grant = source(dir.path());
     let full = fake("full", 0, 507, "insufficient_storage");
     let origins = vec![serve(full).await];
