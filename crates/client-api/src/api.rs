@@ -521,6 +521,20 @@ endpoints! {
     /// canaries (item 367): the platform's `image_refresh` account alone.
     RecordPlatformChecks = wallet POST "/api/mut/v1/image-refresh/platform-checks"
         (RecordPlatformChecksRequest) => PlatformChecksRecordedView;
+    /// What the refresh VM builds from (item 405): the platform's
+    /// `image_refresh` account alone.
+    GetImageRefreshCatalog = user GET "/v1/image-refresh/catalog"
+        => crate::website::ImageRefreshCatalogView;
+    /// Record a refresh run, publishing what passed its canary (item 405):
+    /// the platform's `image_refresh` account alone.
+    RecordImageRefreshRun = wallet POST "/api/mut/v1/image-refresh/runs"
+        (crate::website::RecordImageRefreshRunRequest)
+        => crate::website::ImageRefreshRunRecordedView;
+    /// Publish an approved run's native builder images into the builders
+    /// catalog (item 405): the platform's `image_refresh` account alone.
+    PublishRefreshBuilderImages = wallet POST "/api/mut/v1/image-refresh/builder-images"
+        (crate::website::PublishRefreshBuilderImagesRequest)
+        => crate::website::RefreshBuilderImagesView;
     /// Reset a VM's SSH access through cloud-init at its next boot, which the reset starts.
     ResetInstanceAccess { instance_id: Uuid } = wallet POST
         "/api/mut/v1/instances/{instance_id}/reset-access"

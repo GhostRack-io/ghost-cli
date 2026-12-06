@@ -360,6 +360,31 @@ enum ImageRefreshCommand {
         #[command(flatten)]
         idempotency: IdempotencyArgs,
     },
+    /// What the refresh builds from: the images with their builds, the
+    /// stock container images and the release key.
+    Catalog,
+    /// Record a run, publishing what passed its canary: the JSON of a
+    /// `RecordImageRefreshRun` request. The same run again answers its
+    /// outcome.
+    Record {
+        /// The request's JSON.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        #[command(flatten)]
+        idempotency: IdempotencyArgs,
+    },
+    /// Publish an approved run's native builder images into the builders
+    /// catalog: the image release's published JSON.
+    BuilderImages {
+        /// The run whose stock release the images were baked from.
+        #[arg(long)]
+        run_id: Uuid,
+        /// The image release's published JSON.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        #[command(flatten)]
+        idempotency: IdempotencyArgs,
+    },
 }
 
 #[derive(Subcommand)]
@@ -4194,6 +4219,44 @@ async fn execute_command(cli: &Cli) -> Result<Value> {
                     to_value(
                         api.write_retryable(
                             &ghostrack_client_api::api::RecordPlatformChecks,
+                            &request,
+                            &idempotency.key(),
+                        )
+                        .await?,
+                    )
+                }
+                ImageRefreshCommand::Catalog => to_value(
+                    api.read(&ghostrack_client_api::api::GetImageRefreshCatalog, "")
+                        .await?,
+                ),
+                ImageRefreshCommand::Record { file, idempotency } => {
+                    let request: ghostrack_client_api::website::RecordImageRefreshRunRequest =
+                        serde_json::from_str(&read_text_file(file)?)
+                            .with_context(|| format!("decode {}", file.display()))?;
+                    to_value(
+                        api.write_retryable(
+                            &ghostrack_client_api::api::RecordImageRefreshRun,
+                            &request,
+                            &idempotency.key(),
+                        )
+                        .await?,
+                    )
+                }
+                ImageRefreshCommand::BuilderImages {
+                    run_id,
+                    file,
+                    idempotency,
+                } => {
+                    let release: serde_json::Value = serde_json::from_str(&read_text_file(file)?)
+                        .with_context(|| format!("decode {}", file.display()))?;
+                    let request =
+                        ghostrack_client_api::website::PublishRefreshBuilderImagesRequest {
+                            run_id: *run_id,
+                            release,
+                        };
+                    to_value(
+                        api.write_retryable(
+                            &ghostrack_client_api::api::PublishRefreshBuilderImages,
                             &request,
                             &idempotency.key(),
                         )

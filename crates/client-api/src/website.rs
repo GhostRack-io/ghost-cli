@@ -10357,3 +10357,121 @@ pub struct PlatformChecksRecordedView {
     /// How many results the request carried, each now recorded.
     pub recorded: u32,
 }
+
+/// What the refresh VM builds from (`GetImageRefreshCatalog`, item 405):
+/// the images with their builds as the operator's catalog lists them, the
+/// stock container images and the release key. Only the platform's
+/// `image_refresh` account reads it.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ImageRefreshCatalogView {
+    pub generated_at: DateTime<Utc>,
+    /// Each image as the operator's `images` resource lists it:
+    /// `resource`, `resource_key`, `revision` and `values` with its builds.
+    pub images: Vec<serde_json::Value>,
+    pub container_default_images: Vec<StockImage>,
+    pub release_public_key_pem: String,
+}
+
+/// The most bytes of [`RecordImageRefreshRunRequest::images_json`].
+pub const IMAGE_REFRESH_IMAGES_JSON_BYTES: usize = 256 * 1024;
+
+/// A refresh run as the refresh VM ended it (`RecordImageRefreshRun`, item
+/// 405): only the platform's `image_refresh` account records one. A VM run
+/// whose canary `passed` publishes the build that run staged; a container
+/// run `tested` imports the release with each image whose canary failed
+/// kept as it was. Recorded once: the same run again answers its outcome.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordImageRefreshRunRequest {
+    /// The run's ID, a v7 UUID the VM made.
+    pub run_id: Uuid,
+    /// `vm` or `container`.
+    pub kind: String,
+    /// How the run ended on the VM: a VM run `passed`, `build_failed`,
+    /// `canary_failed`, `superseded` or `publish_failed`; a container run
+    /// `tested` or `build_failed`.
+    pub outcome: String,
+    #[serde(default)]
+    pub message: String,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: DateTime<Utc>,
+    /// A VM run's image slug.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x86_64_level: Option<u8>,
+    /// The label of the build a VM run started from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_label: Option<String>,
+    /// The label of the build a VM run staged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kernel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openssh: Option<String>,
+    /// A container run's release, `images-YYYYMMDD-N`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_release: Option<String>,
+    /// The hex SHA-256 of the release's `images.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_asset_sha256: Option<String>,
+    /// The release's `images.json`, at most
+    /// [`IMAGE_REFRESH_IMAGES_JSON_BYTES`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images_json: Option<String>,
+    /// The slugs of the release's images that differ from the stock list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<String>,
+    /// Each changed image's canary verdict, by slug.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub canary_images: std::collections::BTreeMap<String, ImageRefreshCanaryVerdict>,
+}
+
+/// One changed stock image's canary verdict
+/// ([`RecordImageRefreshRunRequest::canary_images`]).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageRefreshCanaryVerdict {
+    pub passed: bool,
+    #[serde(default)]
+    pub message: String,
+}
+
+/// A recorded refresh run ([`RecordImageRefreshRunRequest`]).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ImageRefreshRunRecordedView {
+    pub run_id: Uuid,
+    /// As the run is recorded: `published`, `imported`, `build_failed`,
+    /// `publish_failed`, `canary_failed` or `superseded`.
+    pub outcome: String,
+    pub message: String,
+    /// Whether the run's native builder images may be published: a
+    /// container run imported with every changed image past its canary.
+    #[serde(default)]
+    pub builder_approved: bool,
+}
+
+/// The native builder images baked from an approved run's stock release,
+/// pushed to the registry (`PublishRefreshBuilderImages`, item 405): only
+/// the platform's `image_refresh` account publishes them, into the
+/// builders catalog. The same run again answers its outcome.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublishRefreshBuilderImagesRequest {
+    pub run_id: Uuid,
+    /// The image release's published JSON, as the builders catalog
+    /// imports it.
+    pub release: serde_json::Value,
+}
+
+/// The builders catalog after [`PublishRefreshBuilderImagesRequest`].
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RefreshBuilderImagesView {
+    pub run_id: Uuid,
+    /// `published`, or `superseded` when the catalog holds a newer stock
+    /// release.
+    pub outcome: String,
+    /// The catalog's revision.
+    pub revision: i64,
+}
