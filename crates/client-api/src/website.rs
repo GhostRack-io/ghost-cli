@@ -7018,9 +7018,13 @@ pub struct ProviderHostView {
     /// before.
     #[serde(default)]
     pub rented_cpu_millis: u64,
-    /// What its rentals earn a 30-day month at the prices in effect: each
-    /// rental's base earnings and its address's
-    /// ([`RentalEarningsView`]), traffic left out. Absent from a backend of
+    /// What its rentals earn a 30-day month, projected as a renter's
+    /// monthly spending is ([`InstanceProjectionView`]): each current
+    /// rental's earnings of the past 30 days (its usage, a cloud host's
+    /// traffic included, its LAN mesh traffic and its address, after the
+    /// platform's fee), averaged over the time it existed in them; one less
+    /// than a day old with none yet at its earnings now
+    /// ([`RentalEarningsView`] base and address). Absent from a backend of
     /// before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rentals_earnings_microusd_per_month: Option<u64>,
