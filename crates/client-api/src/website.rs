@@ -876,7 +876,19 @@ pub struct EvmDepositView {
     /// Observed deposits not yet credited, including legs below the minimum.
     #[serde(default)]
     pub pending_microusd: u64,
+    /// `pending_microusd` by network and token, one entry for each with a
+    /// non-zero amount. Older servers leave it out.
+    #[serde(default)]
+    pub pending_by_token: Vec<EvmDepositPending>,
     pub transactions: Vec<EvmDepositTransaction>,
+}
+
+/// The observed deposits not yet credited on one network in one token.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct EvmDepositPending {
+    pub chain_id: u64,
+    pub symbol: String,
+    pub pending_microusd: u64,
 }
 
 /// What became of a deposit, by its transaction (`GetDepositLookup`,
