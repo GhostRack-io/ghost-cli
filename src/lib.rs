@@ -5037,11 +5037,7 @@ impl Summary {
     /// marked by its kind, when there is one, and shows its image: a stock
     /// image's slug, or the reference of the renter's image.
     fn instances(instances: Vec<InstanceView>) -> Self {
-        let mut columns = vec!["instance_id", "name"];
-        if instances.iter().any(|instance| !instance.tags.is_empty()) {
-            columns.push("tags");
-        }
-        columns.push("state");
+        let mut columns = vec!["instance_id", "name", "state"];
         // A hold, when one is present.
         if instances.iter().any(|instance| instance.hold.is_some()) {
             columns.push("hold");
@@ -5052,13 +5048,7 @@ impl Summary {
         {
             columns.push("job");
         }
-        if instances
-            .iter()
-            .any(|instance| instance.kind != InstanceKind::Vm)
-        {
-            columns.push("kind");
-        }
-        columns.extend(["public_ipv4", "location", "image", "size"]);
+        columns.extend(["public_ipv4", "port"]);
         Self {
             columns,
             rows: instances
@@ -5067,7 +5057,6 @@ impl Summary {
                     json!({
                         "instance_id": instance.instance_id,
                         "name": instance.display_name(),
-                        "tags": instance.tags.join(", "),
                         // In rescue it shows as such, and a waiting
                         // deletion (item 267) by its time.
                         "state": if let Some(delete_at) = instance.delete_at {
@@ -5085,24 +5074,17 @@ impl Summary {
                             job_kind_words(job.kind),
                             percent_text(job.progress_permyriad)
                         )),
-                        "kind": instance.kind,
                         "public_ipv4": instance.public_ipv4,
-                        "location": instance.location,
-                        "image": match (instance.image, instance.container) {
-                            (Some(image), _) => Some(image.slug),
-                            (None, Some(container)) if container.image_unknown => {
-                                Some("unknown".to_owned())
-                            }
-                            (None, Some(container)) => {
-                                Some(container.stock_image.unwrap_or(container.image))
-                            }
-                            (None, None) => None,
-                        },
-                        "size": size_text(
-                            instance.vcpu_count,
-                            instance.memory_bytes,
-                            instance.root_disk_bytes,
-                        ),
+                        // Where ssh connects: the slice's first port, or 22
+                        // on a dedicated address, which has no slice.
+                        "port": instance.public_ipv4.as_ref().map(|_| {
+                            instance
+                                .port_forwards
+                                .iter()
+                                .find(|forward| forward.guest_port == 22)
+                                .or(instance.port_forwards.first())
+                                .map_or(22, |forward| forward.public_port)
+                        }),
                     })
                 })
                 .collect(),
@@ -23489,26 +23471,9 @@ mod tests {
                     "NAME",
                     "STATE",
                     "PUBLIC_IPV4",
-                    "LOCATION",
-                    "IMAGE",
-                    "SIZE"
+                    "PORT"
                 ],
-                vec![
-                    &*id,
-                    "web-1",
-                    "running",
-                    "203.0.113.7",
-                    "pl-warsaw",
-                    "debian-13",
-                    "2",
-                    "vCPU,",
-                    "4",
-                    "GiB",
-                    "RAM,",
-                    "48",
-                    "GiB",
-                    "disk"
-                ],
+                vec![&*id, "web-1", "running", "203.0.113.7", "22"],
             ]
         );
 
@@ -24856,14 +24821,10 @@ mod tests {
                 json!({"remove": ["old"]})
             ]
         );
-        // The readable list names each tag with its count, and the
-        // instances' table shows their tags.
+        // The readable list names each tag with its count.
         let table = Summary::tags(serde_json::from_value(tags).unwrap());
         assert_eq!(table.columns, ["tag", "instance_count", "redundant"]);
         assert_eq!(table.rows[0]["redundant"], "yes");
-        let instances = Summary::instances(vec![serde_json::from_value(tagged).unwrap()]);
-        assert_eq!(instances.columns[..3], ["instance_id", "name", "tags"]);
-        assert_eq!(instances.rows[0]["tags"], "env:prod, web");
     }
 
     /// A gateway tier a listed offering cannot take, or a backup larger
@@ -30983,25 +30944,8 @@ mod tests {
         let lines = words(&text);
         assert_eq!(
             lines[0],
-            [
-                "INSTANCE_ID",
-                "NAME",
-                "STATE",
-                "KIND",
-                "PUBLIC_IPV4",
-                "LOCATION",
-                "IMAGE",
-                "SIZE"
-            ],
+            ["INSTANCE_ID", "NAME", "STATE", "PUBLIC_IPV4", "PORT"],
             "{text}"
-        );
-        assert_eq!(lines[1][3], "container");
-        assert_eq!(lines[1][6], "registry-1.docker.io/library/nginx:1.27");
-        assert_eq!(lines[2][6], "debian-13", "a stock image by its slug");
-        assert_eq!((lines[3][3], lines[3][6]), ("vm", "debian-13"));
-        assert_eq!(
-            lines[1][7..],
-            ["1", "vCPU,", "256", "MiB", "RAM,", "4", "GiB", "disk"]
         );
         let get = Cli::try_parse_from(["ghost", "instance", "get", &own.to_string()]).unwrap();
         let instance = container_instance(own, "registry-1.docker.io/library/nginx:1.27", None);
