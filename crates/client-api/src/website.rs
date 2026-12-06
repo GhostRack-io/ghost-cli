@@ -7013,6 +7013,22 @@ pub struct ProviderHostView {
     /// before.
     #[serde(default)]
     pub saleable_vcpus: u32,
+    /// What its rentals hold now of its saleable vCPUs, in thousandths of a
+    /// vCPU ([`ProviderHostRentedView::cpu_millis`]). 0 from a backend of
+    /// before.
+    #[serde(default)]
+    pub rented_cpu_millis: u64,
+    /// What its rentals earn a 30-day month at the prices in effect: each
+    /// rental's base earnings and its address's
+    /// ([`RentalEarningsView`]), traffic left out. Absent from a backend of
+    /// before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rentals_earnings_microusd_per_month: Option<u64>,
+    /// Thousandths of all its logical CPUs busy, from its current metrics
+    /// sample while that sample is live; absent without one, and from a
+    /// backend of before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_utilization_millis: Option<u32>,
     /// The kind of drive below its primary capacity profile's root pool
     /// ([`crate::hypervisor::drive_kind`]); absent while that pool names
     /// no device, and from a backend of before.
