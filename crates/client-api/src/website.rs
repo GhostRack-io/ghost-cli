@@ -877,8 +877,9 @@ pub struct EvmDepositView {
     #[serde(default)]
     pub pending_microusd: u64,
     /// `pending_microusd` by network and token, one entry for each with a
-    /// non-zero amount. Older servers leave it out.
-    #[serde(default)]
+    /// non-zero amount. Older servers leave it out, and so does an answer
+    /// with nothing pending.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_by_token: Vec<EvmDepositPending>,
     pub transactions: Vec<EvmDepositTransaction>,
 }
