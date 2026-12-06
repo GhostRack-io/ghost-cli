@@ -4357,8 +4357,7 @@ pub async fn closing_notes(cli: &Cli, output: &Value) -> Vec<String> {
         InstanceCommand::Get { .. } if cli.output_format() == OutputFormat::Readable => {
             serde_json::from_value::<InstanceView>(output.clone())
                 .map(|instance| {
-                    let mut notes = disk_usage_notes(&instance);
-                    notes.extend(egress_notes(&instance));
+                    let mut notes = egress_notes(&instance);
                     notes.extend(access_reset_notes(&instance));
                     notes.extend(rescue_notes(&instance));
                     notes
@@ -4412,27 +4411,92 @@ fn gib_text(bytes: u64) -> String {
     format!("{gib:.1}\u{a0}GiB")
 }
 
-/// What the instance's disk and snapshots use (item 298 of the platform):
-/// "Disk 12.3 of 47.5 GiB", what the guest wrote of what it sees, and,
-/// with a snapshot reserve, "Snapshots 0.8 GiB", which may pass the
-/// reserve. Nothing before the first measuring, or from an older backend.
-fn disk_usage_notes(instance: &InstanceView) -> Vec<String> {
-    let (Some(used), Some(disk)) = (instance.disk_used_bytes, instance.disk_bytes) else {
-        return Vec::new();
-    };
-    let used = gib_text(used);
-    let mut notes = vec![format!(
-        "Disk {} of {}",
-        used.trim_end_matches("\u{a0}GiB"),
-        gib_text(disk)
-    )];
-    if instance.snapshot_reserve_bytes.unwrap_or(0) > 0
-        && let Some(snapshots) = instance.snapshot_bytes
-    {
-        notes.push(format!("Snapshots {}", gib_text(snapshots)));
-    }
-    notes
-}
+/// `instance get`'s plain fields by importance, related ones together.
+const INSTANCE_GROUPS: [&[&str]; 8] = [
+    &["name", "hostname", "instance_id", "kind", "tags"],
+    &[
+        "state",
+        "desired_power_state",
+        "active_job",
+        "hold",
+        "rescue",
+        "access_reset",
+        "provider_termination",
+        "holds_capacity",
+        "last_restore",
+        "restored_from_backup_id",
+    ],
+    &[
+        "public_ipv4",
+        "host_mode",
+        "gateway_tier",
+        "bandwidth",
+        "network_microusd_per_tib",
+        "outgoing_mail_allowed",
+        "outgoing_sip_allowed",
+    ],
+    &[
+        "cpu",
+        "memory_bytes",
+        "disk_bytes",
+        "disk_used_bytes",
+        "root_disk_bytes",
+        "root_disk_kind",
+        "snapshot_bytes",
+        "snapshot_reserve_bytes",
+        "snapshots_supported",
+        "firmware",
+    ],
+    &[
+        "location_name",
+        "location",
+        "country_code",
+        "provider_name",
+        "provider_alias",
+        "provider_id",
+        "offering_id",
+    ],
+    &["balance_reservation_microusd"],
+    &["console_host_key"],
+    &[
+        "created_at",
+        "billing_started_at",
+        "billing_ended_at",
+        "usage_measured_at",
+        "deleted_at",
+    ],
+];
+
+/// `account balance`'s plain fields by importance, related ones together.
+const BALANCE_GROUPS: [&[&str]; 3] = [
+    &[
+        "available_spending_credit_microusd",
+        "reserved_spending_credit_microusd",
+        "total_spending_credit_microusd",
+    ],
+    &["protected_balance_microusd", "protected_balance_chosen"],
+    &[
+        "provider_earnings_microusd",
+        "available_payout_microusd",
+        "available_payout_mmx_atomic",
+        "provider_credits",
+        "funding_status",
+    ],
+];
+
+/// `instance get`'s sections by importance.
+const INSTANCE_SECTIONS: [&str; 10] = [
+    "image",
+    "container",
+    "port_forwards",
+    "pricing",
+    "guest_initialization",
+    "outgoing_ports",
+    "backup_limits",
+    "connection_limits",
+    "sla",
+    "bandwidth",
+];
 
 /// What `ghost instance snapshot create --wait` says of the snapshot it
 /// took when it is larger than the reserve: that it may be evicted, with
@@ -6291,10 +6355,6 @@ fn network_summary_fields(
 /// The heading of a monthly projection's figures.
 const PROJECTION_HEADING: &str = "projected_monthly_charges";
 
-/// What a monthly projection is based on, as the website says it.
-const PROJECTION_BASIS: &str = "the past 30 days of each service; new services count as if they \
-                                had run the whole 30 days; one-time charges are not included";
-
 /// How long the available balance lasts at a projection's rate.
 fn days_text(days: u32) -> String {
     match days {
@@ -6310,6 +6370,19 @@ fn days_text(days: u32) -> String {
 fn readable_sections(command: &Command, output: &Value, terminal: Terminal) -> Option<String> {
     if let Command::Vpn { command } = command {
         return vpn::readable(command, output, terminal);
+    }
+    if let Command::Instance {
+        command: InstanceCommand::Get { .. },
+    } = command
+        && output.is_object()
+    {
+        return Some(pretty::render_grouped(
+            output,
+            &INSTANCE_GROUPS,
+            &INSTANCE_SECTIONS,
+            &[],
+            terminal,
+        ));
     }
     if let Command::Instance {
         command: InstanceCommand::Ports(_),
@@ -6413,8 +6486,17 @@ fn readable_sections(command: &Command, output: &Value, terminal: Terminal) -> O
         let projection = fields.remove("projection").and_then(|projection| {
             serde_json::from_value::<AccountProjectionView>(projection).ok()
         });
+        let render = |after: &[(&str, pretty::Section)]| {
+            pretty::render_grouped(
+                &Value::Object(fields.clone()),
+                &BALANCE_GROUPS,
+                &["trial"],
+                after,
+                terminal,
+            )
+        };
         let Some(projection) = projection else {
-            return Some(pretty::render(&Value::Object(fields), terminal));
+            return Some(render(&[]));
         };
         let mut rows = vec![
             (
@@ -6435,12 +6517,10 @@ fn readable_sections(command: &Command, output: &Value, terminal: Terminal) -> O
         if let Some(days) = projection.days_balance_lasts {
             rows.push(("balance_lasts", json!(days_text(days))));
         }
-        rows.push(("basis", json!(PROJECTION_BASIS)));
-        return Some(pretty::render_sections(
-            &fields,
-            &[(PROJECTION_HEADING, pretty::Section::Fields(rows))],
-            terminal,
-        ));
+        return Some(render(&[(
+            PROJECTION_HEADING,
+            pretty::Section::Fields(rows),
+        )]));
     }
     // An instance's routes: a table of them, then the DNS records and
     // errors. `add` and `set` show the route they saved.
@@ -6478,7 +6558,6 @@ fn readable_sections(command: &Command, output: &Value, terminal: Terminal) -> O
                 json!(projection.hosted_backups_microusd),
             ),
             ("total_microusd", json!(projection.total_microusd)),
-            ("basis", json!(PROJECTION_BASIS)),
         ];
         return Some(pretty::render_sections(
             &fields,
@@ -23466,13 +23545,7 @@ mod tests {
         assert_eq!(
             words(&read(&["instance", "list"], &instances)),
             [
-                vec![
-                    "INSTANCE_ID",
-                    "NAME",
-                    "STATE",
-                    "PUBLIC_IPV4",
-                    "PORT"
-                ],
+                vec!["INSTANCE_ID", "NAME", "STATE", "PUBLIC_IPV4", "PORT"],
                 vec![&*id, "web-1", "running", "203.0.113.7", "22"],
             ]
         );
@@ -25786,40 +25859,6 @@ mod tests {
                 "Migrate the account key\n\nIt migrates.\nTo go ahead:  ghost account"
             ) && ends_with_go_ahead(&text),
             "{text}"
-        );
-    }
-
-    /// `ghost instance get` says what the guest wrote of the disk it sees
-    /// and, with a snapshot reserve, what the snapshots hold; nothing
-    /// before the first measuring or from an older backend (item 298 of
-    /// the platform).
-    #[test]
-    fn an_instance_says_its_disks_use() {
-        let view = |usage: Value| -> InstanceView {
-            let mut instance = json!({"instance_id": Uuid::nil(), "offering_id": "o",
-                "hostname": "vm", "root_disk_bytes": 50_u64 << 30, "state": "running",
-                "desired_power_state": "running", "holds_capacity": true,
-                "network_microusd_per_tib": 0, "created_at": Utc::now(),
-                "balance_reservation_microusd": 0});
-            instance
-                .as_object_mut()
-                .unwrap()
-                .extend(usage.as_object().unwrap().clone());
-            serde_json::from_value(instance).unwrap()
-        };
-        assert!(disk_usage_notes(&view(json!({}))).is_empty());
-        let measured = json!({"disk_bytes": (95_u64 << 30) / 2,
-            "disk_used_bytes": (123_u64 << 30) / 10, "snapshot_bytes": (8_u64 << 30) / 10,
-            "snapshot_reserve_bytes": (5_u64 << 30) / 2, "usage_measured_at": Utc::now()});
-        assert_eq!(
-            disk_usage_notes(&view(measured.clone())),
-            ["Disk 12.3 of 47.5\u{a0}GiB", "Snapshots 0.8\u{a0}GiB"]
-        );
-        let mut without = measured;
-        without["snapshot_reserve_bytes"] = json!(0);
-        assert_eq!(
-            disk_usage_notes(&view(without)),
-            ["Disk 12.3 of 47.5\u{a0}GiB"]
         );
     }
 
@@ -29546,7 +29585,6 @@ mod tests {
             "hosted_backups  $0.20",
             "total           $48.65",
             "balance_lasts   3 days at this rate",
-            "basis           the past 30 days of each service;",
         ] {
             assert!(section.contains(line), "{line}: {text}");
         }

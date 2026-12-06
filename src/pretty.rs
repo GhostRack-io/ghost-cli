@@ -204,6 +204,7 @@ pub fn render(value: &Value, terminal: Terminal) -> String {
     let mut page = Page {
         terminal,
         lines: Vec::new(),
+        label_floor: 0,
     };
     let mut value = value.clone();
     name_size_cpus(&mut value);
@@ -232,6 +233,7 @@ pub(crate) fn render_rows(
     let mut page = Page {
         terminal,
         lines: Vec::new(),
+        label_floor: 0,
     };
     page.rows(columns, rows, MARGIN, SECTION_INDENT);
     if let Some(cursor) = next_cursor {
@@ -261,6 +263,7 @@ pub(crate) fn render_sections(
     let mut page = Page {
         terminal,
         lines: Vec::new(),
+        label_floor: 0,
     };
     let mut record = Value::Object(map.clone());
     name_size_cpus(&mut record);
@@ -268,20 +271,36 @@ pub(crate) fn render_sections(
         page.document(map);
     }
     for (title, section) in sections {
-        page.heading(title);
-        match section {
-            Section::Fields(fields) => {
-                let keys: Vec<String> = fields.iter().map(|(key, _)| (*key).to_owned()).collect();
-                let fields: Vec<(&String, &Value)> = keys
-                    .iter()
-                    .zip(fields.iter().map(|(_, value)| value))
-                    .collect();
-                page.fields(&fields, SECTION_INDENT, false);
-            }
-            Section::Rows(columns, rows) => {
-                page.rows(columns, rows, SECTION_INDENT, SECTION_INDENT);
-            }
-        }
+        page.section(title, section);
+    }
+    page.lines.join("\n")
+}
+
+/// A record for reading with its plain fields in `groups`, one group after
+/// another with a blank line between, then the fields in no group, and its
+/// `==>` sections in the order of `sections` followed by the rest, then
+/// the sections `after`.
+#[must_use]
+pub(crate) fn render_grouped(
+    value: &Value,
+    groups: &[&[&str]],
+    sections: &[&str],
+    after: &[(&str, Section)],
+    terminal: Terminal,
+) -> String {
+    let mut page = Page {
+        terminal,
+        lines: Vec::new(),
+        label_floor: 0,
+    };
+    let mut value = value.clone();
+    name_size_cpus(&mut value);
+    name_bandwidths(&mut value);
+    if let Value::Object(map) = &value {
+        page.document_grouped(map, groups, sections);
+    }
+    for (title, section) in after {
+        page.section(title, section);
     }
     page.lines.join("\n")
 }
@@ -289,6 +308,9 @@ pub(crate) fn render_sections(
 struct Page {
     terminal: Terminal,
     lines: Vec<String>,
+    /// The least width of the labels' column, so that the groups of one
+    /// record keep their values in line.
+    label_floor: usize,
 }
 
 impl Page {
@@ -329,6 +351,82 @@ impl Page {
         for (key, value) in sections {
             self.heading(key);
             self.nested(value, SECTION_INDENT, SECTION_INDENT, SECTION_INDENT);
+        }
+    }
+
+    /// A record whose plain fields come in `groups`, and whose sections
+    /// come in the order of `sections`; what neither names follows, ranked.
+    fn document_grouped(
+        &mut self,
+        map: &Map<String, Value>,
+        groups: &[&[&str]],
+        sections: &[&str],
+    ) {
+        let (plain, mut holding): (Vec<_>, Vec<_>) = ordered(map)
+            .into_iter()
+            .partition(|(key, value)| inline(Some(key), value).is_some());
+        let names = labels(
+            &plain
+                .iter()
+                .map(|(key, _)| key.as_str())
+                .collect::<Vec<_>>(),
+        );
+        self.label_floor = names
+            .iter()
+            .map(|name| escape_control(name).chars().count() + COLUMN_GAP)
+            .filter(|&width| width <= MAXIMUM_LABEL_WIDTH)
+            .max()
+            .unwrap_or(0);
+        let mut left = plain;
+        let mut blocks = Vec::new();
+        for group in groups {
+            let mut block = Vec::new();
+            for key in *group {
+                if let Some(index) = left.iter().position(|(name, _)| name.as_str() == *key) {
+                    block.push(left.remove(index));
+                }
+            }
+            if !block.is_empty() {
+                blocks.push(block);
+            }
+        }
+        if !left.is_empty() {
+            blocks.push(left);
+        }
+        for (index, block) in blocks.iter().enumerate() {
+            if index > 0 {
+                self.lines.push(String::new());
+            }
+            self.fields(block, MARGIN, false);
+        }
+        self.label_floor = 0;
+        holding.sort_by_key(|(key, _)| {
+            sections
+                .iter()
+                .position(|name| name == key)
+                .unwrap_or(usize::MAX)
+        });
+        for (key, value) in holding {
+            self.heading(key);
+            self.nested(value, SECTION_INDENT, SECTION_INDENT, SECTION_INDENT);
+        }
+    }
+
+    /// A `==>` section of `title` holding `section`.
+    fn section(&mut self, title: &str, section: &Section) {
+        self.heading(title);
+        match section {
+            Section::Fields(fields) => {
+                let keys: Vec<String> = fields.iter().map(|(key, _)| (*key).to_owned()).collect();
+                let fields: Vec<(&String, &Value)> = keys
+                    .iter()
+                    .zip(fields.iter().map(|(_, value)| value))
+                    .collect();
+                self.fields(&fields, SECTION_INDENT, false);
+            }
+            Section::Rows(columns, rows) => {
+                self.rows(columns, rows, SECTION_INDENT, SECTION_INDENT);
+            }
         }
     }
 
@@ -402,7 +500,8 @@ impl Page {
             .filter(|&width| width <= MAXIMUM_LABEL_WIDTH)
             .max()
             .unwrap_or(0)
-            .max(LABEL_WIDTH);
+            .max(LABEL_WIDTH)
+            .max(self.label_floor);
         for (index, ((key, value), name)) in fields.iter().zip(&names).enumerate() {
             let start = self.start(indent, item && index == 0);
             let label = Text::painted(escape_control(name), Paint::Bold);
