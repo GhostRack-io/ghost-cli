@@ -20,9 +20,10 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::{
-    ApiClient, JobUnsuccessful, MutationKey,
+    ApiClient, InstanceReference, InstanceUse, JobUnsuccessful, MutationKey,
     api::{is_transient, rejection},
-    fresh_idempotency_key, parse_idempotency_key, wait_for_job,
+    fresh_idempotency_key, parse_idempotency_key, parse_instance_reference, resolve_instance,
+    wait_for_job,
 };
 
 /// A Deploy key's secret (item 375): what `deploy`, `build`, `status`,
@@ -37,11 +38,19 @@ const DEPLOY_KEY_HELP: &str =
 pub(crate) enum NixosCommand {
     /// Compare a build made on this machine with the instance's active
     /// system. It always builds locally.
-    Diff(FlakeArgs),
+    Diff {
+        /// ID of the GhostRack NixOS instance.
+        instance: Uuid,
+        #[command(flatten)]
+        flake: FlakeArgs,
+    },
     /// Build on a GhostRack builder (or here with --local) and deploy the
     /// generation.
     #[command(after_help = DEPLOY_KEY_HELP)]
     Deploy {
+        /// Instance ID or name. With a Deploy key, use the ID.
+        #[arg(value_name = "INSTANCE", value_parser = parse_instance_reference)]
+        instance: InstanceReference,
         #[command(flatten)]
         build: BuildArgs,
         /// Build on a GhostRack builder: the default.
@@ -123,8 +132,6 @@ pub(crate) enum NixosCommand {
 
 #[derive(Args)]
 pub(crate) struct FlakeArgs {
-    /// ID of the GhostRack NixOS instance.
-    instance: Uuid,
     /// Local directory with flake.nix and flake.lock; DIR#NAME names the
     /// configuration.
     #[arg(long, default_value = ".")]
@@ -172,15 +179,17 @@ pub(crate) struct BuildTarget {
 
 impl BuildTarget {
     /// The instance build these arguments name; `None` for a public one.
-    fn instance(&self) -> Option<BuildArgs> {
-        Some(BuildArgs {
-            flake: FlakeArgs {
-                instance: self.instance?,
-                flake: self.flake.clone(),
-                configuration: self.configuration.clone(),
+    fn instance(&self) -> Option<(Uuid, BuildArgs)> {
+        Some((
+            self.instance?,
+            BuildArgs {
+                flake: FlakeArgs {
+                    flake: self.flake.clone(),
+                    configuration: self.configuration.clone(),
+                },
+                flake_ref: self.flake_ref.clone(),
             },
-            flake_ref: self.flake_ref.clone(),
-        })
+        ))
     }
 }
 
@@ -194,11 +203,11 @@ pub(super) struct LocalFlake {
 impl FlakeArgs {
     /// The directory and the configuration `--flake DIR#NAME` and
     /// `--configuration` name; refused when they name two.
-    pub(super) fn local(&self) -> Result<LocalFlake> {
+    pub(super) fn local(&self, instance: Uuid) -> Result<LocalFlake> {
         let (directory, named) = flake_ref::split_configuration(&self.flake);
         let configuration = one_configuration(named, self.configuration.as_deref())?;
         Ok(LocalFlake {
-            instance: self.instance,
+            instance,
             directory: PathBuf::from(if directory.is_empty() { "." } else { directory }),
             configuration,
         })
@@ -281,14 +290,13 @@ fn valid_deploy_key(secret: &str) -> bool {
 /// The variable is not a Deploy key, or the command asks for what only the
 /// account key does.
 pub(crate) fn api_for(api: ApiClient, command: &NixosCommand) -> Result<ApiClient> {
-    let needs_account_key = needs_account_key(command);
     if matches!(
         command,
-        NixosCommand::Diff(_) | NixosCommand::Providers { .. } | NixosCommand::Builder { .. }
+        NixosCommand::Diff { .. } | NixosCommand::Providers { .. } | NixosCommand::Builder { .. }
     ) {
         return Ok(api);
     }
-    client_with(api, needs_account_key, deploy_key()?)
+    client_with(api, command, deploy_key()?)
 }
 
 /// The option of `command` only the account key may use, if any.
@@ -301,7 +309,7 @@ fn needs_account_key(command: &NixosCommand) -> Option<&'static str> {
         NixosCommand::Rollback { .. }
         | NixosCommand::Status { .. }
         | NixosCommand::Cancel { .. }
-        | NixosCommand::Diff(_)
+        | NixosCommand::Diff { .. }
         | NixosCommand::Providers { .. }
         | NixosCommand::Builder { .. } => None,
     }
@@ -309,22 +317,33 @@ fn needs_account_key(command: &NixosCommand) -> Option<&'static str> {
 
 fn client_with(
     api: ApiClient,
-    needs_account_key: Option<&str>,
+    command: &NixosCommand,
     key: Option<Zeroizing<String>>,
 ) -> Result<ApiClient> {
     let Some(key) = key else {
         return Ok(api);
     };
-    if let Some(option) = needs_account_key {
+    if let Some(option) = needs_account_key(command) {
         anyhow::bail!("{option} needs the account key; unset {DEPLOY_KEY_ENV} to use it");
+    }
+    if matches!(
+        command,
+        NixosCommand::Deploy {
+            instance: InstanceReference::Name(_),
+            ..
+        }
+    ) {
+        anyhow::bail!(
+            "use the instance ID with a Deploy key, or unset {DEPLOY_KEY_ENV} to use the account key"
+        );
     }
     Ok(api.with_app_bearer(key))
 }
 
 pub(crate) async fn execute(api: &ApiClient, command: &NixosCommand) -> Result<Value> {
     match command {
-        NixosCommand::Diff(args) => {
-            let local = args.local()?;
+        NixosCommand::Diff { instance, flake } => {
+            let local = flake.local(*instance)?;
             let prior = active(api, local.instance).await?;
             let (locked, name) = build::resolve(&local).await?;
             let candidate = build::local(locked, &name).await?;
@@ -334,6 +353,7 @@ pub(crate) async fn execute(api: &ApiClient, command: &NixosCommand) -> Result<V
             Ok(result)
         }
         NixosCommand::Deploy {
+            instance,
             build,
             // Building remotely is the default; the flag stays for scripts.
             remote: _,
@@ -343,8 +363,18 @@ pub(crate) async fn execute(api: &ApiClient, command: &NixosCommand) -> Result<V
             health,
             queue,
         } => {
+            let instance = resolve_instance(api, instance, InstanceUse::Change).await?;
             let remote = (!*local).then_some(remote_args);
-            deploy(api, build, remote, *snapshot, health.as_deref(), queue).await
+            deploy(
+                api,
+                instance,
+                build,
+                remote,
+                *snapshot,
+                health.as_deref(),
+                queue,
+            )
+            .await
         }
         NixosCommand::Rollback {
             instance,
@@ -371,7 +401,11 @@ pub(crate) async fn execute(api: &ApiClient, command: &NixosCommand) -> Result<V
                 .unwrap_or_else(fresh_idempotency_key);
             let wait = Some(Duration::from_secs(*wait_seconds));
             let outcome = match (build.instance(), &build.public) {
-                (Some(build), _) => remote::build(api, &build, remote, &key, wait).await?.0,
+                (Some((instance, build)), _) => {
+                    remote::build(api, instance, &build, remote, &key, wait)
+                        .await?
+                        .0
+                }
                 (None, Some(public)) => {
                     remote::public_build(api, public, remote, &key, wait).await?
                 }
@@ -392,13 +426,13 @@ pub(crate) async fn execute(api: &ApiClient, command: &NixosCommand) -> Result<V
 
 async fn deploy(
     api: &ApiClient,
+    instance: Uuid,
     args: &BuildArgs,
     remote: Option<&remote::RemoteArgs>,
     snapshot: bool,
     health: Option<&std::path::Path>,
     queue: &QueueArgs,
 ) -> Result<Value> {
-    let instance = args.flake.instance;
     let prior = active(api, instance).await?;
     if let Some(job) = prior.unsettled_job_id {
         anyhow::bail!("deployment {job} is still unsettled");
@@ -410,13 +444,13 @@ async fn deploy(
     let key = queue_key(queue);
     let (generation, revision) = match remote {
         // Built on a builder, its generation already in the cache.
-        Some(remote) => match remote::build(api, args, remote, &key, None).await? {
+        Some(remote) => match remote::build(api, instance, args, remote, &key, None).await? {
             (remote::Outcome::Done(status), revision) => (status.generation_id, revision),
             (remote::Outcome::Running(_), _) => {
                 anyhow::bail!("the remote build did not end")
             }
         },
-        None => upload_local(api, &args.flake.local()?, &key).await?,
+        None => upload_local(api, &args.flake.local(instance)?, &key).await?,
     };
     let snapshot_id = if snapshot {
         Some(create_snapshot(api, instance, &key).await?)
@@ -478,7 +512,7 @@ async fn read_health(path: &std::path::Path) -> Result<Value> {
 async fn create_snapshot(api: &ApiClient, instance: Uuid, key: &str) -> Result<Uuid> {
     let key = derived_key("snapshot", key);
     let mutation = MutationKey {
-        retry: format!("--idempotency-key {key}"),
+        retry: format!("`ghost instance snapshot create {instance} --idempotency-key {key}`"),
         key,
     };
     let accepted: JobAccepted = api
@@ -667,9 +701,16 @@ mod tests {
 
     #[test]
     fn deploy_builds_remotely_unless_local() {
-        let Ok(NixosCommand::Deploy { local, build, .. }) = parse(&["deploy", INSTANCE]) else {
+        let Ok(NixosCommand::Deploy {
+            instance,
+            local,
+            build,
+            ..
+        }) = parse(&["deploy", INSTANCE])
+        else {
             panic!("deploy parses");
         };
+        assert_eq!(instance, InstanceReference::Id(INSTANCE.parse().unwrap()));
         assert!(!local);
         assert_eq!(build.flake.flake, ".");
         assert!(build.flake.configuration.is_none() && build.flake_ref.is_none());
@@ -691,6 +732,14 @@ mod tests {
             args.extend_from_slice(refused);
             assert!(parse(&args).is_err(), "{refused:?}");
         }
+    }
+
+    #[test]
+    fn deploy_accepts_an_instance_name() {
+        let Ok(NixosCommand::Deploy { instance, .. }) = parse(&["deploy", "Web-1.Example"]) else {
+            panic!("deploy parses");
+        };
+        assert_eq!(instance, InstanceReference::Name("web-1.example".into()));
     }
 
     #[test]
@@ -736,25 +785,120 @@ mod tests {
         let Ok(NixosCommand::Build { build, .. }) = parse(&["build", INSTANCE]) else {
             panic!("an instance build parses");
         };
-        let instance = build.instance().expect("an instance build");
-        assert_eq!(instance.flake.flake, ".");
+        let (instance, build) = build.instance().expect("an instance build");
+        assert_eq!(instance, INSTANCE.parse::<Uuid>().unwrap());
+        assert_eq!(build.flake.flake, ".");
     }
 
     #[test]
     fn a_local_directory_names_its_configuration_once() {
         let args = |flake: &str, configuration: Option<&str>| FlakeArgs {
-            instance: Uuid::nil(),
             flake: flake.into(),
             configuration: configuration.map(str::to_owned),
         };
-        let local = args("./site#web", None).local().unwrap();
+        let instance = Uuid::nil();
+        let local = args("./site#web", None).local(instance).unwrap();
         assert_eq!(local.directory, PathBuf::from("./site"));
         assert_eq!(local.configuration.as_deref(), Some("web"));
-        let local = args("#web", Some("web")).local().unwrap();
+        let local = args("#web", Some("web")).local(instance).unwrap();
         assert_eq!(local.directory, PathBuf::from("."));
-        let local = args(".", None).local().unwrap();
+        let local = args(".", None).local(instance).unwrap();
         assert_eq!(local.configuration, None);
-        assert!(args("./site#a", Some("b")).local().is_err());
+        assert!(args("./site#a", Some("b")).local(instance).is_err());
+    }
+
+    #[tokio::test]
+    async fn deploy_uses_the_instance_id_in_the_active_lookup() {
+        use crate::tests::{canned_server, listed_instance, request_lines};
+
+        let instance = INSTANCE.parse::<Uuid>().unwrap();
+        let job = Uuid::now_v7();
+        for reference in ["web-1", INSTANCE] {
+            let mut responses = Vec::new();
+            let mut expected = Vec::new();
+            if reference == "web-1" {
+                let list = json!([listed_instance(instance, reference, "running", 1)]);
+                responses.push((200, list.to_string()));
+                expected.push("GET /v1/instances".to_owned());
+            }
+            responses.push((200, json!({"unsettled_job_id": job}).to_string()));
+            expected.push(format!(
+                "GET /v1/apps/nix/deployments/instances/{instance}/active"
+            ));
+            let (url, received) = canned_server(responses).await;
+            let api = ApiClient::new(
+                &url,
+                Some(crate::keys::authentication_identity(&[3; 32]).unwrap()),
+            )
+            .unwrap();
+            let command = parse(&["deploy", reference]).unwrap();
+            let error = execute(&api, &command).await.unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("deployment {job} is still unsettled")
+            );
+            assert_eq!(request_lines(&received), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn deploy_refuses_an_ambiguous_name_before_looking_up_a_deployment() {
+        use crate::tests::{canned_server, listed_instance, request_lines};
+
+        let (newer, older) = (Uuid::now_v7(), Uuid::now_v7());
+        let list = json!([
+            listed_instance(newer, "web-1", "running", 1),
+            listed_instance(older, "web-1", "stopped", 2),
+        ]);
+        let (url, received) = canned_server(vec![(200, list.to_string())]).await;
+        let api = ApiClient::new(
+            &url,
+            Some(crate::keys::authentication_identity(&[3; 32]).unwrap()),
+        )
+        .unwrap();
+        let command = parse(&["deploy", "web-1", "--snapshot"]).unwrap();
+        let error = execute(&api, &command).await.unwrap_err();
+        assert_eq!(
+            crate::error_output(&error)["error"]["code"],
+            "instance_name_ambiguous"
+        );
+        assert!(error.to_string().contains(&newer.to_string()));
+        assert!(error.to_string().contains(&older.to_string()));
+        assert_eq!(request_lines(&received), ["GET /v1/instances"]);
+    }
+
+    #[tokio::test]
+    async fn an_uncertain_deploy_snapshot_can_be_retried_with_its_instance_and_key() {
+        use crate::tests::{canned_server_recording_heads, request_lines};
+
+        let instance = Uuid::now_v7();
+        let deploy_key = "nixos-fixture-key";
+        let snapshot_key = derived_key("snapshot", deploy_key);
+        let (url, received, heads) =
+            canned_server_recording_heads(vec![(503, String::new(), String::new())]).await;
+        let api = ApiClient::new(
+            &url,
+            Some(crate::keys::authentication_identity(&[3; 32]).unwrap()),
+        )
+        .unwrap();
+        let error = create_snapshot(&api, instance, deploy_key)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "this exact mutation may be retried with `ghost instance snapshot create {instance} --idempotency-key {snapshot_key}`"
+            )
+        );
+        assert_eq!(
+            request_lines(&received),
+            [format!("POST /api/mut/v1/instances/{instance}/snapshots")]
+        );
+        assert!(
+            heads.lock().unwrap()[0]
+                .lines()
+                .any(|line| line == format!("idempotency-key: {snapshot_key}"))
+        );
     }
 
     #[tokio::test]
@@ -841,7 +985,7 @@ mod tests {
         ] {
             let command = parse(args).unwrap();
             assert_eq!(needs_account_key(&command), Some(option));
-            let error = client_with(api(), needs_account_key(&command), Some(a_deploy_key()))
+            let error = client_with(api(), &command, Some(a_deploy_key()))
                 .err()
                 .unwrap();
             assert_eq!(
@@ -849,7 +993,7 @@ mod tests {
                 format!("{option} needs the account key; unset GHOST_DEPLOY_KEY to use it")
             );
             // Without a key they run with the account key, as before.
-            assert!(client_with(api(), needs_account_key(&command), None).is_ok());
+            assert!(client_with(api(), &command, None).is_ok());
         }
         let job = "0199a0b0-0000-7000-8000-000000000002";
         for args in [
@@ -862,6 +1006,20 @@ mod tests {
             let command = parse(args).unwrap();
             assert_eq!(needs_account_key(&command), None, "{args:?}");
         }
+    }
+
+    #[test]
+    fn a_named_deploy_requires_the_account_key() {
+        let command = parse(&["deploy", "web-1"]).unwrap();
+        let api = || ApiClient::new("http://127.0.0.1:9/", None).unwrap();
+        let error = client_with(api(), &command, Some(a_deploy_key()))
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            "use the instance ID with a Deploy key, or unset GHOST_DEPLOY_KEY to use the account key"
+        );
+        assert!(client_with(api(), &command, None).is_ok());
     }
 
     #[tokio::test]
@@ -879,7 +1037,7 @@ mod tests {
         // No account key: a signed request would fail.
         let api = client_with(
             ApiClient::new(&url, None).unwrap(),
-            None,
+            &NixosCommand::Status { instance, job },
             Some(a_deploy_key()),
         )
         .unwrap();

@@ -214,8 +214,10 @@ pub(super) fn hosted(text: &str, option: Option<&str>) -> Result<(String, String
 
 /// The create's body for `args` and the source it uploads (none for a
 /// hosted flake), with the local flake's revision.
-async fn create_body(args: &BuildArgs) -> Result<(Value, Option<Vec<u8>>, Option<String>)> {
-    let instance = args.flake.instance;
+async fn create_body(
+    instance: Uuid,
+    args: &BuildArgs,
+) -> Result<(Value, Option<Vec<u8>>, Option<String>)> {
     if let Some(text) = &args.flake_ref {
         let (reference, configuration) = hosted(text, args.flake.configuration.as_deref())?;
         let body = json!({
@@ -225,7 +227,7 @@ async fn create_body(args: &BuildArgs) -> Result<(Value, Option<Vec<u8>>, Option
         });
         return Ok((body, None, None));
     }
-    let (locked, configuration) = build::resolve(&args.flake.local()?).await?;
+    let (locked, configuration) = build::resolve(&args.flake.local(instance)?).await?;
     let scratch = tempfile::Builder::new().prefix("ghost-nixos-").tempdir()?;
     let file = scratch.path().join("source.tar.zst");
     archive::export_source(&file, &locked.source).await?;
@@ -248,12 +250,13 @@ async fn create_body(args: &BuildArgs) -> Result<(Value, Option<Vec<u8>>, Option
 /// the flake's revision: the local one's, or the commit the builder fetched.
 pub(super) async fn build(
     api: &ApiClient,
+    instance: Uuid,
     args: &BuildArgs,
     remote: &RemoteArgs,
     key: &str,
     wait: Option<Duration>,
 ) -> Result<(Outcome, Option<String>)> {
-    let (mut body, bytes, revision) = create_body(args).await?;
+    let (mut body, bytes, revision) = create_body(instance, args).await?;
     if let Some(tier) = &remote.tier {
         body["tier"] = json!(tier);
     }
@@ -560,7 +563,6 @@ mod tests {
     fn hosted_args(flake_ref: &str, configuration: Option<&str>) -> BuildArgs {
         BuildArgs {
             flake: super::super::FlakeArgs {
-                instance: Uuid::nil(),
                 flake: ".".into(),
                 configuration: configuration.map(str::to_owned),
             },
@@ -602,6 +604,7 @@ mod tests {
         }
         let options =
             <RemoteCli as clap::Parser>::try_parse_from(["build", "--tier", "32k"]).unwrap();
+        let instance = Uuid::now_v7();
         let id = Uuid::now_v7();
         let created = json!({"build_id": id, "state": "queued", "chunk_bytes": 1_048_576,
                              "tier": "32k", "max_seconds": 7200, "hold_microusd": 1_000_000});
@@ -623,6 +626,7 @@ mod tests {
         );
         let (outcome, revision) = build(
             &api,
+            instance,
             &args,
             &options.remote,
             "remote-fixture-key-01",
@@ -643,7 +647,7 @@ mod tests {
         assert_eq!(
             body,
             json!({
-                "instance_id": Uuid::nil(),
+                "instance_id": instance,
                 "configuration": "web",
                 "tier": "32k",
                 "flake_ref": "github:org/repo/0123456789abcdef0123456789abcdef01234567",

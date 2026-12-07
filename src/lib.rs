@@ -27129,7 +27129,7 @@ mod tests {
     }
 
     /// An instance as `ListInstances` lists it, created `age` minutes ago.
-    fn listed_instance(instance_id: Uuid, name: &str, state: &str, age: i64) -> Value {
+    pub(super) fn listed_instance(instance_id: Uuid, name: &str, state: &str, age: i64) -> Value {
         json!({"instance_id": instance_id, "offering_id": "o", "hostname": "vm",
             "name": name, "root_disk_bytes": 12_u64 << 30, "state": state,
             "desired_power_state": "running", "holds_capacity": true,
