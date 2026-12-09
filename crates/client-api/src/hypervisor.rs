@@ -219,6 +219,282 @@ impl std::fmt::Display for StorageClass {
     }
 }
 
+/// Fixed platform-default write throughput ceiling for a single NVMe root pool
+/// (2,048 MiB/s).
+pub const NVME_WRITE_BYTES_PER_SEC: u64 = 2048 * 1024 * 1024;
+/// Fixed platform-default combined read+write IOPS ceiling for a single NVMe
+/// root pool.
+pub const NVME_IOPS: u64 = 192_000;
+/// Fixed platform-default write throughput ceiling for a single SSD root pool
+/// (512 MiB/s).
+pub const SSD_WRITE_BYTES_PER_SEC: u64 = 512 * 1024 * 1024;
+/// Fixed platform-default combined read+write IOPS ceiling for a single SSD
+/// root pool.
+pub const SSD_IOPS: u64 = 48_000;
+/// Fixed platform-default combined read+write IOPS ceiling for a single HDD
+/// root pool (HDD pools have no write throughput cap).
+pub const HDD_IOPS: u64 = 192;
+/// Minimum sustained combined IOPS granted to any guest, across all classes.
+pub const MIN_INSTANCE_IOPS: u64 = 10;
+/// Minimum sustained write throughput granted to any guest on NVMe or SSD
+/// pools (4 MiB/s).
+pub const MIN_INSTANCE_WRITE_BYTES_PER_SEC: u64 = 4 * 1024 * 1024;
+/// Burst multiplier applied to a guest's sustained IOPS and write caps.
+pub const IO_BURST_MULTIPLIER: u64 = 4;
+/// Duration (in seconds) of the 4× leaky-bucket I/O burst window.
+pub const IO_BURST_SECONDS: u32 = 10;
+
+/// Effective root-pool storage class used for I/O budgets, ordered from
+/// slowest to fastest (`Hdd < Ssd < Nvme`).
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RootIoStorageClass {
+    Hdd,
+    Ssd,
+    Nvme,
+}
+
+impl RootIoStorageClass {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hdd => "hdd",
+            Self::Ssd => "ssd",
+            Self::Nvme => "nvme",
+        }
+    }
+}
+
+impl std::fmt::Display for RootIoStorageClass {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// Optional provider-configured storage class fallback or lowering for a root
+/// pool. Never permits raising a pool to NVMe or above its detected class.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageClassOverride {
+    Hdd,
+    Ssd,
+}
+
+impl StorageClassOverride {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hdd => "hdd",
+            Self::Ssd => "ssd",
+        }
+    }
+
+    #[must_use]
+    pub const fn into_root_io_storage_class(self) -> RootIoStorageClass {
+        match self {
+            Self::Hdd => RootIoStorageClass::Hdd,
+            Self::Ssd => RootIoStorageClass::Ssd,
+        }
+    }
+}
+
+impl std::fmt::Display for StorageClassOverride {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// Rejected storage class override that would raise a pool above its detected
+/// storage class.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StorageClassOverrideError {
+    pub detected: RootIoStorageClass,
+    pub requested: StorageClassOverride,
+}
+
+impl std::fmt::Display for StorageClassOverrideError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "storage_class `{}` cannot raise a root pool above its detected class `{}`",
+            self.requested, self.detected
+        )
+    }
+}
+
+impl std::error::Error for StorageClassOverrideError {}
+
+/// Pool-wide anti-abuse I/O budget derived from a root pool's effective
+/// storage class and RAID 0 / RAID 10 scaling.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
+pub struct RootPoolIoBudget {
+    pub storage_class: RootIoStorageClass,
+    pub raid_multiplier: u32,
+    pub total_iops: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_bytes_per_sec: Option<u64>,
+}
+
+/// Per-instance root-disk (`vda`) I/O limits and burst parameters.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub struct InstanceIoLimits {
+    pub total_iops: u64,
+    pub burst_total_iops: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_bytes_per_sec: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burst_write_bytes_per_sec: Option<u64>,
+    pub burst_seconds: u32,
+}
+
+/// Detect the effective root-pool I/O storage class from its backing devices
+/// and pool-level rotational flag. Mixed-class pools take the slowest detected
+/// class; unclassified non-rotational devices (`Raid` / `Other`) fall back to
+/// `Ssd`.
+#[must_use]
+pub fn detected_io_storage_class(
+    devices: &[StorageDeviceInventory],
+    rotational: Option<bool>,
+) -> RootIoStorageClass {
+    devices
+        .iter()
+        .map(|device| match device.class() {
+            StorageClass::Nvme => RootIoStorageClass::Nvme,
+            StorageClass::Ssd => RootIoStorageClass::Ssd,
+            StorageClass::Hdd => RootIoStorageClass::Hdd,
+            StorageClass::Raid | StorageClass::Other => {
+                if device.rotates() {
+                    RootIoStorageClass::Hdd
+                } else {
+                    RootIoStorageClass::Ssd
+                }
+            }
+        })
+        .min()
+        .unwrap_or(if rotational == Some(true) {
+            RootIoStorageClass::Hdd
+        } else {
+            RootIoStorageClass::Ssd
+        })
+}
+
+/// Resolve a root pool's effective I/O storage class, rejecting any provider
+/// override that would raise the class above what was detected.
+pub fn resolve_io_storage_class(
+    devices: &[StorageDeviceInventory],
+    rotational: Option<bool>,
+    configured: Option<StorageClassOverride>,
+) -> Result<RootIoStorageClass, StorageClassOverrideError> {
+    let detected = detected_io_storage_class(devices, rotational);
+    match configured {
+        None => Ok(detected),
+        Some(requested) => {
+            let target = requested.into_root_io_storage_class();
+            if target > detected {
+                Err(StorageClassOverrideError {
+                    detected,
+                    requested,
+                })
+            } else {
+                Ok(target)
+            }
+        }
+    }
+}
+
+/// Compute the RAID scaling multiplier for a root pool's I/O budget. Only
+/// RAID 0 and RAID 10 (including nested `raid0` + `raid1`) scale above `1×`.
+#[must_use]
+pub fn raid_io_multiplier(raid_levels: &[String], devices: &[StorageDeviceInventory]) -> u32 {
+    let physical_drives = (!devices.is_empty()
+        && devices
+            .iter()
+            .all(|device| device.class() != StorageClass::Raid))
+    .then(|| u32::try_from(devices.len()).unwrap_or(u32::MAX));
+
+    let has_sw_raid0 = raid_levels.iter().any(|level| level == "raid0");
+    let has_sw_raid1 = raid_levels.iter().any(|level| level == "raid1");
+    let has_sw_raid10 = raid_levels.iter().any(|level| level == "raid10");
+    let has_hw_raid0 = raid_levels.iter().any(|level| level == "hardware-raid0");
+    let has_hw_raid10 = raid_levels.iter().any(|level| level == "hardware-raid10");
+
+    if has_sw_raid10 || (has_sw_raid0 && has_sw_raid1) {
+        physical_drives.map_or(2, |count| (count / 2).max(1))
+    } else if has_sw_raid0 {
+        physical_drives.map_or(2, |count| count.max(1))
+    } else if has_hw_raid0 || has_hw_raid10 {
+        2
+    } else {
+        1
+    }
+}
+
+/// Derive a root pool's total anti-abuse I/O budget from its effective storage
+/// class and RAID topology.
+#[must_use]
+pub fn root_pool_io_budget(
+    effective_class: RootIoStorageClass,
+    raid_levels: &[String],
+    devices: &[StorageDeviceInventory],
+) -> RootPoolIoBudget {
+    let raid_multiplier = raid_io_multiplier(raid_levels, devices);
+    let multiplier = u64::from(raid_multiplier);
+    let (base_iops, base_write_bytes_per_sec) = match effective_class {
+        RootIoStorageClass::Nvme => (NVME_IOPS, Some(NVME_WRITE_BYTES_PER_SEC)),
+        RootIoStorageClass::Ssd => (SSD_IOPS, Some(SSD_WRITE_BYTES_PER_SEC)),
+        RootIoStorageClass::Hdd => (HDD_IOPS, None),
+    };
+    RootPoolIoBudget {
+        storage_class: effective_class,
+        raid_multiplier,
+        total_iops: base_iops.saturating_mul(multiplier),
+        write_bytes_per_sec: base_write_bytes_per_sec.map(|bytes| bytes.saturating_mul(multiplier)),
+    }
+}
+
+/// Derive an instance's sustained and 4×/10s burst root-disk I/O limits from
+/// its root pool budget, CPU tier, vCPU count, and the host's sellable thread
+/// count (`allowed_numa_node_count * cpu_core_limit_per_numa_node`).
+#[must_use]
+pub fn instance_io_limits(
+    budget: RootPoolIoBudget,
+    cpu_tier: CpuTier,
+    vcpu_count: u32,
+    host_sellable_threads: u32,
+) -> Option<InstanceIoLimits> {
+    if vcpu_count == 0 || host_sellable_threads == 0 {
+        return None;
+    }
+    let share_ratio = u128::from(cpu_tier.share_ratio()?);
+    let num = u128::from(vcpu_count);
+    let den = share_ratio.checked_mul(u128::from(host_sellable_threads))?;
+
+    let sustained_iops = u128::from(budget.total_iops)
+        .saturating_mul(num)
+        .div_ceil(den)
+        .max(u128::from(MIN_INSTANCE_IOPS));
+    let total_iops = u64::try_from(sustained_iops).unwrap_or(u64::MAX);
+    let burst_total_iops = total_iops.saturating_mul(IO_BURST_MULTIPLIER);
+
+    let write_bytes_per_sec = budget.write_bytes_per_sec.map(|pool_write| {
+        let sustained_bytes = u128::from(pool_write)
+            .saturating_mul(num)
+            .div_ceil(den)
+            .max(u128::from(MIN_INSTANCE_WRITE_BYTES_PER_SEC));
+        u64::try_from(sustained_bytes).unwrap_or(u64::MAX)
+    });
+    let burst_write_bytes_per_sec =
+        write_bytes_per_sec.map(|bytes| bytes.saturating_mul(IO_BURST_MULTIPLIER));
+
+    Some(InstanceIoLimits {
+        total_iops,
+        burst_total_iops,
+        write_bytes_per_sec,
+        burst_write_bytes_per_sec,
+        burst_seconds: IO_BURST_SECONDS,
+    })
+}
+
 /// The maximum guest serial console log tail: its last 64 KiB.
 pub const MAXIMUM_CONSOLE_TAIL_BYTES: usize = 64 * 1024;
 
@@ -421,5 +697,254 @@ mod drive_kind_tests {
             DriveKind::Unknown
         );
         assert_eq!(serde_json::to_string(&DriveKind::Nvme).unwrap(), "\"nvme\"");
+    }
+}
+
+#[cfg(test)]
+mod io_limits_tests {
+    use super::*;
+
+    fn dev(transport: &str, rotational: bool) -> StorageDeviceInventory {
+        StorageDeviceInventory {
+            model: "disk".to_owned(),
+            capacity_bytes: 1_000_000_000,
+            transport: transport.to_owned(),
+            rotational,
+        }
+    }
+
+    fn levels(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn class_detection_and_mixed_pools() {
+        assert_eq!(
+            detected_io_storage_class(&[dev("nvme", false)], Some(false)),
+            RootIoStorageClass::Nvme
+        );
+        assert_eq!(
+            detected_io_storage_class(&[dev("sata", false)], Some(false)),
+            RootIoStorageClass::Ssd
+        );
+        assert_eq!(
+            detected_io_storage_class(&[dev("sas", true)], Some(true)),
+            RootIoStorageClass::Hdd
+        );
+        assert_eq!(
+            detected_io_storage_class(&[dev("raid", true)], Some(true)),
+            RootIoStorageClass::Hdd
+        );
+        assert_eq!(
+            detected_io_storage_class(&[dev("raid", false)], Some(false)),
+            RootIoStorageClass::Ssd
+        );
+        assert_eq!(
+            detected_io_storage_class(&[dev("virtio", false)], None),
+            RootIoStorageClass::Ssd
+        );
+        assert_eq!(
+            detected_io_storage_class(&[dev("virtio", true)], Some(true)),
+            RootIoStorageClass::Ssd
+        );
+        assert_eq!(
+            detected_io_storage_class(&[dev("usb", true)], Some(true)),
+            RootIoStorageClass::Hdd
+        );
+        assert_eq!(
+            detected_io_storage_class(&[], Some(true)),
+            RootIoStorageClass::Hdd
+        );
+        assert_eq!(
+            detected_io_storage_class(&[], Some(false)),
+            RootIoStorageClass::Ssd
+        );
+        assert_eq!(
+            detected_io_storage_class(&[], None),
+            RootIoStorageClass::Ssd
+        );
+        // Mixed pools take slowest class
+        assert_eq!(
+            detected_io_storage_class(&[dev("nvme", false), dev("sata", false)], None),
+            RootIoStorageClass::Ssd
+        );
+        assert_eq!(
+            detected_io_storage_class(&[dev("sata", false), dev("sata", true)], None),
+            RootIoStorageClass::Hdd
+        );
+        assert_eq!(
+            detected_io_storage_class(&[dev("nvme", false), dev("virtio", false)], None),
+            RootIoStorageClass::Ssd
+        );
+    }
+
+    #[test]
+    fn override_validation_allows_lowering_and_refuses_raising() {
+        let nvme = [dev("nvme", false)];
+        let ssd = [dev("sata", false)];
+        let hdd = [dev("sata", true)];
+        let raid_hdd = [dev("raid", true)];
+        let raid_ssd = [dev("raid", false)];
+        let other = [dev("virtio", false)];
+
+        assert_eq!(
+            resolve_io_storage_class(&nvme, None, Some(StorageClassOverride::Ssd)),
+            Ok(RootIoStorageClass::Ssd)
+        );
+        assert_eq!(
+            resolve_io_storage_class(&nvme, None, Some(StorageClassOverride::Hdd)),
+            Ok(RootIoStorageClass::Hdd)
+        );
+        assert_eq!(
+            resolve_io_storage_class(&ssd, None, Some(StorageClassOverride::Ssd)),
+            Ok(RootIoStorageClass::Ssd)
+        );
+        assert_eq!(
+            resolve_io_storage_class(&ssd, None, Some(StorageClassOverride::Hdd)),
+            Ok(RootIoStorageClass::Hdd)
+        );
+        assert_eq!(
+            resolve_io_storage_class(&hdd, Some(true), Some(StorageClassOverride::Hdd)),
+            Ok(RootIoStorageClass::Hdd)
+        );
+        assert_eq!(
+            resolve_io_storage_class(&hdd, Some(true), Some(StorageClassOverride::Ssd)),
+            Err(StorageClassOverrideError {
+                detected: RootIoStorageClass::Hdd,
+                requested: StorageClassOverride::Ssd,
+            })
+        );
+        assert_eq!(
+            resolve_io_storage_class(&raid_hdd, Some(true), Some(StorageClassOverride::Ssd)),
+            Err(StorageClassOverrideError {
+                detected: RootIoStorageClass::Hdd,
+                requested: StorageClassOverride::Ssd,
+            })
+        );
+        assert_eq!(
+            resolve_io_storage_class(&raid_ssd, Some(false), Some(StorageClassOverride::Ssd)),
+            Ok(RootIoStorageClass::Ssd)
+        );
+        assert_eq!(
+            resolve_io_storage_class(&raid_ssd, Some(false), Some(StorageClassOverride::Hdd)),
+            Ok(RootIoStorageClass::Hdd)
+        );
+        assert_eq!(
+            resolve_io_storage_class(&other, None, Some(StorageClassOverride::Hdd)),
+            Ok(RootIoStorageClass::Hdd)
+        );
+    }
+
+    #[test]
+    fn raid_multiplier_rules() {
+        let n1 = [dev("nvme", false)];
+        let n2 = [dev("nvme", false), dev("nvme", false)];
+        let n4 = [
+            dev("nvme", false),
+            dev("nvme", false),
+            dev("nvme", false),
+            dev("nvme", false),
+        ];
+        let n6 = vec![dev("nvme", false); 6];
+        let n8 = vec![dev("nvme", false); 8];
+        let hw = [dev("raid", false)];
+
+        assert_eq!(raid_io_multiplier(&levels(&[]), &n1), 1);
+        assert_eq!(raid_io_multiplier(&levels(&["raid1"]), &n2), 1);
+        assert_eq!(raid_io_multiplier(&levels(&["raid5"]), &n4), 1);
+        assert_eq!(raid_io_multiplier(&levels(&["raid6"]), &n4), 1);
+        assert_eq!(raid_io_multiplier(&levels(&["raid0"]), &n2), 2);
+        assert_eq!(raid_io_multiplier(&levels(&["raid0"]), &n4), 4);
+        assert_eq!(raid_io_multiplier(&levels(&["raid0"]), &[]), 2);
+        assert_eq!(raid_io_multiplier(&levels(&["raid10"]), &n2), 1);
+        assert_eq!(raid_io_multiplier(&levels(&["raid10"]), &n4), 2);
+        assert_eq!(raid_io_multiplier(&levels(&["raid10"]), &n6), 3);
+        assert_eq!(raid_io_multiplier(&levels(&["raid10"]), &n8), 4);
+        assert_eq!(raid_io_multiplier(&levels(&["raid0", "raid1"]), &n4), 2);
+        assert_eq!(raid_io_multiplier(&levels(&["raid0", "raid1"]), &n6), 3);
+        assert_eq!(raid_io_multiplier(&levels(&["raid10"]), &[]), 2);
+        assert_eq!(raid_io_multiplier(&levels(&["hardware-raid0"]), &hw), 2);
+        assert_eq!(raid_io_multiplier(&levels(&["hardware-raid10"]), &hw), 2);
+        assert_eq!(raid_io_multiplier(&levels(&["hardware-raid1"]), &hw), 1);
+        assert_eq!(raid_io_multiplier(&levels(&["hardware-raid"]), &hw), 1);
+        // Hardware RAID device hides drive count even if paired with software raid0
+        assert_eq!(raid_io_multiplier(&levels(&["raid0"]), &hw), 2);
+    }
+
+    #[test]
+    fn instance_limits_examples_floors_burst_and_overflow() {
+        let nvme = root_pool_io_budget(RootIoStorageClass::Nvme, &[], &[dev("nvme", false)]);
+        let ssd = root_pool_io_budget(RootIoStorageClass::Ssd, &[], &[dev("sata", false)]);
+        let hdd = root_pool_io_budget(RootIoStorageClass::Hdd, &[], &[dev("sata", true)]);
+
+        // 32-thread NVMe Shared 8x, 1 vCPU -> 750 IOPS, 8 MiB/s
+        assert_eq!(
+            instance_io_limits(nvme, CpuTier::Shared8x, 1, 32),
+            Some(InstanceIoLimits {
+                total_iops: 750,
+                burst_total_iops: 3_000,
+                write_bytes_per_sec: Some(8 * 1024 * 1024),
+                burst_write_bytes_per_sec: Some(32 * 1024 * 1024),
+                burst_seconds: 10,
+            })
+        );
+
+        // 32-thread SSD Shared 8x, 1 vCPU -> 188 IOPS (ceil of 187.5), 4 MiB/s floor
+        assert_eq!(
+            instance_io_limits(ssd, CpuTier::Shared8x, 1, 32),
+            Some(InstanceIoLimits {
+                total_iops: 188,
+                burst_total_iops: 752,
+                write_bytes_per_sec: Some(4 * 1024 * 1024),
+                burst_write_bytes_per_sec: Some(16 * 1024 * 1024),
+                burst_seconds: 10,
+            })
+        );
+
+        // 32-thread HDD Shared 8x, 1 vCPU -> 10 IOPS floor, no write cap
+        assert_eq!(
+            instance_io_limits(hdd, CpuTier::Shared8x, 1, 32),
+            Some(InstanceIoLimits {
+                total_iops: 10,
+                burst_total_iops: 40,
+                write_bytes_per_sec: None,
+                burst_write_bytes_per_sec: None,
+                burst_seconds: 10,
+            })
+        );
+
+        // 24-thread SSD Shared 2x, 1 vCPU -> 1000 IOPS, fractional 11,184,811 B/s (~10.7 MiB/s)
+        let frac = instance_io_limits(ssd, CpuTier::Shared2x, 1, 24).unwrap();
+        assert_eq!(frac.total_iops, 1_000);
+        assert_eq!(frac.write_bytes_per_sec, Some(11_184_811));
+        assert_eq!(frac.burst_write_bytes_per_sec, Some(44_739_244));
+
+        // 100%-host dedicated guest: 4x burst is NOT clamped to the pool budget
+        let full = instance_io_limits(nvme, CpuTier::Shared1x, 32, 32).unwrap();
+        assert_eq!(full.total_iops, NVME_IOPS);
+        assert_eq!(full.burst_total_iops, NVME_IOPS * 4);
+        assert_eq!(full.write_bytes_per_sec, Some(NVME_WRITE_BYTES_PER_SEC));
+        assert_eq!(
+            full.burst_write_bytes_per_sec,
+            Some(NVME_WRITE_BYTES_PER_SEC * 4)
+        );
+
+        // Zero inputs and unknown tier return None
+        assert_eq!(instance_io_limits(nvme, CpuTier::Shared1x, 0, 32), None);
+        assert_eq!(instance_io_limits(nvme, CpuTier::Shared1x, 1, 0), None);
+        assert_eq!(instance_io_limits(nvme, CpuTier::Unknown, 1, 32), None);
+
+        // Overflow safety on extreme budgets/vcpus
+        let huge = RootPoolIoBudget {
+            storage_class: RootIoStorageClass::Nvme,
+            raid_multiplier: u32::MAX,
+            total_iops: u64::MAX,
+            write_bytes_per_sec: Some(u64::MAX),
+        };
+        let huge_limits = instance_io_limits(huge, CpuTier::Shared1x, u32::MAX, 1).unwrap();
+        assert_eq!(huge_limits.total_iops, u64::MAX);
+        assert_eq!(huge_limits.burst_total_iops, u64::MAX);
+        assert_eq!(huge_limits.write_bytes_per_sec, Some(u64::MAX));
+        assert_eq!(huge_limits.burst_write_bytes_per_sec, Some(u64::MAX));
     }
 }

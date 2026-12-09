@@ -2872,6 +2872,10 @@ pub struct OfferingView {
     /// answers them empty. Absent from older backends.
     #[serde(default)]
     pub host_storage_devices: Vec<OfferingHostStorage>,
+    /// Per-instance root-disk I/O limits derived from the offering's root
+    /// pool class, RAID layout, and CPU share. Absent from older backends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub io_limits: Option<crate::hypervisor::InstanceIoLimits>,
     pub base_price_microusd_per_month: u64,
     pub full_utilization_price_microusd_per_month: u64,
     /// What a cloud offering's rental pays a month for its address of its
@@ -5632,6 +5636,10 @@ pub struct InstanceHardwareView {
     pub hardware_raid_levels: Vec<String>,
     #[serde(default)]
     pub storage_devices: Vec<StorageDeviceInventory>,
+    /// Per-instance root-disk I/O limits when the root pool and host thread
+    /// limit are known. Absent from older backends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub io_limits: Option<crate::hypervisor::InstanceIoLimits>,
     /// The host, whose network tests `/hosts/{host_id}/network` lists, and
     /// its best current readings; absent without a current result.
     #[serde(default)]
