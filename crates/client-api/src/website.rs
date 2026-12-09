@@ -9088,8 +9088,8 @@ pub struct LanMeshProviderView {
 }
 
 /// One UTC day of a host's mesh traffic: what its instances sent and
-/// received over internet (WAN) and LAN links, and what the LAN mesh earned
-/// its provider that day.
+/// received over internet (WAN) and LAN links, and what each earned its
+/// provider that day.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct HostMeshDayView {
     pub usage_date: chrono::NaiveDate,
@@ -9097,6 +9097,8 @@ pub struct HostMeshDayView {
     pub wan_received_bytes: u64,
     pub lan_sent_bytes: u64,
     pub lan_received_bytes: u64,
+    #[serde(default)]
+    pub wan_earned_microusd: u64,
     pub lan_earned_microusd: u64,
 }
 
@@ -9143,6 +9145,8 @@ pub struct ProviderHostMeshView {
     pub wan_received_bytes: u64,
     pub lan_sent_bytes: u64,
     pub lan_received_bytes: u64,
+    #[serde(default)]
+    pub wan_earned_microusd: u64,
     pub lan_earned_microusd: u64,
     /// Its links over the internet and over a LAN, of any state.
     pub internet_links: u32,
@@ -10377,4 +10381,43 @@ pub struct PlatformChecksRecordedView {
     pub run_id: Uuid,
     /// How many results the request carried, each now recorded.
     pub recorded: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mesh_views_default_wan_earned_microusd_when_omitted() {
+        let day: HostMeshDayView = serde_json::from_str(
+            r#"{
+                "usage_date": "2026-12-09",
+                "wan_sent_bytes": 100,
+                "wan_received_bytes": 200,
+                "lan_sent_bytes": 300,
+                "lan_received_bytes": 400,
+                "lan_earned_microusd": 500
+            }"#,
+        )
+        .expect("old HostMeshDayView without wan_earned_microusd must deserialize");
+        assert_eq!(day.wan_earned_microusd, 0);
+        assert_eq!(day.lan_earned_microusd, 500);
+
+        let host: ProviderHostMeshView = serde_json::from_str(
+            r#"{
+                "host_id": "01900000-0000-7000-8000-000000000001",
+                "host_label": "cloud-a",
+                "wan_sent_bytes": 100,
+                "wan_received_bytes": 200,
+                "lan_sent_bytes": 300,
+                "lan_received_bytes": 400,
+                "lan_earned_microusd": 500,
+                "internet_links": 1,
+                "lan_links": 0
+            }"#,
+        )
+        .expect("old ProviderHostMeshView without wan_earned_microusd must deserialize");
+        assert_eq!(host.wan_earned_microusd, 0);
+        assert_eq!(host.lan_earned_microusd, 500);
+    }
 }
