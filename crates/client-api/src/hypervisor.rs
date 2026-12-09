@@ -280,7 +280,7 @@ impl std::fmt::Display for RootIoStorageClass {
 
 /// Optional provider-configured storage class fallback or lowering for a root
 /// pool. Opaque hardware RAID can declare HDD or SSD. Verified media sets
-/// the ceiling, and NVMe is only detected.
+/// the ceiling, and `NVMe` is only detected.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StorageClassOverride {
@@ -378,10 +378,9 @@ pub fn detected_io_storage_class(
 fn device_io_storage_class(device: &StorageDeviceInventory) -> RootIoStorageClass {
     match device.class() {
         StorageClass::Nvme => RootIoStorageClass::Nvme,
-        StorageClass::Ssd => RootIoStorageClass::Ssd,
         StorageClass::Hdd => RootIoStorageClass::Hdd,
         StorageClass::Raid | StorageClass::Other if device.rotates() => RootIoStorageClass::Hdd,
-        StorageClass::Raid | StorageClass::Other => RootIoStorageClass::Ssd,
+        StorageClass::Ssd | StorageClass::Raid | StorageClass::Other => RootIoStorageClass::Ssd,
     }
 }
 
