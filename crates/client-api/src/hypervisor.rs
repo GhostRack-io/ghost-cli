@@ -148,6 +148,9 @@ pub struct StorageDeviceInventory {
     pub transport: String,
     pub rotational: bool,
     pub capacity_bytes: u64,
+    /// Physical media verified by matching the virtual disk to its controller members.
+    #[serde(default)]
+    pub raid_media: Option<StorageClassOverride>,
 }
 
 impl StorageDeviceInventory {
@@ -177,7 +180,11 @@ impl StorageDeviceInventory {
     /// [`Self::class`] does not call it one.
     #[must_use]
     pub fn rotates(&self) -> bool {
-        self.rotational && !matches!(self.transport.as_str(), "virtio" | "unknown")
+        match (self.transport.as_str(), self.raid_media) {
+            (HARDWARE_RAID_TRANSPORT, Some(media)) => media == StorageClassOverride::Hdd,
+            ("virtio" | "unknown", _) => false,
+            _ => self.rotational,
+        }
     }
 }
 
@@ -272,7 +279,8 @@ impl std::fmt::Display for RootIoStorageClass {
 }
 
 /// Optional provider-configured storage class fallback or lowering for a root
-/// pool. Never permits raising a pool to `NVMe` or above its detected class.
+/// pool. Opaque hardware RAID can declare HDD or SSD. Verified media sets
+/// the ceiling, and NVMe is only detected.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StorageClassOverride {
@@ -358,18 +366,7 @@ pub fn detected_io_storage_class(
 ) -> RootIoStorageClass {
     devices
         .iter()
-        .map(|device| match device.class() {
-            StorageClass::Nvme => RootIoStorageClass::Nvme,
-            StorageClass::Ssd => RootIoStorageClass::Ssd,
-            StorageClass::Hdd => RootIoStorageClass::Hdd,
-            StorageClass::Raid | StorageClass::Other => {
-                if device.rotates() {
-                    RootIoStorageClass::Hdd
-                } else {
-                    RootIoStorageClass::Ssd
-                }
-            }
-        })
+        .map(device_io_storage_class)
         .min()
         .unwrap_or(if rotational == Some(true) {
             RootIoStorageClass::Hdd
@@ -378,13 +375,24 @@ pub fn detected_io_storage_class(
         })
 }
 
+fn device_io_storage_class(device: &StorageDeviceInventory) -> RootIoStorageClass {
+    match device.class() {
+        StorageClass::Nvme => RootIoStorageClass::Nvme,
+        StorageClass::Ssd => RootIoStorageClass::Ssd,
+        StorageClass::Hdd => RootIoStorageClass::Hdd,
+        StorageClass::Raid | StorageClass::Other if device.rotates() => RootIoStorageClass::Hdd,
+        StorageClass::Raid | StorageClass::Other => RootIoStorageClass::Ssd,
+    }
+}
+
 /// Resolve a root pool's effective I/O storage class, rejecting any provider
-/// override that would raise the class above what was detected.
+/// override faster than the slowest verified device. An opaque hardware
+/// RAID volume accepts either configurable class regardless of its rotational flag.
 ///
 /// # Errors
 ///
 /// Returns [`StorageClassOverrideError`] if `configured` requests a faster
-/// storage class than [`detected_io_storage_class`] reports.
+/// storage class than the backing devices support.
 pub fn resolve_io_storage_class(
     devices: &[StorageDeviceInventory],
     rotational: Option<bool>,
@@ -395,9 +403,20 @@ pub fn resolve_io_storage_class(
         None => Ok(detected),
         Some(requested) => {
             let target = requested.into_root_io_storage_class();
-            if target > detected {
+            let ceiling = devices
+                .iter()
+                .map(|device| {
+                    if device.transport == HARDWARE_RAID_TRANSPORT && device.raid_media.is_none() {
+                        RootIoStorageClass::Ssd
+                    } else {
+                        device_io_storage_class(device)
+                    }
+                })
+                .min()
+                .unwrap_or(detected);
+            if target > ceiling {
                 Err(StorageClassOverrideError {
-                    detected,
+                    detected: ceiling,
                     requested,
                 })
             } else {
@@ -407,8 +426,8 @@ pub fn resolve_io_storage_class(
     }
 }
 
-/// Compute the RAID scaling multiplier for a root pool's I/O budget. Only
-/// RAID 0 and RAID 10 (including nested `raid0` + `raid1`) scale above `1×`.
+/// Reproduce legacy agents' RAID scaling when the inventory predates explicit
+/// I/O multipliers.
 #[must_use]
 pub fn raid_io_multiplier(raid_levels: &[String], devices: &[StorageDeviceInventory]) -> u32 {
     let physical_drives = (!devices.is_empty()
@@ -435,26 +454,33 @@ pub fn raid_io_multiplier(raid_levels: &[String], devices: &[StorageDeviceInvent
     }
 }
 
-/// Derive a root pool's total anti-abuse I/O budget from its effective storage
-/// class and RAID topology.
+/// Reproduce a legacy root pool's total I/O budget from its stored inventory.
 #[must_use]
 pub fn root_pool_io_budget(
     effective_class: RootIoStorageClass,
     raid_levels: &[String],
     devices: &[StorageDeviceInventory],
 ) -> RootPoolIoBudget {
-    let raid_multiplier = raid_io_multiplier(raid_levels, devices);
-    let multiplier = u64::from(raid_multiplier);
-    let (base_iops, base_write_bytes_per_sec) = match effective_class {
-        RootIoStorageClass::Nvme => (NVME_IOPS, Some(NVME_WRITE_BYTES_PER_SEC)),
-        RootIoStorageClass::Ssd => (SSD_IOPS, Some(SSD_WRITE_BYTES_PER_SEC)),
-        RootIoStorageClass::Hdd => (HDD_IOPS, None),
-    };
-    RootPoolIoBudget {
-        storage_class: effective_class,
-        raid_multiplier,
-        total_iops: base_iops.saturating_mul(multiplier),
-        write_bytes_per_sec: base_write_bytes_per_sec.map(|bytes| bytes.saturating_mul(multiplier)),
+    RootPoolIoBudget::with_multiplier(effective_class, raid_io_multiplier(raid_levels, devices))
+}
+
+impl RootPoolIoBudget {
+    /// Calculate the pool's budget using its inspected stripe width or explicit fallback.
+    #[must_use]
+    pub fn with_multiplier(effective_class: RootIoStorageClass, raid_multiplier: u32) -> Self {
+        let multiplier = u64::from(raid_multiplier);
+        let (base_iops, base_write_bytes_per_sec) = match effective_class {
+            RootIoStorageClass::Nvme => (NVME_IOPS, Some(NVME_WRITE_BYTES_PER_SEC)),
+            RootIoStorageClass::Ssd => (SSD_IOPS, Some(SSD_WRITE_BYTES_PER_SEC)),
+            RootIoStorageClass::Hdd => (HDD_IOPS, None),
+        };
+        Self {
+            storage_class: effective_class,
+            raid_multiplier,
+            total_iops: base_iops.saturating_mul(multiplier),
+            write_bytes_per_sec: base_write_bytes_per_sec
+                .map(|bytes| bytes.saturating_mul(multiplier)),
+        }
     }
 }
 
@@ -641,6 +667,7 @@ mod drive_kind_tests {
     #[test]
     fn kinds_are_unique_and_sorted_with_unknown_devices_omitted() {
         let device = |transport: &str, rotational| StorageDeviceInventory {
+            raid_media: None,
             model: "disk".to_owned(),
             capacity_bytes: 1,
             transport: transport.to_owned(),
@@ -663,6 +690,7 @@ mod drive_kind_tests {
     #[test]
     fn a_pool_draws_as_one_drive_kind() {
         let device = |transport: &str, rotational| StorageDeviceInventory {
+            raid_media: None,
             model: "disk".to_owned(),
             capacity_bytes: 1,
             transport: transport.to_owned(),
@@ -712,6 +740,7 @@ mod io_limits_tests {
 
     fn dev(transport: &str, rotational: bool) -> StorageDeviceInventory {
         StorageDeviceInventory {
+            raid_media: None,
             model: "disk".to_owned(),
             capacity_bytes: 1_000_000_000,
             transport: transport.to_owned(),
@@ -822,6 +851,26 @@ mod io_limits_tests {
         );
         assert_eq!(
             resolve_io_storage_class(&raid_hdd, Some(true), Some(StorageClassOverride::Ssd)),
+            Ok(RootIoStorageClass::Ssd)
+        );
+        let verified_hdd = StorageDeviceInventory {
+            raid_media: Some(StorageClassOverride::Hdd),
+            ..dev("raid", false)
+        };
+        assert_eq!(verified_hdd.class(), StorageClass::Raid);
+        assert_eq!(
+            resolve_io_storage_class(&[verified_hdd], None, Some(StorageClassOverride::Ssd)),
+            Err(StorageClassOverrideError {
+                detected: RootIoStorageClass::Hdd,
+                requested: StorageClassOverride::Ssd,
+            })
+        );
+        assert_eq!(
+            resolve_io_storage_class(
+                &[dev("raid", true), dev("sas", true)],
+                None,
+                Some(StorageClassOverride::Ssd),
+            ),
             Err(StorageClassOverrideError {
                 detected: RootIoStorageClass::Hdd,
                 requested: StorageClassOverride::Ssd,
@@ -875,6 +924,17 @@ mod io_limits_tests {
         assert_eq!(raid_io_multiplier(&levels(&["hardware-raid"]), &hw), 1);
         // Hardware RAID device hides drive count even if paired with software raid0
         assert_eq!(raid_io_multiplier(&levels(&["raid0"]), &hw), 2);
+    }
+
+    #[test]
+    fn explicit_raid_multiplier_sets_both_pool_limits() {
+        let ssd = RootPoolIoBudget::with_multiplier(RootIoStorageClass::Ssd, 1);
+        assert_eq!(ssd.total_iops, 48_000);
+        assert_eq!(ssd.write_bytes_per_sec, Some(512 * 1024 * 1024));
+
+        let hdd = RootPoolIoBudget::with_multiplier(RootIoStorageClass::Hdd, 2);
+        assert_eq!(hdd.total_iops, 384);
+        assert_eq!(hdd.write_bytes_per_sec, None);
     }
 
     #[test]
