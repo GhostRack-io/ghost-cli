@@ -148,9 +148,9 @@ pub struct StorageDeviceInventory {
     pub transport: String,
     pub rotational: bool,
     pub capacity_bytes: u64,
-    /// Physical media verified by matching the virtual disk to its controller members.
+    /// Whether the controller's verified physical members include a rotating drive.
     #[serde(default)]
-    pub raid_media: Option<StorageClassOverride>,
+    pub raid_rotational: Option<bool>,
 }
 
 impl Serialize for StorageDeviceInventory {
@@ -159,7 +159,7 @@ impl Serialize for StorageDeviceInventory {
 
         // The positional wire encodes the Option. The website only needs
         // the media field for hardware RAID whose drives were verified.
-        let include_media = self.raid_media.is_some() || !serializer.is_human_readable();
+        let include_media = self.raid_rotational.is_some() || !serializer.is_human_readable();
         let mut fields = serializer
             .serialize_struct("StorageDeviceInventory", 4 + usize::from(include_media))?;
         fields.serialize_field("model", &self.model)?;
@@ -167,7 +167,7 @@ impl Serialize for StorageDeviceInventory {
         fields.serialize_field("rotational", &self.rotational)?;
         fields.serialize_field("capacity_bytes", &self.capacity_bytes)?;
         if include_media {
-            fields.serialize_field("raid_media", &self.raid_media)?;
+            fields.serialize_field("raid_rotational", &self.raid_rotational)?;
         }
         fields.end()
     }
@@ -200,8 +200,8 @@ impl StorageDeviceInventory {
     /// [`Self::class`] does not call it one.
     #[must_use]
     pub fn rotates(&self) -> bool {
-        match (self.transport.as_str(), self.raid_media) {
-            (HARDWARE_RAID_TRANSPORT, Some(media)) => media == StorageClassOverride::Hdd,
+        match (self.transport.as_str(), self.raid_rotational) {
+            (HARDWARE_RAID_TRANSPORT, Some(rotational)) => rotational,
             ("virtio" | "unknown", _) => false,
             _ => self.rotational,
         }
@@ -425,7 +425,9 @@ pub fn resolve_io_storage_class(
             let ceiling = devices
                 .iter()
                 .map(|device| {
-                    if device.transport == HARDWARE_RAID_TRANSPORT && device.raid_media.is_none() {
+                    if device.transport == HARDWARE_RAID_TRANSPORT
+                        && device.raid_rotational.is_none()
+                    {
                         RootIoStorageClass::Ssd
                     } else {
                         device_io_storage_class(device)
@@ -686,7 +688,7 @@ mod drive_kind_tests {
     #[test]
     fn kinds_are_unique_and_sorted_with_unknown_devices_omitted() {
         let device = |transport: &str, rotational| StorageDeviceInventory {
-            raid_media: None,
+            raid_rotational: None,
             model: "disk".to_owned(),
             capacity_bytes: 1,
             transport: transport.to_owned(),
@@ -709,7 +711,7 @@ mod drive_kind_tests {
     #[test]
     fn a_pool_draws_as_one_drive_kind() {
         let device = |transport: &str, rotational| StorageDeviceInventory {
-            raid_media: None,
+            raid_rotational: None,
             model: "disk".to_owned(),
             capacity_bytes: 1,
             transport: transport.to_owned(),
@@ -759,7 +761,7 @@ mod io_limits_tests {
 
     fn dev(transport: &str, rotational: bool) -> StorageDeviceInventory {
         StorageDeviceInventory {
-            raid_media: None,
+            raid_rotational: None,
             model: "disk".to_owned(),
             capacity_bytes: 1_000_000_000,
             transport: transport.to_owned(),
@@ -777,11 +779,14 @@ mod io_limits_tests {
         assert!(
             serde_json::to_value(&device)
                 .unwrap()
-                .get("raid_media")
+                .get("raid_rotational")
                 .is_none()
         );
-        device.raid_media = Some(StorageClassOverride::Hdd);
-        assert_eq!(serde_json::to_value(&device).unwrap()["raid_media"], "hdd");
+        device.raid_rotational = Some(true);
+        assert_eq!(
+            serde_json::to_value(&device).unwrap()["raid_rotational"],
+            true
+        );
         assert_eq!(
             postcard::from_bytes::<StorageDeviceInventory>(&postcard::to_stdvec(&device).unwrap())
                 .unwrap(),
@@ -891,7 +896,7 @@ mod io_limits_tests {
             Ok(RootIoStorageClass::Ssd)
         );
         let verified_hdd = StorageDeviceInventory {
-            raid_media: Some(StorageClassOverride::Hdd),
+            raid_rotational: Some(true),
             ..dev("raid", false)
         };
         assert_eq!(verified_hdd.class(), StorageClass::Raid);
