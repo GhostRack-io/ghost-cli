@@ -622,7 +622,7 @@ endpoints! {
         => crate::website::HttpProxyView;
     GetInstanceUsage { instance_id: Uuid } =
         user GET "/v1/instances/{instance_id}/usage" => HistoryPage;
-    /// A page of a home instance's host mesh traffic over one path (`path`, `wan_mesh` or
+    /// A page of an instance's host mesh traffic over one path (`path`, `wan_mesh` or
     /// `lan_mesh`) at a resolution: what it sent (billed) and received (free) each period.
     GetInstanceMeshUsage { instance_id: Uuid } =
         user GET "/v1/instances/{instance_id}/mesh-usage" => HistoryPage;

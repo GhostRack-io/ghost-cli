@@ -1604,11 +1604,11 @@ impl IdempotencyArgs {
 
 #[derive(Subcommand)]
 enum InstanceCommand {
-    /// Read current metrics or paginated 15-minute/daily/monthly usage. A
-    /// home instance's traffic takes three paths: its gateway (the usage),
-    /// and the host mesh's internet (WAN mesh) and LAN links, where what it
-    /// sent is billed and what it received is free; all three by default,
-    /// one with --path.
+    /// Read current metrics or paginated 15-minute/daily/monthly usage. An
+    /// instance's traffic takes its regular internet or gateway path (the
+    /// usage) and the host mesh's internet links (WAN mesh), plus LAN links
+    /// (LAN mesh) on home instances; mesh sent bytes are billed and received
+    /// bytes are free. Returns all paths by default, or one with --path.
     Usage {
         /// Instance ID or name, from `ghost instance list`.
         #[arg(value_name = "INSTANCE", value_parser = parse_instance_reference)]
@@ -1617,10 +1617,10 @@ enum InstanceCommand {
         /// a page) intervals. The mesh paths have no current values.
         #[arg(long, default_value = "15m", value_parser = ["current", "15m", "daily", "monthly"])]
         resolution: String,
-        /// Only this path: the gateway's usage, or what the host mesh
-        /// carried over internet (wan-mesh) or LAN (lan-mesh) links. Without
-        /// it, the usage and the first page of each mesh path; --cursor
-        /// then pages the usage.
+        /// Only this path: regular internet/gateway usage (gateway), or what
+        /// the host mesh carried over internet (wan-mesh) or home LAN
+        /// (lan-mesh) links. Without it, the usage and the first page of each
+        /// mesh path; --cursor then pages the usage.
         #[arg(long, value_enum)]
         path: Option<UsagePath>,
         #[command(flatten)]
