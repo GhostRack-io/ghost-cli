@@ -140,7 +140,7 @@ pub struct PcieDevice {
 /// The transport of a hardware RAID controller's logical disk.
 pub const HARDWARE_RAID_TRANSPORT: &str = "raid";
 
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq)]
 pub struct StorageDeviceInventory {
     /// Device model reported by Linux, or a conservative generic label.
     pub model: String,
@@ -151,6 +151,26 @@ pub struct StorageDeviceInventory {
     /// Physical media verified by matching the virtual disk to its controller members.
     #[serde(default)]
     pub raid_media: Option<StorageClassOverride>,
+}
+
+impl Serialize for StorageDeviceInventory {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+
+        // The positional wire encodes the Option. The website only needs
+        // the media field for hardware RAID whose drives were verified.
+        let include_media = self.raid_media.is_some() || !serializer.is_human_readable();
+        let mut fields = serializer
+            .serialize_struct("StorageDeviceInventory", 4 + usize::from(include_media))?;
+        fields.serialize_field("model", &self.model)?;
+        fields.serialize_field("transport", &self.transport)?;
+        fields.serialize_field("rotational", &self.rotational)?;
+        fields.serialize_field("capacity_bytes", &self.capacity_bytes)?;
+        if include_media {
+            fields.serialize_field("raid_media", &self.raid_media)?;
+        }
+        fields.end()
+    }
 }
 
 impl StorageDeviceInventory {
@@ -749,6 +769,24 @@ mod io_limits_tests {
 
     fn levels(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn storage_device_json_adds_media_only_when_verified() {
+        let mut device = dev("raid", true);
+        assert!(
+            serde_json::to_value(&device)
+                .unwrap()
+                .get("raid_media")
+                .is_none()
+        );
+        device.raid_media = Some(StorageClassOverride::Hdd);
+        assert_eq!(serde_json::to_value(&device).unwrap()["raid_media"], "hdd");
+        assert_eq!(
+            postcard::from_bytes::<StorageDeviceInventory>(&postcard::to_stdvec(&device).unwrap())
+                .unwrap(),
+            device
+        );
     }
 
     #[test]
