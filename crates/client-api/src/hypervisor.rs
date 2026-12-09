@@ -219,10 +219,10 @@ impl std::fmt::Display for StorageClass {
     }
 }
 
-/// Fixed platform-default write throughput ceiling for a single NVMe root pool
+/// Fixed platform-default write throughput ceiling for a single `NVMe` root pool
 /// (2,048 MiB/s).
 pub const NVME_WRITE_BYTES_PER_SEC: u64 = 2048 * 1024 * 1024;
-/// Fixed platform-default combined read+write IOPS ceiling for a single NVMe
+/// Fixed platform-default combined read+write IOPS ceiling for a single `NVMe`
 /// root pool.
 pub const NVME_IOPS: u64 = 192_000;
 /// Fixed platform-default write throughput ceiling for a single SSD root pool
@@ -236,7 +236,7 @@ pub const SSD_IOPS: u64 = 48_000;
 pub const HDD_IOPS: u64 = 192;
 /// Minimum sustained combined IOPS granted to any guest, across all classes.
 pub const MIN_INSTANCE_IOPS: u64 = 10;
-/// Minimum sustained write throughput granted to any guest on NVMe or SSD
+/// Minimum sustained write throughput granted to any guest on `NVMe` or SSD
 /// pools (4 MiB/s).
 pub const MIN_INSTANCE_WRITE_BYTES_PER_SEC: u64 = 4 * 1024 * 1024;
 /// Burst multiplier applied to a guest's sustained IOPS and write caps.
@@ -272,7 +272,7 @@ impl std::fmt::Display for RootIoStorageClass {
 }
 
 /// Optional provider-configured storage class fallback or lowering for a root
-/// pool. Never permits raising a pool to NVMe or above its detected class.
+/// pool. Never permits raising a pool to `NVMe` or above its detected class.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StorageClassOverride {
@@ -380,6 +380,11 @@ pub fn detected_io_storage_class(
 
 /// Resolve a root pool's effective I/O storage class, rejecting any provider
 /// override that would raise the class above what was detected.
+///
+/// # Errors
+///
+/// Returns [`StorageClassOverrideError`] if `configured` requests a faster
+/// storage class than [`detected_io_storage_class`] reports.
 pub fn resolve_io_storage_class(
     devices: &[StorageDeviceInventory],
     rotational: Option<bool>,
@@ -412,17 +417,18 @@ pub fn raid_io_multiplier(raid_levels: &[String], devices: &[StorageDeviceInvent
             .all(|device| device.class() != StorageClass::Raid))
     .then(|| u32::try_from(devices.len()).unwrap_or(u32::MAX));
 
-    let has_sw_raid0 = raid_levels.iter().any(|level| level == "raid0");
-    let has_sw_raid1 = raid_levels.iter().any(|level| level == "raid1");
-    let has_sw_raid10 = raid_levels.iter().any(|level| level == "raid10");
-    let has_hw_raid0 = raid_levels.iter().any(|level| level == "hardware-raid0");
-    let has_hw_raid10 = raid_levels.iter().any(|level| level == "hardware-raid10");
+    let striped = raid_levels.iter().any(|level| level == "raid0");
+    let mirrored = raid_levels.iter().any(|level| level == "raid1");
+    let striped_mirror = raid_levels.iter().any(|level| level == "raid10");
+    let hardware_striped = raid_levels
+        .iter()
+        .any(|level| level == "hardware-raid0" || level == "hardware-raid10");
 
-    if has_sw_raid10 || (has_sw_raid0 && has_sw_raid1) {
+    if striped_mirror || (striped && mirrored) {
         physical_drives.map_or(2, |count| (count / 2).max(1))
-    } else if has_sw_raid0 {
+    } else if striped {
         physical_drives.map_or(2, |count| count.max(1))
-    } else if has_hw_raid0 || has_hw_raid10 {
+    } else if hardware_striped {
         2
     } else {
         1
