@@ -3327,9 +3327,9 @@ pub struct ProviderSummaryView {
     #[serde(default)]
     pub offered_disk_bytes: u64,
     /// The sum over its listed hosts of each whole host's total figure,
-    /// scaled from the host's best single-thread score by its threads and
-    /// cores as a size's total is ([`CpuBenchmarkView::estimated_instance_mark`]),
-    /// on the newest suite's scale; a host without a score on it adds 0.
+    /// scaled from its best single-thread score using the physical cores and
+    /// SMT threads across the whole host. The sum uses the newest suite's
+    /// scale. A host without a score from that suite adds 0.
     pub total_cpu_score: u64,
     /// The best single-thread score among its listed hosts on the newest
     /// suite; none while no host has one.
@@ -3375,9 +3375,9 @@ pub struct CpuBenchmarkView {
     /// the average of its measured hosts' best scores, rounded.
     pub single_thread_mark: u32,
     /// Approximate total figure for the size: the single-thread score
-    /// scaled by its vCPUs, by the host's cores, then its SMT threads. On a
-    /// view with no size (a provider's host page) it is the single-thread
-    /// score.
+    /// scaled by its vCPU count and by the cores and SMT threads of a
+    /// fitting NUMA node. On a view with no size (a provider's host page)
+    /// it is the single-thread score.
     pub estimated_instance_mark: u64,
     /// The page that says how the score is measured.
     pub source_url: String,
