@@ -258,13 +258,16 @@ pub const SSD_WRITE_BYTES_PER_SEC: u64 = 512 * 1024 * 1024;
 /// Fixed platform-default combined read+write IOPS ceiling for a single SSD
 /// root pool.
 pub const SSD_IOPS: u64 = 48_000;
+/// Fixed platform-default write throughput ceiling for a single HDD root pool
+/// (192 MiB/s), protecting SMR drives from sustained write collapse.
+pub const HDD_WRITE_BYTES_PER_SEC: u64 = 192 * 1024 * 1024;
 /// Fixed platform-default combined read+write IOPS ceiling for a single HDD
-/// root pool (HDD pools have no write throughput cap).
+/// root pool.
 pub const HDD_IOPS: u64 = 192;
 /// Minimum sustained combined IOPS granted to any guest, across all classes.
 pub const MIN_INSTANCE_IOPS: u64 = 10;
-/// Minimum sustained write throughput granted to any guest on `NVMe` or SSD
-/// pools (4 MiB/s).
+/// Minimum sustained write throughput granted to any guest across all classes
+/// (4 MiB/s).
 pub const MIN_INSTANCE_WRITE_BYTES_PER_SEC: u64 = 4 * 1024 * 1024;
 /// Burst multiplier applied to a guest's sustained IOPS and write caps.
 pub const IO_BURST_MULTIPLIER: u64 = 4;
@@ -493,7 +496,7 @@ impl RootPoolIoBudget {
         let (base_iops, base_write_bytes_per_sec) = match effective_class {
             RootIoStorageClass::Nvme => (NVME_IOPS, Some(NVME_WRITE_BYTES_PER_SEC)),
             RootIoStorageClass::Ssd => (SSD_IOPS, Some(SSD_WRITE_BYTES_PER_SEC)),
-            RootIoStorageClass::Hdd => (HDD_IOPS, None),
+            RootIoStorageClass::Hdd => (HDD_IOPS, Some(HDD_WRITE_BYTES_PER_SEC)),
         };
         Self {
             storage_class: effective_class,
@@ -976,7 +979,7 @@ mod io_limits_tests {
 
         let hdd = RootPoolIoBudget::with_multiplier(RootIoStorageClass::Hdd, 2);
         assert_eq!(hdd.total_iops, 384);
-        assert_eq!(hdd.write_bytes_per_sec, None);
+        assert_eq!(hdd.write_bytes_per_sec, Some(384 * 1024 * 1024));
     }
 
     #[test]
@@ -1009,14 +1012,26 @@ mod io_limits_tests {
             })
         );
 
-        // 32-thread HDD Shared 8x, 1 vCPU -> 10 IOPS floor, no write cap
+        // 32-thread HDD Shared 8x, 1 vCPU -> 10 IOPS floor, 4 MiB/s write floor
         assert_eq!(
             instance_io_limits(hdd, CpuTier::Shared8x, 1, 32),
             Some(InstanceIoLimits {
                 total_iops: 10,
                 burst_total_iops: 40,
-                write_bytes_per_sec: None,
-                burst_write_bytes_per_sec: None,
+                write_bytes_per_sec: Some(4 * 1024 * 1024),
+                burst_write_bytes_per_sec: Some(16 * 1024 * 1024),
+                burst_seconds: 10,
+            })
+        );
+
+        // 32-thread HDD Dedicated 4 vCPU -> 24 IOPS, 24 MiB/s write
+        assert_eq!(
+            instance_io_limits(hdd, CpuTier::Shared1x, 4, 32),
+            Some(InstanceIoLimits {
+                total_iops: 24,
+                burst_total_iops: 96,
+                write_bytes_per_sec: Some(24 * 1024 * 1024),
+                burst_write_bytes_per_sec: Some(96 * 1024 * 1024),
                 burst_seconds: 10,
             })
         );
