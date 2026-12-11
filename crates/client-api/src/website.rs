@@ -6897,7 +6897,8 @@ pub struct NetworkTestSummaryView {
     pub best_upload_bits_per_second: Option<u64>,
     pub best_upload_at_limit: bool,
     pub lowest_latency_ms: Option<u32>,
-    /// When the newest of the contributing readings was taken.
+    /// When the newest eligible report was observed, even if it supplied no
+    /// displayed figure. `None` when no report qualifies.
     pub measured_at: Option<DateTime<Utc>>,
     /// The name of the location of the test server each best reading was
     /// taken against. Absent from older backends.
@@ -6934,6 +6935,8 @@ pub struct HostNetworkTestResultView {
     pub upload_bits_per_second: Option<u64>,
     pub upload_at_limit: bool,
     /// The highest rates and lowest latency in the validity window, independently.
+    /// After a move, only tests started at the server's current location qualify.
+    /// An empty summary has no eligible reports. `None` is from older backends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub best: Option<NetworkTestSummaryView>,
 }
