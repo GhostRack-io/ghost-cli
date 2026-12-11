@@ -10305,13 +10305,21 @@ pub struct StageImageBuildCandidateRequest {
     /// The build's x86-64 level, its base's.
     pub x86_64_level: u8,
     /// The label of the build of the same image it was made from; none for
-    /// a build made from another file, of a level the image has.
+    /// a build made from another file, of a level the image has, and for a
+    /// builder image's build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_build: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub packages_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_info_url: Option<String>,
+    /// For a builder image's build only, and required for one: the label of
+    /// the build of its base image (`debian-13`) it was baked on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_image_label: Option<String>,
+    /// The file's size in bytes; required for a builder image's build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
 }
 
 /// A staged VM image build ([`StageImageBuildCandidateRequest`]).
