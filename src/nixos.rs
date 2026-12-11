@@ -1,6 +1,7 @@
 mod archive;
 mod build;
 mod builder;
+mod public;
 mod remote;
 
 use std::{path::PathBuf, time::Duration};
@@ -112,6 +113,12 @@ pub(crate) enum NixosCommand {
     Cancel {
         /// ID of the build.
         build: Uuid,
+    },
+    /// Your releases in the public cache: list, pin, unpin and delete
+    /// them.
+    Public {
+        #[command(subcommand)]
+        command: public::PublicCommand,
     },
     /// Show or set the providers remote builds may run on.
     Providers {
@@ -306,6 +313,7 @@ fn needs_account_key(command: &NixosCommand) -> Option<&'static str> {
             local, snapshot, ..
         } => (*local || *snapshot).then_some(if *local { "--local" } else { "--snapshot" }),
         NixosCommand::Build { build, .. } => build.public.is_some().then_some("--public"),
+        NixosCommand::Public { .. } => Some("nixos public"),
         NixosCommand::Rollback { .. }
         | NixosCommand::Status { .. }
         | NixosCommand::Cancel { .. }
@@ -417,6 +425,7 @@ pub(crate) async fn execute(api: &ApiClient, command: &NixosCommand) -> Result<V
             }
         }
         NixosCommand::Cancel { build } => remote::cancel(api, *build).await,
+        NixosCommand::Public { command } => public::execute(api, command).await,
         NixosCommand::Providers { set, clear } => {
             remote::providers(api, set.as_deref(), *clear).await
         }
@@ -492,8 +501,9 @@ async fn upload_local(
     let register_key = derived_key("upload", key);
     app_mutation(
         api,
+        "POST",
         &format!("/cache/instances/{}/uploads", args.instance),
-        &body,
+        Some(&body),
         &register_key,
     )
     .await?;
@@ -549,16 +559,25 @@ fn queue_key(args: &QueueArgs) -> String {
         .unwrap_or_else(fresh_idempotency_key)
 }
 
-async fn app_mutation(api: &ApiClient, target: &str, body: &Value, key: &str) -> Result<Value> {
+/// Send the signed app mutation `verb` `target` with `body` (none for a
+/// `DELETE`) under `key`, again under the same key after a transient
+/// failure, twice at most.
+async fn app_mutation(
+    api: &ApiClient,
+    verb: &str,
+    target: &str,
+    body: Option<&Value>,
+    key: &str,
+) -> Result<Value> {
     for delay in [1, 2] {
-        match api.app("nix", "POST", target, Some(body), Some(key)).await {
+        match api.app("nix", verb, target, body, Some(key)).await {
             Err(error) if is_transient(&error) => {
                 tokio::time::sleep(Duration::from_secs(delay)).await;
             }
             result => return result,
         }
     }
-    api.app("nix", "POST", target, Some(body), Some(key)).await
+    api.app("nix", verb, target, body, Some(key)).await
 }
 
 async fn queue_job(
@@ -570,7 +589,7 @@ async fn queue_job(
     key: &str,
 ) -> Result<Value> {
     let target = path(instance, operation);
-    let receipt = match app_mutation(api, &target, body, key).await {
+    let receipt = match app_mutation(api, "POST", &target, Some(body), key).await {
         Ok(receipt) => receipt,
         Err(error) if is_transient(&error) => {
             return Ok(json!({
@@ -954,6 +973,39 @@ mod tests {
         assert!(requests[1..].iter().all(|(request, _)| request == &exact));
     }
 
+    fn job_id() -> &'static str {
+        "0199a0b0-0000-7000-8000-000000000002"
+    }
+
+    #[test]
+    fn public_commands_name_a_release_and_delete_asks_unless_yes() {
+        assert!(matches!(
+            parse(&["public", "list"]),
+            Ok(NixosCommand::Public {
+                command: public::PublicCommand::List { repository: None }
+            })
+        ));
+        let Ok(NixosCommand::Public {
+            command: public::PublicCommand::List { repository },
+        }) = parse(&["public", "list", "github:org/site"])
+        else {
+            panic!("a project's releases parse");
+        };
+        assert_eq!(repository.as_deref(), Some("github:org/site"));
+        for action in ["pin", "unpin", "delete"] {
+            assert!(parse(&["public", action, job_id()]).is_ok(), "{action}");
+            assert!(parse(&["public", action, "web"]).is_err(), "{action}");
+            assert!(parse(&["public", action]).is_err(), "{action}");
+        }
+        assert!(matches!(
+            parse(&["public", "delete", job_id(), "--yes"]),
+            Ok(NixosCommand::Public {
+                command: public::PublicCommand::Delete { yes: true, .. }
+            })
+        ));
+        assert!(parse(&["public", "pin", job_id(), "--yes"]).is_err());
+    }
+
     fn a_deploy_key() -> Zeroizing<String> {
         Zeroizing::new(format!("ghd_{}", "Ab-_9".repeat(8) + "xyz"))
     }
@@ -982,6 +1034,8 @@ mod tests {
             (&["deploy", INSTANCE, "--local"][..], "--local"),
             (&["deploy", INSTANCE, "--snapshot"], "--snapshot"),
             (&["build", "--public", output], "--public"),
+            (&["public", "list"], "nixos public"),
+            (&["public", "delete", job_id()], "nixos public"),
         ] {
             let command = parse(args).unwrap();
             assert_eq!(needs_account_key(&command), Some(option));

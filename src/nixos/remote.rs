@@ -359,8 +359,9 @@ pub(super) async fn public_build(
     let created: Created = serde_json::from_value(
         app_mutation(
             api,
+            "POST",
             "/public/builds",
-            &body,
+            Some(&body),
             &derived_key("public-build", key),
         )
         .await?,
@@ -380,8 +381,17 @@ pub(super) async fn public_build(
 }
 
 async fn admit(api: &ApiClient, body: &Value, key: &str) -> Result<Created> {
-    serde_json::from_value(app_mutation(api, "/builds", body, &derived_key("build", key)).await?)
-        .context("invalid build receipt")
+    serde_json::from_value(
+        app_mutation(
+            api,
+            "POST",
+            "/builds",
+            Some(body),
+            &derived_key("build", key),
+        )
+        .await?,
+    )
+    .context("invalid build receipt")
 }
 
 /// Hosted builds and completed creates need only the metadata receipt.
@@ -389,8 +399,9 @@ async fn submit(api: &ApiClient, created: &Created, key: &str) -> Result<Value> 
     let id = created.build_id;
     app_mutation(
         api,
+        "POST",
         &format!("/builds/{id}/source/done"),
-        &json!({}),
+        Some(&json!({})),
         &derived_key("build-done", key),
     )
     .await
@@ -621,8 +632,9 @@ async fn follow(api: &ApiClient, id: Uuid, wait: Option<Duration>) -> Result<Out
 pub(super) async fn cancel(api: &ApiClient, build: Uuid) -> Result<Value> {
     app_mutation(
         api,
+        "POST",
         &format!("/builds/{build}/cancel"),
-        &json!({}),
+        Some(&json!({})),
         &crate::fresh_idempotency_key(),
     )
     .await
