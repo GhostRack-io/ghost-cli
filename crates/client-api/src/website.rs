@@ -2776,6 +2776,9 @@ pub struct OfferingView {
     /// as `gh-abcdefgh`. Absent from older backends.
     #[serde(default)]
     pub provider_alias: String,
+    /// The provider's approved HTTPS website.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_website_url: Option<String>,
     pub host_mode: HostMode,
     pub location: String,
     pub location_name: String,
@@ -3304,6 +3307,9 @@ pub struct ProviderSummaryView {
     /// Its owner's account alias, such as `gh-abcdefgh`.
     #[serde(default)]
     pub provider_alias: String,
+    /// The provider's approved HTTPS website.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_website_url: Option<String>,
     /// The distinct hosts of its public offerings.
     pub host_count: u32,
     pub offering_count: u32,
@@ -4747,7 +4753,7 @@ pub struct SetTagRedundantRequest {
 }
 
 #[allow(clippy::option_option)] // Presence distinguishes preserve, clear and set.
-fn custom_hostname_patch<'de, D: serde::Deserializer<'de>>(
+fn nullable_string_patch<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Option<String>>, D::Error> {
     Option::<String>::deserialize(deserializer).map(Some)
@@ -4781,13 +4787,13 @@ pub struct HttpProxyEntry {
     pub send_proxy_protocol: Option<bool>,
     #[serde(
         default,
-        deserialize_with = "custom_hostname_patch",
+        deserialize_with = "nullable_string_patch",
         skip_serializing_if = "Option::is_none"
     )]
     pub custom_hostname: Option<Option<String>>,
     #[serde(
         default,
-        deserialize_with = "custom_hostname_patch",
+        deserialize_with = "nullable_string_patch",
         skip_serializing_if = "Option::is_none"
     )]
     pub routing_hostname: Option<Option<String>>,
@@ -7933,6 +7939,9 @@ pub struct ProviderDisplayNameView {
     pub provider_id: Option<Uuid>,
     /// The name shown: the alias until the operator approves one.
     pub name: String,
+    /// The approved HTTPS website.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub website_url: Option<String>,
     /// The account's alias, shown beside a chosen name everywhere.
     pub alias: String,
     /// Whether the name is one the provider chose, not the alias.
@@ -7955,6 +7964,9 @@ pub struct ProviderDisplayNameView {
 pub struct ProviderDisplayNameRequestView {
     pub id: Uuid,
     pub name: String,
+    /// The proposed HTTPS website.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub website_url: Option<String>,
     /// What it holds, and its approval charges.
     pub amount_microusd: u64,
     pub created_at: DateTime<Utc>,
@@ -7964,6 +7976,9 @@ pub struct ProviderDisplayNameRequestView {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ProviderDisplayNameDecisionView {
     pub name: String,
+    /// The proposed HTTPS website.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub website_url: Option<String>,
     pub status: ProviderDisplayNameStatus,
     /// The operator's reason of a rejection.
     #[serde(default)]
@@ -7977,6 +7992,13 @@ pub struct ProviderDisplayNameDecisionView {
 #[serde(deny_unknown_fields)]
 pub struct RequestProviderDisplayNameRequest {
     pub name: String,
+    /// Omit to retain the approved website. Null or blank removes it.
+    #[serde(
+        default,
+        deserialize_with = "nullable_string_patch",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub website_url: Option<Option<String>>,
 }
 
 /// The provider's security deposit (`GetProviderSecurityDeposit`, item
@@ -10402,6 +10424,28 @@ pub struct PlatformChecksRecordedView {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn provider_website_patch_can_keep_clear_or_set_the_url() {
+        use serde_json::json;
+
+        for (body, expected) in [
+            (json!({"name": "Acme Cloud"}), None),
+            (
+                json!({"name": "Acme Cloud", "website_url": null}),
+                Some(None),
+            ),
+            (
+                json!({"name": "Acme Cloud", "website_url": "https://example.com/"}),
+                Some(Some("https://example.com/".to_owned())),
+            ),
+        ] {
+            let request: super::RequestProviderDisplayNameRequest =
+                serde_json::from_value(body.clone()).unwrap();
+            assert_eq!(request.website_url, expected);
+            assert_eq!(serde_json::to_value(request).unwrap(), body);
+        }
+    }
+
     use super::*;
 
     #[test]

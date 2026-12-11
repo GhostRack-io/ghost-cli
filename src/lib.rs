@@ -1262,6 +1262,12 @@ enum ProviderNameCommand {
     Request {
         /// The name, quoted when it has spaces.
         name: String,
+        /// The HTTPS website to publish on approval.
+        #[arg(long, conflicts_with = "clear_website_url")]
+        website_url: Option<String>,
+        /// Remove the approved website on approval.
+        #[arg(long)]
+        clear_website_url: bool,
         #[command(flatten)]
         mutation: IdempotencyArgs,
     },
@@ -8623,11 +8629,24 @@ async fn execute_provider(api: &ApiClient, command: &ProviderCommand) -> Result<
                 let name: ProviderDisplayNameView = api.read(&GetProviderDisplayName, "").await?;
                 to_value(name)
             }
-            Some(ProviderNameCommand::Request { name, mutation }) => {
+            Some(ProviderNameCommand::Request {
+                name,
+                website_url,
+                clear_website_url,
+                mutation,
+            }) => {
+                let website_url = if *clear_website_url {
+                    Some(None)
+                } else {
+                    website_url.clone().map(Some)
+                };
                 let name: ProviderDisplayNameView = api
                     .write_retryable(
                         &RequestProviderDisplayName,
-                        &RequestProviderDisplayNameRequest { name: name.clone() },
+                        &RequestProviderDisplayNameRequest {
+                            name: name.clone(),
+                            website_url,
+                        },
                         &mutation.key(),
                     )
                     .await?;
@@ -17867,6 +17886,35 @@ mod tests {
             panic!("a request");
         };
         assert_eq!(name, "Acme Cloud");
+        let parse = |flags: &[&str]| {
+            let mut args = vec!["ghost", "provider", "name", "request", "Acme Cloud"];
+            args.extend_from_slice(flags);
+            Cli::try_parse_from(args).map(|cli| cli.command)
+        };
+        let website = "https://example.com/";
+        assert!(matches!(
+            parse(&["--website-url", website]).unwrap(),
+            Command::Provider {
+                command: ProviderCommand::Name {
+                    command: Some(ProviderNameCommand::Request {
+                        website_url: Some(url), clear_website_url: false, ..
+                    })
+                }
+            } if url == website
+        ));
+        assert!(matches!(
+            parse(&["--clear-website-url"]).unwrap(),
+            Command::Provider {
+                command: ProviderCommand::Name {
+                    command: Some(ProviderNameCommand::Request {
+                        website_url: None,
+                        clear_website_url: true,
+                        ..
+                    })
+                }
+            }
+        ));
+        assert!(parse(&["--website-url", website, "--clear-website-url"]).is_err());
         let cli = Cli::try_parse_from(["ghost", "provider", "name", "withdraw"]).unwrap();
         assert!(matches!(
             cli.command,
@@ -17880,18 +17928,18 @@ mod tests {
         let output = json!({
             "provider_id": Uuid::nil(), "name": "Acme Cloud", "alias": "gh-abcd2345",
             "chosen": true, "charge_microusd": 100_000_000, "request": null,
-            "last_decision": null
+            "last_decision": null, "website_url": website
         });
         let view: ProviderDisplayNameView = serde_json::from_value(output.clone()).unwrap();
         assert!(view.chosen);
         // A backend of before names neither the charge nor the request.
         let older: ProviderDisplayNameView =
             serde_json::from_value(json!({"name": "gh-abcd2345", "alias": "gh-abcd2345"})).unwrap();
-        assert!(!older.chosen && older.request.is_none());
+        assert!(!older.chosen && older.request.is_none() && older.website_url.is_none());
         let cli = Cli::try_parse_from(["ghost", "provider", "name"]).unwrap();
         let text = render_result(&cli, &output, Terminal::plain());
         assert!(
-            text.contains("Acme Cloud") && text.contains("gh-abcd2345"),
+            text.contains("Acme Cloud") && text.contains("gh-abcd2345") && text.contains(website),
             "{text}"
         );
     }
