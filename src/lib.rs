@@ -2064,7 +2064,8 @@ struct CreateInstanceArgs {
     /// with other VMs and has a public address of its own, every port of
     /// which reaches the VM. `high_bandwidth` has a gateway of its own in
     /// the region nearest to the host and a lower traffic rate; the VM's
-    /// address is the gateway's, less port 27492, which the gateway keeps.
+    /// address is the gateway's, less ports 27492 and TCP 27493, which the
+    /// gateway keeps.
     /// `shared_ip` shares an address, a home VM's shared gateway's or a
     /// cloud VM's host's: a range of its
     /// ports (the offering's `shared_ip_ports`) reaches the VM, the first
