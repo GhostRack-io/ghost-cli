@@ -419,7 +419,6 @@ pub struct SessionPoolView {
     pub vcpu_count: u32,
     pub memory_bytes: u64,
     pub disk_bytes: u64,
-    pub router_size: SessionPoolRouterSize,
     pub created_at: DateTime<Utc>,
     pub ended_at: Option<DateTime<Utc>>,
 }
@@ -435,18 +434,6 @@ pub enum SessionPoolState {
     Deleted,
     Failed,
     /// A state added by a newer backend.
-    #[serde(other)]
-    Unknown,
-}
-
-/// The size of a session pool's router.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionPoolRouterSize {
-    Small,
-    Medium,
-    Large,
-    /// A size added by a newer backend.
     #[serde(other)]
     Unknown,
 }
