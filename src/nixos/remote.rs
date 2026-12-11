@@ -17,7 +17,7 @@ use ghostrack_client_api::flake_ref;
 use super::{BuildArgs, app_mutation, archive, build, derived_key, one_configuration};
 use crate::{
     ApiClient, JobUnsuccessful,
-    api::{is_transient, rejection},
+    api::{is_transient, rejection, rejection_code},
 };
 
 /// The most source a remote build takes (its compressed `tar.zst`).
@@ -67,6 +67,8 @@ struct StoredSource {
     id: Uuid,
     sha256: [u8; 32],
     bytes: u64,
+    #[serde(default)]
+    complete: Option<bool>,
 }
 
 impl SourceUpload {
@@ -437,32 +439,36 @@ async fn submit_source(
                 .await;
             match answer {
                 Ok(response) if response.status().is_success() => {
-                    check_source_receipt(response, id, digest, length).await?;
-                    break;
+                    match check_source_receipt(response, id, digest, length).await {
+                        Ok(()) => break,
+                        // A 200 can lose its body after the node committed.
+                        Err(error) if error.downcast_ref::<reqwest::Error>().is_some() => {}
+                        Err(error) => return Err(error),
+                    }
                 }
-                Ok(response)
-                    if attempt == SOURCE_ATTEMPTS || !retry_source_status(response.status()) =>
-                {
+                Ok(response) if !retry_source_status(response.status()) => {
                     anyhow::bail!(
                         "Nix source node refused build {id} with {}",
                         response.status()
                     );
                 }
-                Err(error) if attempt == SOURCE_ATTEMPTS => {
-                    return Err(error).context("send the source to its Nix node");
-                }
-                // This replay keeps the same build and refreshes authorization.
-                Ok(_) | Err(_) => {
-                    tokio::time::sleep(Duration::from_secs(1 << (attempt - 1))).await;
-                    *created = admit(api, body, key).await?;
-                    ensure!(
-                        created.build_id == id,
-                        "the repeated create changed the build ID"
-                    );
-                }
+                Ok(_) | Err(_) => {}
             }
+            if let Some(value) = source_done_once(api, created, key).await? {
+                return Ok(value);
+            }
+            if attempt == SOURCE_ATTEMPTS {
+                break;
+            }
+            // This replay keeps the same build and refreshes authorization.
+            tokio::time::sleep(Duration::from_secs(1 << (attempt - 1))).await;
+            *created = admit(api, body, key).await?;
+            ensure!(
+                created.build_id == id,
+                "the repeated create changed the build ID"
+            );
         }
-        receiving(api, id).await
+        confirm_source(api, created, key).await
     };
     tokio::time::timeout_at(deadline, submit)
         .await
@@ -486,7 +492,10 @@ async fn check_source_receipt(
     let receipt: StoredSource =
         serde_json::from_slice(&body).context("invalid source node receipt")?;
     ensure!(
-        receipt.id == build && receipt.sha256 == digest && receipt.bytes == length,
+        receipt.id == build
+            && receipt.sha256 == digest
+            && receipt.bytes == length
+            && receipt.complete != Some(false),
         "the Nix node returned a different source receipt"
     );
     Ok(())
@@ -502,19 +511,30 @@ fn retry_source_status(status: reqwest::StatusCode) -> bool {
         )
 }
 
-async fn receiving(api: &ApiClient, id: Uuid) -> Result<Value> {
-    let path = format!("/builds/{id}");
+async fn source_done_once(api: &ApiClient, created: &Created, key: &str) -> Result<Option<Value>> {
+    match submit(api, created, key).await {
+        Ok(value) => {
+            let status: Status =
+                serde_json::from_value(value.clone()).context("invalid build status")?;
+            ensure!(
+                status.build_id == created.build_id && !status.state.is_empty(),
+                "the Nix backend returned a different build status"
+            );
+            Ok((status.state != "receiving" || status.ending.is_some()).then_some(value))
+        }
+        Err(error)
+            if rejection_code(&error) == Some("source_incomplete") || is_transient(&error) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn confirm_source(api: &ApiClient, created: &Created, key: &str) -> Result<Value> {
     loop {
-        match api.app("nix", "GET", &path, None, None).await {
-            Ok(value) => {
-                let status: Status =
-                    serde_json::from_value(value.clone()).context("invalid build status")?;
-                if status.state != "receiving" || status.ending.is_some() {
-                    return Ok(value);
-                }
-            }
-            Err(error) if is_transient(&error) => {}
-            Err(error) => return Err(error),
+        if let Some(value) = source_done_once(api, created, key).await? {
+            return Ok(value);
         }
         tokio::time::sleep(POLL).await;
     }
@@ -678,14 +698,93 @@ mod tests {
         let id = Uuid::now_v7();
         let digest = [42; 32];
         let body = json!({"id": id, "sha256": digest, "bytes": 10}).to_string();
+        let incomplete =
+            json!({"id": id, "sha256": digest, "bytes": 10, "complete": false}).to_string();
         let (url, requests) =
-            crate::tests::canned_server(vec![(200, body.clone()), (200, body)]).await;
+            crate::tests::canned_server(vec![(200, body.clone()), (200, body), (200, incomplete)])
+                .await;
         let client = reqwest::Client::new();
         let valid = client.put(&url).body("0123456789").send().await.unwrap();
         check_source_receipt(valid, id, digest, 10).await.unwrap();
         let wrong = client.put(&url).body("0123456789").send().await.unwrap();
         assert!(check_source_receipt(wrong, id, digest, 9).await.is_err());
+        let incomplete = client.put(&url).body("0123456789").send().await.unwrap();
+        assert!(
+            check_source_receipt(incomplete, id, digest, 10)
+                .await
+                .is_err()
+        );
         assert_eq!(requests.lock().unwrap()[0].1, b"0123456789");
+    }
+
+    #[tokio::test]
+    async fn a_truncated_success_receipt_is_a_transport_failure() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 512];
+            while !request.ends_with(b"\r\n\r\n") {
+                let read = stream.read(&mut buffer).await.unwrap();
+                assert!(read != 0);
+                request.extend_from_slice(&buffer[..read]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 200\r\nConnection: close\r\n\r\n{")
+                .await
+                .unwrap();
+            stream.shutdown().await.unwrap();
+        });
+        let response = reqwest::Client::new().put(url).send().await.unwrap();
+        let error = check_source_receipt(response, Uuid::now_v7(), [42; 32], 10)
+            .await
+            .unwrap_err();
+        assert!(error.downcast_ref::<reqwest::Error>().is_some());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unconfirmed_source_retries_metadata_on_the_primary() {
+        let id = Uuid::now_v7();
+        let incomplete = json!({"code": "source_incomplete", "message": "pending"});
+        let queued = json!({"build_id": id, "state": "queued"});
+        let (url, requests) = crate::tests::canned_server(vec![
+            (409, incomplete.to_string()),
+            (200, queued.to_string()),
+        ])
+        .await;
+        let api = ApiClient::new(
+            &url,
+            Some(crate::keys::authentication_identity(&[3; 32]).unwrap()),
+        )
+        .unwrap();
+        let created: Created = serde_json::from_value(
+            json!({"build_id": id, "state": "receiving", "chunk_bytes": 1_048_576}),
+        )
+        .unwrap();
+        assert_eq!(
+            confirm_source(&api, &created, "remote-fixture-key-01")
+                .await
+                .unwrap(),
+            queued
+        );
+        assert_eq!(
+            crate::tests::request_lines(&requests),
+            [
+                format!("POST /api/mut/v1/apps/nix/builds/{id}/source/done"),
+                format!("POST /api/mut/v1/apps/nix/builds/{id}/source/done"),
+            ]
+        );
+        assert!(
+            requests
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(_, body)| body == b"{}")
+        );
     }
 
     #[tokio::test]
