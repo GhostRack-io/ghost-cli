@@ -470,40 +470,6 @@ impl ApiClient {
         Ok(response.value)
     }
 
-    /// Send a signed app mutation whose body is `bytes` as
-    /// `application/octet-stream` (a Nix build's source chunk), under
-    /// `idempotency_key`.
-    pub(crate) async fn app_bytes(
-        &self,
-        name: &str,
-        verb: &str,
-        path: &str,
-        bytes: Vec<u8>,
-        idempotency_key: &str,
-    ) -> Result<serde_json::Value> {
-        anyhow::ensure!(
-            api::valid_app_name(name) && api::valid_app_target(path),
-            "invalid app name or local request target"
-        );
-        let method = Method::from_bytes(verb.to_ascii_uppercase().as_bytes())?;
-        anyhow::ensure!(
-            matches!(method, Method::POST | Method::PUT | Method::PATCH),
-            "unsupported app request method"
-        );
-        let target = format!("/api/mut/v1/apps/{name}{path}");
-        let response = self
-            .send_encoded(
-                method,
-                &target,
-                true,
-                Some((bytes, "application/octet-stream")),
-                Some(idempotency_key),
-                false,
-            )
-            .await?;
-        Ok(response.value)
-    }
-
     async fn send<B: Serialize + ?Sized, T: DeserializeOwned>(
         &self,
         method: Method,

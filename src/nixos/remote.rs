@@ -1,5 +1,5 @@
 //! Remote builds (item 323g4): `ghost nixos build` and `ghost nixos deploy`
-//! lock a local flake here and upload its source to the Nix app in chunks,
+//! lock a local flake here and upload its source straight to a Nix node,
 //! or name a hosted flake the builder fetches itself, then follow the build
 //! on a leased builder; the generation lands in the instance's location
 //! cache. Ctrl-C leaves the build running.
@@ -24,8 +24,8 @@ use crate::{
 const MAXIMUM_SOURCE: u64 = 64 * 1024 * 1024;
 /// How often a followed build is read.
 const POLL: Duration = Duration::from_secs(2);
-/// Tries of one source chunk after a transient failure.
-const CHUNK_ATTEMPTS: u32 = 3;
+/// Tries of an upload after a transient failure.
+const SOURCE_ATTEMPTS: u32 = 3;
 
 #[derive(Args, Clone, Default)]
 pub(crate) struct RemoteArgs {
@@ -45,7 +45,8 @@ struct Created {
     /// where the build is now.
     #[serde(default)]
     state: Option<String>,
-    chunk_bytes: usize,
+    #[serde(default)]
+    source_upload: Option<SourceUpload>,
     #[serde(default)]
     tier: Option<String>,
     #[serde(default)]
@@ -53,6 +54,36 @@ struct Created {
     /// What the create holds: the tier's ceiling over the time limit.
     #[serde(default)]
     hold_microusd: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct SourceUpload {
+    url: String,
+    token: String,
+}
+
+#[derive(Deserialize)]
+struct StoredSource {
+    id: Uuid,
+    sha256: [u8; 32],
+    bytes: u64,
+}
+
+impl SourceUpload {
+    fn url(&self, id: Uuid) -> Result<reqwest::Url> {
+        let url = reqwest::Url::parse(&self.url).context("invalid Nix source upload URL")?;
+        ensure!(
+            url.scheme() == "https"
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && url.path() == format!("/v1/sources/{id}"),
+            "invalid Nix source upload URL"
+        );
+        Ok(url)
+    }
 }
 
 impl Created {
@@ -71,7 +102,7 @@ impl Created {
     }
 
     /// Whether the build still takes its source. One that went on has it,
-    /// and one that ended has deleted it: its chunks are refused.
+    /// and one that ended accepts no source.
     fn takes_source(&self) -> bool {
         self.state
             .as_deref()
@@ -241,6 +272,7 @@ async fn create_body(
         "configuration": configuration,
         "source_sha256": format!("{:x}", Sha256::digest(&bytes)),
         "source_bytes": bytes.len(),
+        "source_upload": "node",
     });
     Ok((body, Some(bytes), locked.revision))
 }
@@ -263,15 +295,17 @@ pub(super) async fn build(
     if let Some(minutes) = remote.max_time {
         body["max_seconds"] = json!(minutes * 60);
     }
-    let created: Created = serde_json::from_value(
-        app_mutation(api, "/builds", &body, &derived_key("build", key)).await?,
-    )
-    .context("invalid build receipt")?;
+    let mut created = admit(api, &body, key).await?;
     let id = created.build_id;
     if let Some(line) = created.hold_line() {
         eprintln!("{line}");
     }
-    let queued = submit(api, &created, bytes.as_deref().unwrap_or_default(), key).await?;
+    let queued = match bytes {
+        Some(source) if created.takes_source() => {
+            submit_source(api, &mut created, &body, source, key).await?
+        }
+        _ => submit(api, &created, key).await?,
+    };
     if wait == Some(Duration::ZERO) {
         return Ok((Outcome::Running(queued), revision));
     }
@@ -343,17 +377,14 @@ pub(super) async fn public_build(
     follow(api, created.build_id, wait).await
 }
 
-/// Send `bytes` as the created build's source, then queue it: what `done`
-/// answers. A build past `receiving` (its create repeated) is sent none;
-/// its `done` answers where it is.
-async fn submit(api: &ApiClient, created: &Created, bytes: &[u8], key: &str) -> Result<Value> {
+async fn admit(api: &ApiClient, body: &Value, key: &str) -> Result<Created> {
+    serde_json::from_value(app_mutation(api, "/builds", body, &derived_key("build", key)).await?)
+        .context("invalid build receipt")
+}
+
+/// Hosted builds and completed creates need only the metadata receipt.
+async fn submit(api: &ApiClient, created: &Created, key: &str) -> Result<Value> {
     let id = created.build_id;
-    if created.takes_source() {
-        ensure!(created.chunk_bytes > 0, "invalid build chunk size");
-        for (index, chunk) in bytes.chunks(created.chunk_bytes).enumerate() {
-            put_chunk(api, id, index, chunk, key).await?;
-        }
-    }
     app_mutation(
         api,
         &format!("/builds/{id}/source/done"),
@@ -363,24 +394,130 @@ async fn submit(api: &ApiClient, created: &Created, bytes: &[u8], key: &str) -> 
     .await
 }
 
-async fn put_chunk(api: &ApiClient, id: Uuid, index: usize, chunk: &[u8], key: &str) -> Result<()> {
-    let target = format!("/builds/{id}/source/{index}");
-    let key = derived_key(&format!("build-chunk-{index}"), key);
-    for attempt in 1..=CHUNK_ATTEMPTS {
-        match api
-            .app_bytes("nix", "PUT", &target, chunk.to_vec(), &key)
-            .await
-        {
-            Ok(_) => return Ok(()),
-            Err(error) if is_transient(&error) && attempt < CHUNK_ATTEMPTS => {
-                tokio::time::sleep(Duration::from_secs(1 << (attempt - 1))).await;
+async fn submit_source(
+    api: &ApiClient,
+    created: &mut Created,
+    body: &Value,
+    bytes: Vec<u8>,
+    key: &str,
+) -> Result<Value> {
+    let id = created.build_id;
+    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+    let length = bytes.len() as u64;
+    let url = created
+        .source_upload
+        .as_ref()
+        .context("the backend did not supply a Nix source upload grant")?
+        .url(id)?;
+    let request = crate::api::http_client_builder(crate::release())?
+        .build()?
+        .put(url.clone())
+        .timeout(Duration::from_mins(15))
+        .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+        .body(bytes);
+    let deadline = tokio::time::Instant::now() + Duration::from_mins(15);
+    let submit = async {
+        for attempt in 1..=SOURCE_ATTEMPTS {
+            if !created.takes_source() {
+                break;
             }
-            Err(error) => {
-                return Err(error.context(format!("upload source chunk {index} of build {id}")));
+            let grant = created
+                .source_upload
+                .as_ref()
+                .context("the backend did not supply a Nix source upload grant")?;
+            ensure!(
+                grant.url(id)? == url,
+                "the repeated create changed the Nix source node"
+            );
+            let answer = request
+                .try_clone()
+                .context("the source request could not be retried")?
+                .bearer_auth(&grant.token)
+                .send()
+                .await;
+            match answer {
+                Ok(response) if response.status().is_success() => {
+                    check_source_receipt(response, id, digest, length).await?;
+                    break;
+                }
+                Ok(response)
+                    if attempt == SOURCE_ATTEMPTS || !retry_source_status(response.status()) =>
+                {
+                    anyhow::bail!(
+                        "Nix source node refused build {id} with {}",
+                        response.status()
+                    );
+                }
+                Err(error) if attempt == SOURCE_ATTEMPTS => {
+                    return Err(error).context("send the source to its Nix node");
+                }
+                // This replay keeps the same build and refreshes authorization.
+                Ok(_) | Err(_) => {
+                    tokio::time::sleep(Duration::from_secs(1 << (attempt - 1))).await;
+                    *created = admit(api, body, key).await?;
+                    ensure!(
+                        created.build_id == id,
+                        "the repeated create changed the build ID"
+                    );
+                }
             }
         }
+        receiving(api, id).await
+    };
+    tokio::time::timeout_at(deadline, submit)
+        .await
+        .context("the build's source submission did not finish within 15 minutes")?
+}
+
+async fn check_source_receipt(
+    mut response: reqwest::Response,
+    build: Uuid,
+    digest: [u8; 32],
+    length: u64,
+) -> Result<()> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(
+            body.len() + chunk.len() <= 2048,
+            "invalid source node receipt"
+        );
+        body.extend_from_slice(&chunk);
     }
-    unreachable!("the last attempt returns")
+    let receipt: StoredSource =
+        serde_json::from_slice(&body).context("invalid source node receipt")?;
+    ensure!(
+        receipt.id == build && receipt.sha256 == digest && receipt.bytes == length,
+        "the Nix node returned a different source receipt"
+    );
+    Ok(())
+}
+
+fn retry_source_status(status: reqwest::StatusCode) -> bool {
+    status.is_server_error()
+        || matches!(
+            status,
+            reqwest::StatusCode::UNAUTHORIZED
+                | reqwest::StatusCode::REQUEST_TIMEOUT
+                | reqwest::StatusCode::TOO_MANY_REQUESTS
+        )
+}
+
+async fn receiving(api: &ApiClient, id: Uuid) -> Result<Value> {
+    let path = format!("/builds/{id}");
+    loop {
+        match api.app("nix", "GET", &path, None, None).await {
+            Ok(value) => {
+                let status: Status =
+                    serde_json::from_value(value.clone()).context("invalid build status")?;
+                if status.state != "receiving" || status.ending.is_some() {
+                    return Ok(value);
+                }
+            }
+            Err(error) if is_transient(&error) => {}
+            Err(error) => return Err(error),
+        }
+        tokio::time::sleep(POLL).await;
+    }
 }
 
 /// Read build `id` until it ends or `wait` is over, printing its new output
@@ -513,6 +650,44 @@ mod tests {
         assert_eq!(new_output("aé", 3, 2), ("", false));
     }
 
+    #[test]
+    fn a_source_receipt_names_an_https_object_once() {
+        let id = Uuid::now_v7();
+        let receipt = |url| SourceUpload {
+            url,
+            token: "a".to_owned(),
+        };
+        assert!(
+            receipt(format!("https://node.example:5443/v1/sources/{id}"))
+                .url(id)
+                .is_ok()
+        );
+        for url in [
+            format!("http://node.example/v1/sources/{id}"),
+            format!("https://user@node.example/v1/sources/{id}"),
+            format!("https://node.example/v1/sources/{id}?redirect=1"),
+            format!("https://node.example/v1/sources/{id}#fragment"),
+            format!("https://node.example/v1/sources/{}", Uuid::nil()),
+        ] {
+            assert!(receipt(url).url(id).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_node_receipt_must_match_the_uploaded_source() {
+        let id = Uuid::now_v7();
+        let digest = [42; 32];
+        let body = json!({"id": id, "sha256": digest, "bytes": 10}).to_string();
+        let (url, requests) =
+            crate::tests::canned_server(vec![(200, body.clone()), (200, body)]).await;
+        let client = reqwest::Client::new();
+        let valid = client.put(&url).body("0123456789").send().await.unwrap();
+        check_source_receipt(valid, id, digest, 10).await.unwrap();
+        let wrong = client.put(&url).body("0123456789").send().await.unwrap();
+        assert!(check_source_receipt(wrong, id, digest, 9).await.is_err());
+        assert_eq!(requests.lock().unwrap()[0].1, b"0123456789");
+    }
+
     #[tokio::test]
     async fn a_repeated_create_of_a_build_past_receiving_sends_no_source() {
         let id = Uuid::now_v7();
@@ -531,7 +706,7 @@ mod tests {
         )
         .unwrap();
         assert!(!created.takes_source());
-        submit(&api, &created, &[7; 10], "remote-fixture-key-01")
+        submit(&api, &created, "remote-fixture-key-01")
             .await
             .unwrap();
         // No chunk: the build ended and deleted its source.
