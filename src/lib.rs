@@ -342,12 +342,15 @@ enum ImageRefreshCommand {
         #[command(flatten)]
         idempotency: IdempotencyArgs,
     },
-    /// Stage the changed stock container images of a release: the JSON of
-    /// a `StageContainerCandidates` request.
+    /// Stage the stock container images of a release that differ from the
+    /// stock, from its `images.json`: the slugs staged.
     StageContainers {
-        /// The request's JSON.
+        /// The refresh run that tests them.
+        #[arg(long)]
+        run_id: Uuid,
+        /// The release's `images.json`, or - for standard input.
         #[arg(long, value_name = "FILE")]
-        file: PathBuf,
+        images_file: PathBuf,
         #[command(flatten)]
         idempotency: IdempotencyArgs,
     },
@@ -4174,10 +4177,23 @@ async fn execute_command(cli: &Cli) -> Result<Value> {
                         .await?,
                     )
                 }
-                ImageRefreshCommand::StageContainers { file, idempotency } => {
-                    let request: ghostrack_client_api::website::StageContainerCandidatesRequest =
-                        serde_json::from_str(&read_text_file(file)?)
-                            .with_context(|| format!("decode {}", file.display()))?;
+                ImageRefreshCommand::StageContainers {
+                    run_id,
+                    images_file,
+                    idempotency,
+                } => {
+                    let images_json = if images_file.as_os_str() == "-" {
+                        let mut text = String::new();
+                        std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut text)
+                            .context("read the release's images.json from standard input")?;
+                        text
+                    } else {
+                        read_text_file(images_file)?
+                    };
+                    let request = ghostrack_client_api::website::StageContainerCandidatesRequest {
+                        run_id: *run_id,
+                        images_json,
+                    };
                     to_value(
                         api.write_retryable(
                             &ghostrack_client_api::api::StageContainerCandidates,

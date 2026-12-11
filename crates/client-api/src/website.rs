@@ -10311,26 +10311,28 @@ pub struct ImageBuildCandidateView {
 /// the canary before the operator imports the release
 /// (`StageContainerCandidates`, item 363): only the platform's
 /// `image_refresh` account stages them, and only its redeploys with
-/// [`RedeployInstanceRequest::candidate_run_id`] see them. Each entry is
-/// pinned by its digest, from the registry namespace the stock images
-/// come from. The same request again answers the same entries.
+/// [`RedeployInstanceRequest::candidate_run_id`] see them. The backend reads
+/// the release's `images.json` as the import does (item 405a) and stages
+/// the images that differ from the stock, each pinned by its digest, from
+/// the registry namespace the stock images come from. Once a run staged
+/// images, the same run again answers them again.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StageContainerCandidatesRequest {
     /// The refresh run that tests them.
     pub run_id: Uuid,
-    /// The release, `images-YYYYMMDD-N`.
-    pub container_release: String,
-    /// The changed images, as the release's import lists them.
-    pub images: Vec<StockImage>,
+    /// The release's `images.json`, as it was published.
+    pub images_json: String,
 }
 
 /// Staged stock container images ([`StageContainerCandidatesRequest`]).
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ContainerCandidatesView {
     pub run_id: Uuid,
+    /// The release, `images-YYYYMMDD-N`, as the images' tags name it.
     pub container_release: String,
-    /// The staged images' slugs, sorted.
+    /// The staged images' slugs, sorted: those that differ from the stock,
+    /// none when every image is in the stock already.
     pub images: Vec<String>,
 }
 
