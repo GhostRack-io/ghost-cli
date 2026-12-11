@@ -9953,7 +9953,7 @@ pub enum VpnConnectionState {
 /// The tracked connections a VPN connection's device may hold at once
 /// ([`CreateVpnConnectionRequest::tracked_connections`]): 4,096 included,
 /// the others for a monthly price.
-pub const VPN_TRACKED_CONNECTION_TIERS: [u32; 4] = [4_096, 16_384, 65_536, 262_144];
+pub const VPN_TRACKED_CONNECTION_TIERS: [u32; 3] = [4_096, 16_384, 65_536];
 
 /// The tracked connections a VPN connection has when the request names
 /// none.

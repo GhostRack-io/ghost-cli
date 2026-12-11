@@ -103,14 +103,14 @@ pub(crate) enum VpnCommand {
         idempotency: IdempotencyArgs,
     },
     /// Change how many connections the device may hold open at once:
-    /// 4096 (included), 16384, 65536 or 262144. More is possible while the
+    /// 4096 (included), 16384 or 65536. More is possible while the
     /// gateway has room; fewer always.
     #[command(alias = "tracked-connections")]
     MaxConnections {
         /// VPN connection ID or name, from `ghost vpn list`.
         #[arg(value_name = "CONNECTION", value_parser = parse_vpn_reference)]
         connection: InstanceReference,
-        /// 4096, 16384, 65536 or 262144.
+        /// 4096, 16384 or 65536.
         #[arg(value_name = "N", value_parser = parse_tracked_connections)]
         tracked_connections: u32,
         #[command(flatten)]
@@ -213,7 +213,7 @@ pub(crate) struct CreateArgs {
     #[arg(long, value_parser = parse_vpn_name)]
     name: Option<String>,
     /// How many connections the device may hold open at once: 4096
-    /// (included, the default), 16384, 65536 or 262144.
+    /// (included, the default), 16384 or 65536.
     #[arg(long = "max-connections", alias = "tracked-connections", value_name = "N", value_parser = parse_tracked_connections)]
     tracked_connections: Option<u32>,
     /// `vpn` (the default): the device's outgoing traffic goes through the
@@ -306,7 +306,7 @@ fn parse_tracked_connections(value: &str) -> Result<u32, String> {
         .parse::<u32>()
         .ok()
         .filter(|count| VPN_TRACKED_CONNECTION_TIERS.contains(count))
-        .ok_or_else(|| "must be 4096, 16384, 65536 or 262144".to_owned())
+        .ok_or_else(|| "must be 4096, 16384 or 65536".to_owned())
 }
 
 /// A `WireGuard` key as its tools write it: standard base64 of 32 bytes.
@@ -2167,6 +2167,7 @@ mod tests {
             vec![],
             vec!["--public-key", GATEWAY_KEY, "--qr"],
             vec!["--public-key", GATEWAY_KEY, "--max-connections", "1000"],
+            vec!["--public-key", GATEWAY_KEY, "--max-connections", "262144"],
         ] {
             let mut line = vec![
                 "ghost",
