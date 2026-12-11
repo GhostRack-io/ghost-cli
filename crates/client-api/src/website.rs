@@ -314,7 +314,8 @@ pub struct AccountSessionView {
     /// signed with an account key, which has none.
     pub session: Option<WebsiteSessionView>,
     /// Whether the account is a trial whose limits hold (no deposit yet):
-    /// it rents only instances with a shared IP on the trial hosts.
+    /// it rents with a shared IP at any size on operator-owned hosts and
+    /// up to two vCPUs from other providers.
     /// Absent from older backends.
     #[serde(default)]
     pub trial_limited: bool,
@@ -1384,9 +1385,9 @@ pub struct OfferingFilters {
     /// `raid`. `false` or absent: no filter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redundant_disks: Option<bool>,
-    /// `true`: only offerings with a host the operator lists for trials,
-    /// whose charges a trial credit pays (backlog item 294). `false` or
-    /// absent: no filter.
+    /// `true`: only offerings whose eligible charges trial credit can pay.
+    /// All sizes on operator-owned hosts and up to two vCPUs from other
+    /// providers qualify. `false` or absent: no filter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trial_host: Option<bool>,
     /// The offerings with a host that can take a clone of the caller's
@@ -2967,8 +2968,8 @@ pub struct OfferingView {
     #[serde(default)]
     pub balance_reservation_microusd: u64,
     /// Whether a trial account whose limits hold may rent it: a size with a
-    /// shared IP on a host the operator lists for trials. The
-    /// rental's admission decides; this tells the website to offer it.
+    /// shared IP at any size on operator-owned hosts and up to two vCPUs
+    /// from other providers. The rental's admission decides.
     /// Absent from older backends.
     #[serde(default)]
     pub trial_eligible: bool,
