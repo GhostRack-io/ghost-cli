@@ -867,6 +867,11 @@ pub struct EvmDepositView {
     pub chain_id: Option<u64>,
     pub address: Option<String>,
     pub custody_version: Option<u32>,
+    /// The account's deposit address on every network the server has
+    /// checked, by chain. `chain_id`, `address` and `custody_version` stay
+    /// the first of them. Older servers leave it out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<EvmDepositAddress>,
     pub minimum_microusd: u64,
     pub confirmed_microusd: u64,
     pub remaining_microusd: u64,
@@ -882,6 +887,14 @@ pub struct EvmDepositView {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_by_token: Vec<EvmDepositPending>,
     pub transactions: Vec<EvmDepositTransaction>,
+}
+
+/// An account's deposit address on one network.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct EvmDepositAddress {
+    pub chain_id: u64,
+    pub address: String,
+    pub custody_version: u32,
 }
 
 /// The observed deposits not yet credited on one network in one token.
