@@ -6917,7 +6917,7 @@ pub struct NetworkTestSummaryView {
     pub lowest_latency_country_code: Option<String>,
 }
 
-/// One host's latest result against one test server.
+/// One host's latest result in a location, with its best current readings there.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct HostNetworkTestResultView {
     pub server: String,
@@ -6933,9 +6933,12 @@ pub struct HostNetworkTestResultView {
     pub download_at_limit: bool,
     pub upload_bits_per_second: Option<u64>,
     pub upload_at_limit: bool,
+    /// The highest rates and lowest latency in the validity window, independently.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub best: Option<NetworkTestSummaryView>,
 }
 
-/// The per-server detail behind a host's network summary.
+/// A host's network summary and per-location results within the validity window.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct HostNetworkTestsView {
     pub host_id: Uuid,
