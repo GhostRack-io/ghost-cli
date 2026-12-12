@@ -19174,7 +19174,7 @@ mod tests {
                 },
             ])
         );
-        // Guest port 0 closes the public port (item 433).
+        // Guest port 0 closes the public port.
         assert_eq!(
             ports(&["set", "1021=0"]).unwrap(),
             Some(vec![PortForwardChange {
