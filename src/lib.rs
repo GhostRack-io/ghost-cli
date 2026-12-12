@@ -230,8 +230,9 @@ enum Command {
         #[command(subcommand)]
         command: RadicleCiCommand,
     },
-    /// Stage the image refresh's builds for their canaries and record its
-    /// platform checks: the platform's image refresh account alone.
+    /// Read the image refresh's catalog, stage its builds for their
+    /// canaries, record its runs and platform checks: the platform's image
+    /// refresh account alone.
     #[command(hide = true)]
     ImageRefresh {
         #[command(subcommand)]
@@ -333,10 +334,12 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ImageRefreshCommand {
+    /// The catalog the refresh decides what is due from.
+    Catalog,
     /// Stage a VM image build: the JSON of a `StageImageBuildCandidate`
     /// request.
     StageBuild {
-        /// The request's JSON.
+        /// The request's JSON, or - for standard input.
         #[arg(long, value_name = "FILE")]
         file: PathBuf,
         #[command(flatten)]
@@ -351,6 +354,16 @@ enum ImageRefreshCommand {
         /// The release's `images.json`, or - for standard input.
         #[arg(long, value_name = "FILE")]
         images_file: PathBuf,
+        #[command(flatten)]
+        idempotency: IdempotencyArgs,
+    },
+    /// Record a refresh run, which the backend publishes when it passed:
+    /// the JSON of the run's record. A recorded run answers its outcome
+    /// again.
+    Record {
+        /// The record's JSON, or - for standard input.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
         #[command(flatten)]
         idempotency: IdempotencyArgs,
     },
@@ -4171,9 +4184,13 @@ async fn execute_command(cli: &Cli) -> Result<Value> {
         Command::ImageRefresh { command } => {
             let api = api_client(cli)?;
             match command {
+                ImageRefreshCommand::Catalog => to_value(
+                    api.read(&ghostrack_client_api::api::GetImageRefreshCatalog, "")
+                        .await?,
+                ),
                 ImageRefreshCommand::StageBuild { file, idempotency } => {
                     let request: ghostrack_client_api::website::StageImageBuildCandidateRequest =
-                        serde_json::from_str(&read_text_file(file)?)
+                        serde_json::from_str(&read_text_or_stdin(file, "the staging request")?)
                             .with_context(|| format!("decode {}", file.display()))?;
                     to_value(
                         api.write_retryable(
@@ -4189,14 +4206,7 @@ async fn execute_command(cli: &Cli) -> Result<Value> {
                     images_file,
                     idempotency,
                 } => {
-                    let images_json = if images_file.as_os_str() == "-" {
-                        let mut text = String::new();
-                        std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut text)
-                            .context("read the release's images.json from standard input")?;
-                        text
-                    } else {
-                        read_text_file(images_file)?
-                    };
+                    let images_json = read_text_or_stdin(images_file, "the release's images.json")?;
                     let request = ghostrack_client_api::website::StageContainerCandidatesRequest {
                         run_id: *run_id,
                         images_json,
@@ -4204,6 +4214,19 @@ async fn execute_command(cli: &Cli) -> Result<Value> {
                     to_value(
                         api.write_retryable(
                             &ghostrack_client_api::api::StageContainerCandidates,
+                            &request,
+                            &idempotency.key(),
+                        )
+                        .await?,
+                    )
+                }
+                ImageRefreshCommand::Record { file, idempotency } => {
+                    let request: ghostrack_client_api::website::RecordImageRefreshRunRequest =
+                        serde_json::from_str(&read_text_or_stdin(file, "the run's record")?)
+                            .with_context(|| format!("decode {}", file.display()))?;
+                    to_value(
+                        api.write_retryable(
+                            &ghostrack_client_api::api::RecordImageRefreshRun,
                             &request,
                             &idempotency.key(),
                         )
@@ -16699,6 +16722,19 @@ fn host_pricing_request(
 
 fn read_text_file(path: &Path) -> Result<String> {
     fs::read_to_string(path).with_context(|| format!("read {}", path.display()))
+}
+
+/// The text of `path`, or of standard input for `-`; `what` names it in
+/// the error.
+fn read_text_or_stdin(path: &Path, what: &str) -> Result<String> {
+    if path.as_os_str() == "-" {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut text)
+            .with_context(|| format!("read {what} from standard input"))?;
+        Ok(text)
+    } else {
+        read_text_file(path)
+    }
 }
 
 fn load_required_text(literal: Option<&str>, file: Option<&Path>, label: &str) -> Result<String> {
