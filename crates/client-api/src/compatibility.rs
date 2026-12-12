@@ -87,6 +87,8 @@ pub const CLIENT_DECODED_ENUMS: &[&str] = &[
     "RestartPolicy",
     "PendingAccountActionKind",
     "PendingAccountActionState",
+    "ImageRefreshRunOutcome",
+    "BuilderImagesOutcome",
 ];
 pub const ENUMS_WITHOUT_FALLBACK: &[(&str, &str)] = &[];
 /// An enum of [`CLIENT_DECODED_ENUMS`]: its `Unknown` is a variant this
