@@ -265,7 +265,7 @@ pub const HDD_IOPS: u64 = 128;
 pub const MIN_INSTANCE_IOPS: u64 = 4;
 pub const MIN_INSTANCE_BURST_IOPS: u64 = 20;
 /// Minimum sustained write bandwidth granted to any guest, in bytes per second.
-pub const MIN_INSTANCE_WRITE_BYTES_PER_SEC: u64 = 32 * 1024;
+pub const MIN_INSTANCE_WRITE_BYTES_PER_SEC: u64 = 64 * 1024;
 /// Minimum peak write bandwidth granted to any guest, in bytes per second.
 pub const MIN_INSTANCE_BURST_WRITE_BYTES_PER_SEC: u64 = 4 * 1024 * 1024;
 /// Peak IOPS multiplier applied to the rounded share before the sustained floor.
@@ -1015,10 +1015,10 @@ mod io_limits_tests {
         let ssd = root_pool_io_budget(RootIoStorageClass::Ssd, &[], &[dev("sata", false)]);
         let hdd = root_pool_io_budget(RootIoStorageClass::Hdd, &[], &[dev("sata", true)]);
 
-        // Shared 8x on 32 threads: each guest gets 1/256 of its pool budgets.
+        // Shared 8x on 32 threads: 1/256 of the pool, with the guest floors.
         for (budget, iops, peak_iops, write, peak_write) in [
-            (nvme, 500, 4_000, 32 << 10, 4 << 20),
-            (ssd, 125, 1_000, 32 << 10, 4 << 20),
+            (nvme, 500, 4_000, 64 << 10, 4 << 20),
+            (ssd, 125, 1_000, 64 << 10, 4 << 20),
             (hdd, 4, 20, 64 << 10, 4 << 20),
         ] {
             assert_eq!(
@@ -1074,7 +1074,7 @@ mod io_limits_tests {
 
         for budget in [nvme, ssd, hdd] {
             let tiny = instance_io_limits(budget, CpuTier::Shared8x, 1, u32::MAX).unwrap();
-            assert_eq!(tiny.write_bytes_per_sec, Some(32 << 10));
+            assert_eq!(tiny.write_bytes_per_sec, Some(64 << 10));
             assert_eq!(tiny.burst_write_bytes_per_sec, Some(4 << 20));
         }
     }
