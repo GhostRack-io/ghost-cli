@@ -1866,25 +1866,20 @@ enum InstanceCommand {
     /// pinned platform releases: use `instance redeploy --stock-image` to
     /// select the image and SSH keys.
     Update(UpdateArgs),
-    /// List the larger sizes of its host an instance can be upgraded to.
+    /// List the sizes an instance can resize to on its host.
     ///
-    /// Each is an offering of the host, larger than the instance in some
-    /// respect and smaller in none, with whether the host has room for it
-    /// now and what it adds to the balance the instance holds.
+    /// Includes same-disk downgrades when available, with the price,
+    /// reservation change, and whether the host has room now.
     Upgrades {
         /// Instance ID or name, from `ghost instance list`.
         #[arg(value_name = "INSTANCE", value_parser = parse_instance_reference)]
         instance_id: InstanceReference,
     },
-    /// Upgrade an instance to a larger size of its host, in place.
+    /// Resize an instance on its host.
     ///
-    /// The guest is shut down, given the CPUs, memory and disk of the size,
-    /// and started again if it ran; it keeps its disk contents, address and
-    /// hostname. It pays the size's price from then on, as the catalog
-    /// offers it now, and holds more of the balance, as `ghost instance
-    /// upgrades` lists. A root
-    /// filesystem grows into a larger disk on the next boot where cloud-init
-    /// runs; grow it yourself on other systems.
+    /// A running instance restarts with the new CPUs and memory. An upgrade
+    /// can grow the disk. Use --downgrade to select a smaller CPU or memory
+    /// shape with the same disk. The new price starts when the job succeeds.
     Upgrade(UpgradeArgs),
     /// Move an instance to another host of its LAN mesh, at that host's
     /// offering, or to another offering of its own host.
@@ -2490,7 +2485,10 @@ struct UpgradeArgs {
     /// The offering of the size, from `ghost instance upgrades`.
     #[arg(long, value_name = "OFFERING")]
     offering: String,
-    /// Confirm the shutdown and restart of the instance.
+    /// Authorize a smaller CPU or memory shape with the same disk.
+    #[arg(long)]
+    downgrade: bool,
+    /// Confirm the resize. A running instance restarts.
     #[arg(long)]
     yes: bool,
     #[command(flatten)]
@@ -5735,7 +5733,8 @@ impl Summary {
                 "disk",
                 "base_per_month",
                 "full_cpu_per_month",
-                "extra_hold",
+                "resize",
+                "hold_change",
                 "available",
             ],
             rows: upgrades
@@ -5750,7 +5749,14 @@ impl Summary {
                         "full_cpu_per_month": pretty::dollars(
                             upgrade.full_utilization_price_microusd_per_month
                         ),
-                        "extra_hold": pretty::dollars(upgrade.balance_reservation_increase_microusd),
+                        "resize": if upgrade.downgrade { "downgrade" } else { "upgrade" },
+                        "hold_change": if upgrade.balance_reservation_decrease_microusd > 0 {
+                            format!("-{}", pretty::dollars(upgrade.balance_reservation_decrease_microusd))
+                        } else if upgrade.balance_reservation_increase_microusd > 0 {
+                            format!("+{}", pretty::dollars(upgrade.balance_reservation_increase_microusd))
+                        } else {
+                            String::new()
+                        },
                         "available": upgrade.available,
                     })
                 })
@@ -11024,14 +11030,15 @@ async fn execute_instance(
         }
         InstanceCommand::Upgrades { instance_id } => {
             let instance_id = resolve_instance(api, instance_id, InstanceUse::Read).await?;
-            let upgrades: Vec<InstanceUpgradeView> =
-                api.read(&ListInstanceUpgrades { instance_id }, "").await?;
+            let upgrades: Vec<InstanceUpgradeView> = api
+                .read(&ListInstanceUpgrades { instance_id }, RESIZE_SIZES_QUERY)
+                .await?;
             to_value(upgrades)
         }
         InstanceCommand::Upgrade(args) => {
             let instance_id = resolve_instance(api, &args.instance_id, InstanceUse::Change).await?;
             if !cli.globals.compact {
-                quote_upgrade(api, instance_id, &args.offering).await;
+                quote_upgrade(api, instance_id, &args.offering, args.downgrade).await;
             }
             if !args.yes {
                 // A larger disk drops the instance's snapshots (item 298).
@@ -11040,7 +11047,9 @@ async fn execute_instance(
                 let dropped = if let Some(instance) = instance
                     .as_ref()
                     .filter(|instance| instance.snapshots_supported)
-                    && let Ok(upgrades) = api.read(&ListInstanceUpgrades { instance_id }, "").await
+                    && let Ok(upgrades) = api
+                        .read(&ListInstanceUpgrades { instance_id }, RESIZE_SIZES_QUERY)
+                        .await
                     && upgrades.iter().any(|upgrade: &InstanceUpgradeView| {
                         upgrade.offering_id == args.offering
                             && upgrade.root_disk_bytes > instance.root_disk_bytes
@@ -11050,15 +11059,16 @@ async fn execute_instance(
                     None
                 };
                 return Err(Preview::new(
-                    instance_preview_title("Upgrade", &args.instance_id, Some(instance_id), None),
+                    instance_preview_title("Resize", &args.instance_id, Some(instance_id), None),
                     format!(
-                        "an upgrade shuts the instance down and starts it again.\nTo upgrade: ghost instance upgrade {} --offering {} --yes",
+                        "a running instance restarts with the new size.\nTo resize: ghost instance upgrade {} --offering {}{} --yes",
                         escape_control(&instance_reference_text(&args.instance_id)),
-                        escape_control(&args.offering)
+                        escape_control(&args.offering),
+                        if args.downgrade { " --downgrade" } else { "" },
                     ),
                 )
                 .row("Offering", Some(args.offering.clone()))
-                .effect("an upgrade shuts the instance down and starts it again")
+                .effect("a running instance restarts with the new size")
                 .effect(dropped.as_deref().unwrap_or_default())
                 .refusal());
             }
@@ -11067,6 +11077,7 @@ async fn execute_instance(
                     &UpgradeInstance { instance_id },
                     &UpgradeInstanceRequest {
                         offering_id: args.offering.clone(),
+                        downgrade: args.downgrade,
                     },
                     &retried_by_id(args.mutation.key(), &args.instance_id, instance_id),
                 )
@@ -13839,7 +13850,7 @@ fn job_step_words(key: &str) -> String {
         "reset_instance_access" => "restarting the instance to reset SSH access",
         "rescue_instance" => "booting the rescue system",
         "end_instance_rescue" => "booting the instance's own system",
-        "upgrade_instance" => "upgrading the instance",
+        "upgrade_instance" => "resizing the instance",
         "set_power_state" => "changing the power state",
         "wait_for_ssh" => "waiting for SSH",
         "create_backup" => "creating the backup",
@@ -14512,7 +14523,7 @@ fn upgrade_quote(
         .find(|upgrade| upgrade.offering_id == offering_id)
     else {
         return Err(format!(
-            "offering {} is not among this instance's upgrades right now (ghost instance upgrades {} lists them), or this repeats an upgrade already made; the backend decides",
+            "offering {} is not listed for this instance right now (ghost instance upgrades {} lists them), or this repeats a resize already made; the backend decides",
             escape_control(offering_id),
             instance.instance_id
         ));
@@ -14567,16 +14578,25 @@ fn upgrade_quote(
                 "+{}",
                 pretty::dollars(upgrade.balance_reservation_increase_microusd)
             ),
-            "more of your balance, taken now".to_owned(),
+            "more of your balance, reserved now".to_owned(),
+        ));
+    }
+    if upgrade.balance_reservation_decrease_microusd > 0 {
+        rows.push(QuoteRow::Money(
+            "Released",
+            pretty::dollars(upgrade.balance_reservation_decrease_microusd),
+            "back to your balance on success".to_owned(),
         ));
     }
     let mut lines = vec![format!(
-        "Upgrading {} ({}):",
+        "Resizing {} ({}):",
         escape_control(instance.display_name()),
         instance.instance_id
     )];
     lines.extend(quote_block(&rows, colors));
-    lines.push("  The instance shuts down and starts again with the new size.".to_owned());
+    if instance.state == InstanceState::Running {
+        lines.push("  The instance restarts with the new size.".to_owned());
+    }
     Ok(lines)
 }
 
@@ -14759,18 +14779,30 @@ async fn quote_move(
     Ok(())
 }
 
-/// Print what an upgrade changes before it is asked for. A read that fails
-/// only costs the quote.
-async fn quote_upgrade(api: &ApiClient, instance_id: Uuid, offering_id: &str) {
+const RESIZE_SIZES_QUERY: &str = "include_downgrades=true";
+
+/// Print the resize quote if the size is listed and available.
+async fn quote_upgrade(api: &ApiClient, instance_id: Uuid, offering_id: &str, downgrade: bool) {
     let colors = Terminal::stderr().colors;
     let read = async {
         let instance: InstanceView = api.read(&GetInstance { instance_id }, "").await?;
-        let upgrades: Vec<InstanceUpgradeView> =
-            api.read(&ListInstanceUpgrades { instance_id }, "").await?;
+        let upgrades: Vec<InstanceUpgradeView> = api
+            .read(&ListInstanceUpgrades { instance_id }, RESIZE_SIZES_QUERY)
+            .await?;
         Ok::<_, anyhow::Error>((instance, upgrades))
     };
     match read.await {
         Ok((instance, upgrades)) => {
+            if upgrades
+                .iter()
+                .any(|size| size.offering_id == offering_id && size.downgrade != downgrade)
+            {
+                notice(if downgrade {
+                    "This size is an upgrade. Remove --downgrade to select it."
+                } else {
+                    "This size is a downgrade. Add --downgrade to select it."
+                });
+            }
             match upgrade_quote(&instance, &upgrades, offering_id, colors) {
                 Ok(lines) => {
                     for line in lines {
@@ -24014,6 +24046,8 @@ mod tests {
             base_price_microusd_per_month: 3_000_000,
             full_utilization_price_microusd_per_month: 6_000_000,
             balance_reservation_increase_microusd: 1_000_000,
+            balance_reservation_decrease_microusd: 0,
+            downgrade: false,
             available: true,
         };
         let output = to_value(vec![
@@ -31241,7 +31275,8 @@ mod tests {
         assert_eq!(
             rows[1],
             [
-                "of2_x", "4", "vCPU", "8", "GiB", "64", "GiB", "$3.00", "$6.00", "$1.00", "yes"
+                "of2_x", "4", "vCPU", "8", "GiB", "64", "GiB", "$3.00", "$6.00", "upgrade",
+                "+$1.00", "yes"
             ],
             "{text}"
         );
@@ -31346,6 +31381,8 @@ mod tests {
             base_price_microusd_per_month: 4_700_000,
             full_utilization_price_microusd_per_month: 14_120_000,
             balance_reservation_increase_microusd: 1_200_000,
+            balance_reservation_decrease_microusd: 0,
+            downgrade: false,
             available,
         }
     }
@@ -31366,13 +31403,13 @@ mod tests {
         assert_eq!(
             quote,
             [
-                format!("Upgrading web-1 ({}):", Uuid::nil()),
+                format!("Resizing web-1 ({}):", Uuid::nil()),
                 "  Size      2 vCPU, 4 GiB RAM, 20 GiB disk  →  4 vCPU, 8 GiB RAM, 40 GiB disk"
                     .to_owned(),
                 "  Monthly    $2.35 → $4.70  base".to_owned(),
                 "            $7.06 → $14.12  at full CPU".to_owned(),
-                "  Held              +$1.20  more of your balance, taken now".to_owned(),
-                "  The instance shuts down and starts again with the new size.".to_owned(),
+                "  Held              +$1.20  more of your balance, reserved now".to_owned(),
+                "  The instance restarts with the new size.".to_owned(),
             ],
             "{quote:#?}"
         );
@@ -31393,8 +31430,8 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            unlisted.contains("not among this instance's upgrades")
-                && unlisted.contains("repeats an upgrade already made"),
+            unlisted.contains("not listed for this instance")
+                && unlisted.contains("repeats a resize already made"),
             "{unlisted}"
         );
         let full = upgrade_quote(
@@ -31978,6 +32015,53 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_downgrade_posts_explicit_consent_and_an_upgrade_omits_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let seed = directory.path().join("account.seed");
+        keys::generate_seed(&seed).unwrap();
+        let id = Uuid::nil().to_string();
+        for downgrade in [false, true] {
+            let mut size = quoted_upgrade(true);
+            size.downgrade = downgrade;
+            if downgrade {
+                size.balance_reservation_increase_microusd = 0;
+                size.balance_reservation_decrease_microusd = 1_000_000;
+            }
+            let job_id = Uuid::now_v7();
+            let (url, received) = canned_server(vec![
+                (200, serde_json::to_string(&quoted_instance(true)).unwrap()),
+                (200, serde_json::to_string(&[size]).unwrap()),
+                (
+                    202,
+                    json!({"job_id": job_id, "resource_id": Uuid::nil(),
+                             "status_url": format!("/v1/jobs/{job_id}")})
+                    .to_string(),
+                ),
+            ])
+            .await;
+            let mut args = vec!["instance", "upgrade", &id, "--offering", "of2_up", "--yes"];
+            if downgrade {
+                args.push("--downgrade");
+            }
+            assert_eq!(
+                execute(&account_command(&url, &seed, &args)).await.unwrap()["job_id"],
+                job_id.to_string()
+            );
+            assert_eq!(
+                request_lines(&received)[1],
+                format!("GET /v1/instances/{id}/upgrades?include_downgrades=true")
+            );
+            let body: Value = serde_json::from_slice(&received.lock().unwrap()[2].1).unwrap();
+            let expected = if downgrade {
+                json!({"offering_id": "of2_up", "downgrade": true})
+            } else {
+                json!({"offering_id": "of2_up"})
+            };
+            assert_eq!(body, expected);
+        }
+    }
+
     /// Both commands read before they write and, without `--yes`, write
     /// nothing and name the command to run; a failed read never stops them.
     #[tokio::test]
@@ -32006,10 +32090,10 @@ mod tests {
         .await
         .unwrap_err();
         assert!(
-            error.to_string().starts_with(&format!("Upgrade {id}\n"))
+            error.to_string().starts_with(&format!("Resize {id}\n"))
                 && error
                     .to_string()
-                    .contains("An upgrade shuts the instance down and starts it again.")
+                    .contains("A running instance restarts with the new size.")
                 && ends_with_go_ahead(&error.to_string()),
             "{error}"
         );
@@ -32017,7 +32101,7 @@ mod tests {
             request_lines(&received),
             [
                 format!("GET /v1/instances/{id}"),
-                format!("GET /v1/instances/{id}/upgrades")
+                format!("GET /v1/instances/{id}/upgrades?include_downgrades=true")
             ]
         );
 

@@ -4352,14 +4352,15 @@ pub struct SetPowerStateRequest {
     pub state: PowerState,
 }
 
-/// Upgrade an instance to a larger size of its host, in place.
+/// Select a different size on the instance's host, in place.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpgradeInstanceRequest {
-    /// An offering of the instance's host that is larger than the instance
-    /// in some respect and smaller in none, as `ListInstanceUpgrades` lists
-    /// them.
+    /// A size of the instance's host, as listed by `ListInstanceUpgrades`.
     pub offering_id: String,
+    /// Whether the target must be a same-disk downgrade.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub downgrade: bool,
 }
 
 /// Move an instance to another host of its LAN mesh (item 295b): it is
@@ -4465,7 +4466,16 @@ pub struct MovePreviewQuery {
     pub snapshot_reserve_bytes: Option<u64>,
 }
 
-/// A size the instance can be upgraded to: a larger offering of its host.
+/// Which sizes to include in the resize options for an instance.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstanceUpgradeQuery {
+    /// Include eligible same-disk downgrades.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_downgrades: bool,
+}
+
+/// A size available for resize on the instance's host.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct InstanceUpgradeView {
     pub offering_id: String,
@@ -4478,6 +4488,12 @@ pub struct InstanceUpgradeView {
     /// What the upgrade adds to the balance the instance holds; the
     /// balance must cover it.
     pub balance_reservation_increase_microusd: u64,
+    /// What a successful downgrade gives back from the instance's hold.
+    #[serde(default)]
+    pub balance_reservation_decrease_microusd: u64,
+    /// Whether the resize is a same-disk compute downgrade.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub downgrade: bool,
     /// Whether its host has room for the size on the instance's root pool
     /// right now, beside what the instance holds already.
     pub available: bool,
