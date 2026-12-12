@@ -246,33 +246,32 @@ impl std::fmt::Display for StorageClass {
     }
 }
 
-/// Fixed platform-default write throughput ceiling for a single `NVMe` root pool
-/// (2,048 MiB/s).
-pub const NVME_WRITE_BYTES_PER_SEC: u64 = 2048 * 1024 * 1024;
-/// Fixed platform-default combined read+write IOPS ceiling for a single `NVMe`
-/// root pool.
-pub const NVME_IOPS: u64 = 192_000;
-/// Fixed platform-default write throughput ceiling for a single SSD root pool
-/// (512 MiB/s).
-pub const SSD_WRITE_BYTES_PER_SEC: u64 = 512 * 1024 * 1024;
-/// Fixed platform-default combined read+write IOPS ceiling for a single SSD
-/// root pool.
-pub const SSD_IOPS: u64 = 48_000;
-/// Fixed platform-default write throughput ceiling for a single HDD root pool
-/// (192 MiB/s), protecting SMR drives from sustained write collapse.
-pub const HDD_WRITE_BYTES_PER_SEC: u64 = 192 * 1024 * 1024;
-/// Fixed platform-default combined read+write IOPS ceiling for a single HDD
-/// root pool.
-pub const HDD_IOPS: u64 = 192;
-/// Minimum sustained combined IOPS granted to any guest, across all classes.
-pub const MIN_INSTANCE_IOPS: u64 = 10;
-/// Minimum sustained write throughput granted to any guest across all classes
-/// (4 MiB/s).
-pub const MIN_INSTANCE_WRITE_BYTES_PER_SEC: u64 = 4 * 1024 * 1024;
-/// Burst multiplier applied to a guest's sustained IOPS and write caps.
-pub const IO_BURST_MULTIPLIER: u64 = 4;
-/// Duration (in seconds) of the 4× leaky-bucket I/O burst window.
-pub const IO_BURST_SECONDS: u32 = 10;
+/// Sustained and peak write bandwidth per NVMe root pool, in bytes per second.
+pub const NVME_WRITE_BYTES_PER_SEC: u64 = 8 * 1024 * 1024;
+pub const NVME_BURST_WRITE_BYTES_PER_SEC: u64 = 1024 * 1024 * 1024;
+/// Base combined read and write IOPS per NVMe root pool.
+pub const NVME_IOPS: u64 = 128_000;
+/// Sustained and peak write bandwidth per SSD root pool, in bytes per second.
+pub const SSD_WRITE_BYTES_PER_SEC: u64 = 8 * 1024 * 1024;
+pub const SSD_BURST_WRITE_BYTES_PER_SEC: u64 = 512 * 1024 * 1024;
+/// Base combined read and write IOPS per SSD root pool.
+pub const SSD_IOPS: u64 = 32_000;
+/// Sustained and peak write bandwidth per HDD root pool, in bytes per second.
+pub const HDD_WRITE_BYTES_PER_SEC: u64 = 16 * 1024 * 1024;
+pub const HDD_BURST_WRITE_BYTES_PER_SEC: u64 = 128 * 1024 * 1024;
+/// Base combined read and write IOPS per HDD root pool.
+pub const HDD_IOPS: u64 = 128;
+/// Minimum sustained and peak combined IOPS granted to any guest.
+pub const MIN_INSTANCE_IOPS: u64 = 4;
+pub const MIN_INSTANCE_BURST_IOPS: u64 = 20;
+/// Minimum peak write bandwidth granted to any guest, in bytes per second.
+pub const MIN_INSTANCE_BURST_WRITE_BYTES_PER_SEC: u64 = 4 * 1024 * 1024;
+/// Peak IOPS multiplier applied to the rounded share before the sustained floor.
+pub const IO_BURST_MULTIPLIER: u64 = 8;
+/// Configured IOPS burst length in seconds.
+pub const IO_BURST_SECONDS: u32 = 60;
+/// Target time at peak write rate in seconds.
+pub const WRITE_BURST_SECONDS: u32 = 600;
 
 /// Effective root-pool storage class used for I/O budgets, ordered from
 /// slowest to fastest (`Hdd < Ssd < Nvme`).
@@ -364,6 +363,8 @@ pub struct RootPoolIoBudget {
     pub total_iops: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write_bytes_per_sec: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub burst_write_bytes_per_sec: Option<u64>,
 }
 
 /// Per-instance root-disk (`vda`) I/O limits and burst parameters.
@@ -375,7 +376,11 @@ pub struct InstanceIoLimits {
     pub write_bytes_per_sec: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub burst_write_bytes_per_sec: Option<u64>,
+    /// Configured IOPS burst length in seconds.
     pub burst_seconds: u32,
+    /// Target time at peak write rate in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_burst_seconds: Option<u32>,
 }
 
 /// Detect the effective root-pool I/O storage class from its backing devices
@@ -493,23 +498,35 @@ impl RootPoolIoBudget {
     #[must_use]
     pub fn with_multiplier(effective_class: RootIoStorageClass, raid_multiplier: u32) -> Self {
         let multiplier = u64::from(raid_multiplier);
-        let (base_iops, base_write_bytes_per_sec) = match effective_class {
-            RootIoStorageClass::Nvme => (NVME_IOPS, Some(NVME_WRITE_BYTES_PER_SEC)),
-            RootIoStorageClass::Ssd => (SSD_IOPS, Some(SSD_WRITE_BYTES_PER_SEC)),
-            RootIoStorageClass::Hdd => (HDD_IOPS, Some(HDD_WRITE_BYTES_PER_SEC)),
+        let (base_iops, sustained_write, peak_write) = match effective_class {
+            RootIoStorageClass::Nvme => (
+                NVME_IOPS,
+                NVME_WRITE_BYTES_PER_SEC,
+                NVME_BURST_WRITE_BYTES_PER_SEC,
+            ),
+            RootIoStorageClass::Ssd => (
+                SSD_IOPS,
+                SSD_WRITE_BYTES_PER_SEC,
+                SSD_BURST_WRITE_BYTES_PER_SEC,
+            ),
+            RootIoStorageClass::Hdd => (
+                HDD_IOPS,
+                HDD_WRITE_BYTES_PER_SEC,
+                HDD_BURST_WRITE_BYTES_PER_SEC,
+            ),
         };
         Self {
             storage_class: effective_class,
             raid_multiplier,
             total_iops: base_iops.saturating_mul(multiplier),
-            write_bytes_per_sec: base_write_bytes_per_sec
-                .map(|bytes| bytes.saturating_mul(multiplier)),
+            write_bytes_per_sec: Some(sustained_write),
+            burst_write_bytes_per_sec: Some(peak_write),
         }
     }
 }
 
-/// Derive an instance's sustained and 4×/10s burst root-disk I/O limits from
-/// its root pool budget, CPU tier, vCPU count, and the host's sellable thread
+/// Derive an instance's sustained and peak root-disk I/O limits from its
+/// root pool budget, CPU tier, vCPU count, and the host's sellable thread
 /// count (`allowed_numa_node_count * cpu_core_limit_per_numa_node`).
 #[must_use]
 pub fn instance_io_limits(
@@ -524,23 +541,25 @@ pub fn instance_io_limits(
     let share_ratio = u128::from(cpu_tier.share_ratio()?);
     let num = u128::from(vcpu_count);
     let den = share_ratio.checked_mul(u128::from(host_sellable_threads))?;
+    let guest_share = |pool_rate: u64| {
+        let rate = u128::from(pool_rate).saturating_mul(num).div_ceil(den);
+        u64::try_from(rate).unwrap_or(u64::MAX)
+    };
 
-    let sustained_iops = u128::from(budget.total_iops)
-        .saturating_mul(num)
-        .div_ceil(den)
-        .max(u128::from(MIN_INSTANCE_IOPS));
-    let total_iops = u64::try_from(sustained_iops).unwrap_or(u64::MAX);
-    let burst_total_iops = total_iops.saturating_mul(IO_BURST_MULTIPLIER);
+    let iops_share = guest_share(budget.total_iops);
+    let total_iops = iops_share.max(MIN_INSTANCE_IOPS);
+    let burst_total_iops = iops_share
+        .saturating_mul(IO_BURST_MULTIPLIER)
+        .max(MIN_INSTANCE_BURST_IOPS);
 
-    let write_bytes_per_sec = budget.write_bytes_per_sec.map(|pool_write| {
-        let sustained_bytes = u128::from(pool_write)
-            .saturating_mul(num)
-            .div_ceil(den)
-            .max(u128::from(MIN_INSTANCE_WRITE_BYTES_PER_SEC));
-        u64::try_from(sustained_bytes).unwrap_or(u64::MAX)
-    });
-    let burst_write_bytes_per_sec =
-        write_bytes_per_sec.map(|bytes| bytes.saturating_mul(IO_BURST_MULTIPLIER));
+    let write_bytes_per_sec = budget
+        .write_bytes_per_sec
+        .map(guest_share)
+        .filter(|&rate| rate > 0);
+    let burst_write_bytes_per_sec = budget
+        .burst_write_bytes_per_sec
+        .map(|rate| guest_share(rate).max(MIN_INSTANCE_BURST_WRITE_BYTES_PER_SEC))
+        .filter(|&peak| write_bytes_per_sec.is_some_and(|sustained| peak > sustained));
 
     Some(InstanceIoLimits {
         total_iops,
@@ -548,6 +567,7 @@ pub fn instance_io_limits(
         write_bytes_per_sec,
         burst_write_bytes_per_sec,
         burst_seconds: IO_BURST_SECONDS,
+        write_burst_seconds: burst_write_bytes_per_sec.map(|_| WRITE_BURST_SECONDS),
     })
 }
 
@@ -972,14 +992,19 @@ mod io_limits_tests {
     }
 
     #[test]
-    fn explicit_raid_multiplier_sets_both_pool_limits() {
-        let ssd = RootPoolIoBudget::with_multiplier(RootIoStorageClass::Ssd, 1);
-        assert_eq!(ssd.total_iops, 48_000);
-        assert_eq!(ssd.write_bytes_per_sec, Some(512 * 1024 * 1024));
-
-        let hdd = RootPoolIoBudget::with_multiplier(RootIoStorageClass::Hdd, 2);
-        assert_eq!(hdd.total_iops, 384);
-        assert_eq!(hdd.write_bytes_per_sec, Some(384 * 1024 * 1024));
+    fn raid_multiplier_scales_only_iops_for_each_pool_class() {
+        for (class, base_iops, sustained_mib, peak_mib) in [
+            (RootIoStorageClass::Nvme, 128_000, 8, 1024),
+            (RootIoStorageClass::Ssd, 32_000, 8, 512),
+            (RootIoStorageClass::Hdd, 128, 16, 128),
+        ] {
+            for multiplier in [1, 2, 4] {
+                let budget = RootPoolIoBudget::with_multiplier(class, multiplier);
+                assert_eq!(budget.total_iops, base_iops * u64::from(multiplier));
+                assert_eq!(budget.write_bytes_per_sec, Some(sustained_mib << 20));
+                assert_eq!(budget.burst_write_bytes_per_sec, Some(peak_mib << 20));
+            }
+        }
     }
 
     #[test]
@@ -988,86 +1013,79 @@ mod io_limits_tests {
         let ssd = root_pool_io_budget(RootIoStorageClass::Ssd, &[], &[dev("sata", false)]);
         let hdd = root_pool_io_budget(RootIoStorageClass::Hdd, &[], &[dev("sata", true)]);
 
-        // 32-thread NVMe Shared 8x, 1 vCPU -> 750 IOPS, 8 MiB/s
-        assert_eq!(
-            instance_io_limits(nvme, CpuTier::Shared8x, 1, 32),
-            Some(InstanceIoLimits {
-                total_iops: 750,
-                burst_total_iops: 3_000,
-                write_bytes_per_sec: Some(8 * 1024 * 1024),
-                burst_write_bytes_per_sec: Some(32 * 1024 * 1024),
-                burst_seconds: 10,
-            })
-        );
+        // Shared 8x on 32 threads: each guest gets 1/256 of its pool budgets.
+        for (budget, iops, peak_iops, write, peak_write) in [
+            (nvme, 500, 4_000, 32 << 10, 4 << 20),
+            (ssd, 125, 1_000, 32 << 10, 4 << 20),
+            (hdd, 4, 20, 64 << 10, 4 << 20),
+        ] {
+            assert_eq!(
+                instance_io_limits(budget, CpuTier::Shared8x, 1, 32),
+                Some(InstanceIoLimits {
+                    total_iops: iops,
+                    burst_total_iops: peak_iops,
+                    write_bytes_per_sec: Some(write),
+                    burst_write_bytes_per_sec: Some(peak_write),
+                    burst_seconds: 60,
+                    write_burst_seconds: Some(600),
+                })
+            );
+        }
 
-        // 32-thread SSD Shared 8x, 1 vCPU -> 188 IOPS (ceil of 187.5), 4 MiB/s floor
-        assert_eq!(
-            instance_io_limits(ssd, CpuTier::Shared8x, 1, 32),
-            Some(InstanceIoLimits {
-                total_iops: 188,
-                burst_total_iops: 752,
-                write_bytes_per_sec: Some(4 * 1024 * 1024),
-                burst_write_bytes_per_sec: Some(16 * 1024 * 1024),
-                burst_seconds: 10,
-            })
-        );
+        // A rounded share of 3 keeps the sustained IOPS floor and peaks at 24.
+        let limits = instance_io_limits(hdd, CpuTier::Shared2x, 1, 24).unwrap();
+        assert_eq!(limits.total_iops, 4);
+        assert_eq!(limits.burst_total_iops, 24);
+        assert_eq!(limits.write_bytes_per_sec, Some(349_526));
+        assert_eq!(limits.burst_write_bytes_per_sec, Some(4 << 20));
 
-        // 32-thread HDD Shared 8x, 1 vCPU -> 10 IOPS floor, 4 MiB/s write floor
-        assert_eq!(
-            instance_io_limits(hdd, CpuTier::Shared8x, 1, 32),
-            Some(InstanceIoLimits {
-                total_iops: 10,
-                burst_total_iops: 40,
-                write_bytes_per_sec: Some(4 * 1024 * 1024),
-                burst_write_bytes_per_sec: Some(16 * 1024 * 1024),
-                burst_seconds: 10,
-            })
-        );
-
-        // 32-thread HDD Dedicated 4 vCPU -> 24 IOPS, 24 MiB/s write
-        assert_eq!(
-            instance_io_limits(hdd, CpuTier::Shared1x, 4, 32),
-            Some(InstanceIoLimits {
-                total_iops: 24,
-                burst_total_iops: 96,
-                write_bytes_per_sec: Some(24 * 1024 * 1024),
-                burst_write_bytes_per_sec: Some(96 * 1024 * 1024),
-                burst_seconds: 10,
-            })
-        );
-
-        // 24-thread SSD Shared 2x, 1 vCPU -> 1000 IOPS, fractional 11,184,811 B/s (~10.7 MiB/s)
+        // Both fractional write rates round up. IOPS multiply after rounding.
         let frac = instance_io_limits(ssd, CpuTier::Shared2x, 1, 24).unwrap();
-        assert_eq!(frac.total_iops, 1_000);
-        assert_eq!(frac.write_bytes_per_sec, Some(11_184_811));
-        assert_eq!(frac.burst_write_bytes_per_sec, Some(44_739_244));
+        assert_eq!(frac.total_iops, 667);
+        assert_eq!(frac.burst_total_iops, 5_336);
+        assert_eq!(frac.write_bytes_per_sec, Some(174_763));
+        assert_eq!(frac.burst_write_bytes_per_sec, Some(11_184_811));
 
-        // 100%-host dedicated guest: 4x burst is NOT clamped to the pool budget
         let full = instance_io_limits(nvme, CpuTier::Shared1x, 32, 32).unwrap();
-        assert_eq!(full.total_iops, NVME_IOPS);
-        assert_eq!(full.burst_total_iops, NVME_IOPS * 4);
-        assert_eq!(full.write_bytes_per_sec, Some(NVME_WRITE_BYTES_PER_SEC));
-        assert_eq!(
-            full.burst_write_bytes_per_sec,
-            Some(NVME_WRITE_BYTES_PER_SEC * 4)
-        );
+        assert_eq!(full.total_iops, 128_000);
+        assert_eq!(full.burst_total_iops, 1_024_000);
+        assert_eq!(full.write_bytes_per_sec, Some(8 << 20));
+        assert_eq!(full.burst_write_bytes_per_sec, Some(1024 << 20));
 
-        // Zero inputs and unknown tier return None
         assert_eq!(instance_io_limits(nvme, CpuTier::Shared1x, 0, 32), None);
         assert_eq!(instance_io_limits(nvme, CpuTier::Shared1x, 1, 0), None);
         assert_eq!(instance_io_limits(nvme, CpuTier::Unknown, 1, 32), None);
 
-        // Overflow safety on extreme budgets/vcpus
+        // Saturated rates remain sustained settings when no larger peak fits.
         let huge = RootPoolIoBudget {
-            storage_class: RootIoStorageClass::Nvme,
-            raid_multiplier: u32::MAX,
             total_iops: u64::MAX,
             write_bytes_per_sec: Some(u64::MAX),
+            burst_write_bytes_per_sec: Some(u64::MAX),
+            ..nvme
         };
         let huge_limits = instance_io_limits(huge, CpuTier::Shared1x, u32::MAX, 1).unwrap();
         assert_eq!(huge_limits.total_iops, u64::MAX);
         assert_eq!(huge_limits.burst_total_iops, u64::MAX);
         assert_eq!(huge_limits.write_bytes_per_sec, Some(u64::MAX));
-        assert_eq!(huge_limits.burst_write_bytes_per_sec, Some(u64::MAX));
+        assert_eq!(huge_limits.burst_write_bytes_per_sec, None);
+        assert_eq!(huge_limits.write_burst_seconds, None);
+
+        let tiny = instance_io_limits(ssd, CpuTier::Shared8x, 1, u32::MAX).unwrap();
+        assert_eq!(tiny.write_bytes_per_sec, Some(1));
+        assert_eq!(tiny.burst_write_bytes_per_sec, Some(4 << 20));
+    }
+
+    #[test]
+    fn older_instance_limits_omit_the_write_burst_target() {
+        let older = serde_json::json!({
+            "total_iops": 750,
+            "burst_total_iops": 3000,
+            "write_bytes_per_sec": 8388608,
+            "burst_write_bytes_per_sec": 33554432,
+            "burst_seconds": 10
+        });
+        let limits: InstanceIoLimits = serde_json::from_value(older.clone()).unwrap();
+        assert_eq!(limits.write_burst_seconds, None);
+        assert_eq!(serde_json::to_value(limits).unwrap(), older);
     }
 }
