@@ -16840,7 +16840,6 @@ fn load_optional_text(
     }
 }
 
-/// A port forward as `PUBLIC=GUEST`.
 /// A port forward as `PUBLIC=GUEST`, GUEST 0 closing the public port.
 fn parse_port_forward(value: &str) -> Result<PortForwardChange, String> {
     let port = |text: &str| text.trim().parse::<u16>().ok();
