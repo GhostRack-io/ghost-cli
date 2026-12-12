@@ -7194,7 +7194,7 @@ fn provider_terms_line() -> String {
 }
 
 /// What a trial may rent, said once the trial is made and in `account show`.
-const TRIAL_LIMITS: &str = "A trial rents with a shared IP at any size on GhostRack's own hosts and up to 2 vCPUs from other providers. It sends no outgoing mail and cannot offer hosts. A deposit lifts these limits. The trial credit still ends on its date.";
+const TRIAL_LIMITS: &str = "A trial rents with a shared IP at any size on GhostRack's own hosts and up to 2 vCPUs from approved providers. It sends no outgoing mail and cannot offer hosts. A deposit lifts these limits. The trial credit still ends on its date.";
 
 /// How long a GitHub claim lives, as the notice says: the longest the
 /// backend lets a link wait for its GitHub sign-in.
@@ -7430,7 +7430,7 @@ fn signup_without_credit(status: &TrialClaimStatusView, deposit_memo: &str) -> S
 fn trial_limit_lines() -> String {
     [
         "A trial account:",
-        "  rents with a shared IP at any size on GhostRack's own hosts and up to 2 vCPUs from other providers",
+        "  rents with a shared IP at any size on GhostRack's own hosts and up to 2 vCPUs from approved providers",
         "  sends no outgoing mail",
         "  cannot offer hosts",
         "A deposit lifts these limits.",
@@ -31176,7 +31176,7 @@ mod tests {
         );
         let limits = trial_limit_lines();
         assert!(limits.starts_with(
-            "A trial account:\n  rents with a shared IP at any size on GhostRack's own hosts and up to 2 vCPUs from other providers\n"
+            "A trial account:\n  rents with a shared IP at any size on GhostRack's own hosts and up to 2 vCPUs from approved providers\n"
         ));
         assert!(
             limits.ends_with(
