@@ -264,6 +264,8 @@ pub const HDD_IOPS: u64 = 128;
 /// Minimum sustained and peak combined IOPS granted to any guest.
 pub const MIN_INSTANCE_IOPS: u64 = 4;
 pub const MIN_INSTANCE_BURST_IOPS: u64 = 20;
+/// Minimum sustained write bandwidth granted to any guest, in bytes per second.
+pub const MIN_INSTANCE_WRITE_BYTES_PER_SEC: u64 = 16 * 1024;
 /// Minimum peak write bandwidth granted to any guest, in bytes per second.
 pub const MIN_INSTANCE_BURST_WRITE_BYTES_PER_SEC: u64 = 4 * 1024 * 1024;
 /// Peak IOPS multiplier applied to the rounded share before the sustained floor.
@@ -554,8 +556,8 @@ pub fn instance_io_limits(
 
     let write_bytes_per_sec = budget
         .write_bytes_per_sec
-        .map(guest_share)
-        .filter(|&rate| rate > 0);
+        .filter(|&rate| rate > 0)
+        .map(|rate| guest_share(rate).max(MIN_INSTANCE_WRITE_BYTES_PER_SEC));
     let burst_write_bytes_per_sec = budget
         .burst_write_bytes_per_sec
         .map(|rate| guest_share(rate).max(MIN_INSTANCE_BURST_WRITE_BYTES_PER_SEC))
@@ -1070,9 +1072,11 @@ mod io_limits_tests {
         assert_eq!(huge_limits.burst_write_bytes_per_sec, None);
         assert_eq!(huge_limits.write_burst_seconds, None);
 
-        let tiny = instance_io_limits(ssd, CpuTier::Shared8x, 1, u32::MAX).unwrap();
-        assert_eq!(tiny.write_bytes_per_sec, Some(1));
-        assert_eq!(tiny.burst_write_bytes_per_sec, Some(4 << 20));
+        for budget in [nvme, ssd, hdd] {
+            let tiny = instance_io_limits(budget, CpuTier::Shared8x, 1, u32::MAX).unwrap();
+            assert_eq!(tiny.write_bytes_per_sec, Some(16 << 10));
+            assert_eq!(tiny.burst_write_bytes_per_sec, Some(4 << 20));
+        }
     }
 
     #[test]
