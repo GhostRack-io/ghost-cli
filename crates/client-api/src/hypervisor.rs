@@ -246,10 +246,10 @@ impl std::fmt::Display for StorageClass {
     }
 }
 
-/// Sustained and peak write bandwidth per NVMe root pool, in bytes per second.
+/// Sustained and peak write bandwidth per `NVMe` root pool, in bytes per second.
 pub const NVME_WRITE_BYTES_PER_SEC: u64 = 8 * 1024 * 1024;
 pub const NVME_BURST_WRITE_BYTES_PER_SEC: u64 = 1024 * 1024 * 1024;
-/// Base combined read and write IOPS per NVMe root pool.
+/// Base combined read and write IOPS per `NVMe` root pool.
 pub const NVME_IOPS: u64 = 128_000;
 /// Sustained and peak write bandwidth per SSD root pool, in bytes per second.
 pub const SSD_WRITE_BYTES_PER_SEC: u64 = 8 * 1024 * 1024;
@@ -265,7 +265,7 @@ pub const HDD_IOPS: u64 = 128;
 pub const MIN_INSTANCE_IOPS: u64 = 4;
 pub const MIN_INSTANCE_BURST_IOPS: u64 = 20;
 /// Minimum sustained write bandwidth granted to any guest, in bytes per second.
-pub const MIN_INSTANCE_WRITE_BYTES_PER_SEC: u64 = 16 * 1024;
+pub const MIN_INSTANCE_WRITE_BYTES_PER_SEC: u64 = 32 * 1024;
 /// Minimum peak write bandwidth granted to any guest, in bytes per second.
 pub const MIN_INSTANCE_BURST_WRITE_BYTES_PER_SEC: u64 = 4 * 1024 * 1024;
 /// Peak IOPS multiplier applied to the rounded share before the sustained floor.
@@ -1074,7 +1074,7 @@ mod io_limits_tests {
 
         for budget in [nvme, ssd, hdd] {
             let tiny = instance_io_limits(budget, CpuTier::Shared8x, 1, u32::MAX).unwrap();
-            assert_eq!(tiny.write_bytes_per_sec, Some(16 << 10));
+            assert_eq!(tiny.write_bytes_per_sec, Some(32 << 10));
             assert_eq!(tiny.burst_write_bytes_per_sec, Some(4 << 20));
         }
     }
@@ -1084,8 +1084,8 @@ mod io_limits_tests {
         let older = serde_json::json!({
             "total_iops": 750,
             "burst_total_iops": 3000,
-            "write_bytes_per_sec": 8388608,
-            "burst_write_bytes_per_sec": 33554432,
+            "write_bytes_per_sec": 8_388_608,
+            "burst_write_bytes_per_sec": 33_554_432,
             "burst_seconds": 10
         });
         let limits: InstanceIoLimits = serde_json::from_value(older.clone()).unwrap();
