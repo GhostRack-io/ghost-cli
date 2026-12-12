@@ -380,9 +380,6 @@ pub struct InstanceIoLimits {
     pub burst_write_bytes_per_sec: Option<u64>,
     /// Configured IOPS burst length in seconds.
     pub burst_seconds: u32,
-    /// Target time at peak write rate in seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub write_burst_seconds: Option<u32>,
 }
 
 /// Detect the effective root-pool I/O storage class from its backing devices
@@ -569,7 +566,6 @@ pub fn instance_io_limits(
         write_bytes_per_sec,
         burst_write_bytes_per_sec,
         burst_seconds: IO_BURST_SECONDS,
-        write_burst_seconds: burst_write_bytes_per_sec.map(|_| WRITE_BURST_SECONDS),
     })
 }
 
@@ -1029,7 +1025,6 @@ mod io_limits_tests {
                     write_bytes_per_sec: Some(write),
                     burst_write_bytes_per_sec: Some(peak_write),
                     burst_seconds: 60,
-                    write_burst_seconds: Some(600),
                 })
             );
         }
@@ -1070,7 +1065,6 @@ mod io_limits_tests {
         assert_eq!(huge_limits.burst_total_iops, u64::MAX);
         assert_eq!(huge_limits.write_bytes_per_sec, Some(u64::MAX));
         assert_eq!(huge_limits.burst_write_bytes_per_sec, None);
-        assert_eq!(huge_limits.write_burst_seconds, None);
 
         for budget in [nvme, ssd, hdd] {
             let tiny = instance_io_limits(budget, CpuTier::Shared8x, 1, u32::MAX).unwrap();
@@ -1080,7 +1074,7 @@ mod io_limits_tests {
     }
 
     #[test]
-    fn older_instance_limits_omit_the_write_burst_target() {
+    fn older_instance_limits_keep_the_same_response_fields() {
         let older = serde_json::json!({
             "total_iops": 750,
             "burst_total_iops": 3000,
@@ -1089,7 +1083,6 @@ mod io_limits_tests {
             "burst_seconds": 10
         });
         let limits: InstanceIoLimits = serde_json::from_value(older.clone()).unwrap();
-        assert_eq!(limits.write_burst_seconds, None);
         assert_eq!(serde_json::to_value(limits).unwrap(), older);
     }
 }
