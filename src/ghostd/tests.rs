@@ -347,6 +347,7 @@ fn instance_fixture() -> InstanceView {
         gateway_location: None,
         gateway_change_free: false,
         port_forwards: Vec::new(),
+        firewall: false,
         outgoing_ports: None,
         network_microusd_per_tib: 0,
         outgoing_mail_allowed: false,

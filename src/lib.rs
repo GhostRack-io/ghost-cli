@@ -75,11 +75,11 @@ use ghostrack_client_api::{
         RestoreBackup, RetireHost, RetryHostAgentUpdate, RevokeSession, RevokeSessions,
         RotateGatewayKeys, SaveHttpProxyEntry, ScheduleHostRetirement, ScheduleInstanceRetirement,
         SetBackupSchedule, SetHostAgentUpdatePolicy, SetHostPrivate, SetHostRentalAdmission,
-        SetHostUplink, SetIncidentState, SetInstanceBandwidthLimit, SetInstancePower,
-        SetPayoutAddress, SetPortForwards, SetTagRedundant, SetTicketState, SetWebsitePassword,
-        StartAgentUpdateSequence, StopAgentUpdateSequence, TagInstance, UnlinkGithub,
-        UpdateHostPricing, UpdateInstance, UpgradeInstance, WithdrawProviderDisplayName,
-        WriteProviderReview,
+        SetHostUplink, SetIncidentState, SetInstanceBandwidthLimit, SetInstanceFirewall,
+        SetInstancePower, SetPayoutAddress, SetPortForwards, SetTagRedundant, SetTicketState,
+        SetWebsitePassword, StartAgentUpdateSequence, StopAgentUpdateSequence, TagInstance,
+        UnlinkGithub, UpdateHostPricing, UpdateInstance, UpgradeInstance,
+        WithdrawProviderDisplayName, WriteProviderReview,
     },
     hypervisor::{GuestInitializationStatus, HostMode, PowerState, RestartPolicy},
     website::{
@@ -119,16 +119,16 @@ use ghostrack_client_api::{
         SSH_PUBLIC_KEY_TYPES, SaveHttpProxyEntryRequest, ScheduleHostRetirementRequest,
         ScheduleInstanceRetirementRequest, SessionRevocationView, SetAgentUpdatePolicyRequest,
         SetBackupScheduleRequest, SetHostPrivateRequest, SetHostRentalPauseRequest,
-        SetHostUplinkRequest, SetInstanceBandwidthLimitRequest, SetPortForwardsRequest,
-        SetPowerStateRequest, SetProviderIncidentStateRequest, SetProviderPayoutAddressRequest,
-        SetSupportTicketStateRequest, SetTagRedundantRequest, SetWebsitePasswordRequest, SortOrder,
-        StartAgentUpdateSequenceRequest, SupportTicketCategory, SupportTicketPriority,
-        SupportTicketResourceInput, SupportTicketState, SupportTicketSummaryView,
-        SupportTicketView, SupportWaitingOn, TAG_RULE, TagInstanceRequest, TrialClaimStatus,
-        TrialClaimStatusView, TrialClaimView, UpdateInstanceRequest, UpgradeInstanceRequest,
-        UserNotificationView, WebsitePasswordRemoved, WebsitePasswordView, backup_byte_charge,
-        readable_console_log, readable_console_output, valid_hostname, valid_ssh_public_key,
-        valid_tag,
+        SetHostUplinkRequest, SetInstanceBandwidthLimitRequest, SetInstanceFirewallRequest,
+        SetPortForwardsRequest, SetPowerStateRequest, SetProviderIncidentStateRequest,
+        SetProviderPayoutAddressRequest, SetSupportTicketStateRequest, SetTagRedundantRequest,
+        SetWebsitePasswordRequest, SortOrder, StartAgentUpdateSequenceRequest,
+        SupportTicketCategory, SupportTicketPriority, SupportTicketResourceInput,
+        SupportTicketState, SupportTicketSummaryView, SupportTicketView, SupportWaitingOn,
+        TAG_RULE, TagInstanceRequest, TrialClaimStatus, TrialClaimStatusView, TrialClaimView,
+        UpdateInstanceRequest, UpgradeInstanceRequest, UserNotificationView,
+        WebsitePasswordRemoved, WebsitePasswordView, backup_byte_charge, readable_console_log,
+        readable_console_output, valid_hostname, valid_ssh_public_key, valid_tag,
     },
     website_password,
 };
@@ -1988,6 +1988,13 @@ enum InstanceCommand {
     /// to another gateway gives the VM other ports, each going where the
     /// one in its place went.
     Ports(PortsArgs),
+    /// Enable or disable a Shared IP VM's firewall.
+    ///
+    /// Enabling closes every public port (guest port 0) but those to 22 and
+    /// those an HTTP route uses; `ghost instance ports ID set PUBLIC=GUEST`
+    /// opens a port again. Disabling opens the closed ports at their
+    /// defaults, the ports set meanwhile as they are.
+    Firewall(FirewallArgs),
     /// List a VM's or container's HTTP proxy routes, or add, change and remove them.
     ///
     /// The HTTP proxy publishes an app at `https://SUBDOMAIN.<node>.ghostrack.cloud/`,
@@ -2088,6 +2095,11 @@ struct CreateInstanceArgs {
     /// than its home host's own connection, which its traffic also crosses.
     #[arg(long, value_enum)]
     gateway_tier: Option<GatewayTier>,
+    /// With `--gateway-tier shared_ip`: start with the firewall enabled,
+    /// every public port but the one to SSH closed (`ghost instance
+    /// firewall`).
+    #[arg(long)]
+    firewall: bool,
     /// For shared bandwidth and shared IP, the location of the shared gateway the VM is reached through,
     /// from the offering's `gateway_locations` (`ghost catalog offering`); without it the
     /// closest with room that crosses no bottleneck from the host. A location marked
@@ -2635,12 +2647,31 @@ enum PortsAction {
     /// stay as they are.
     Set {
         /// `PUBLIC=GUEST`, such as `1020=22`: the VM's public port and the
-        /// port of the VM it goes to (1 to 65535); repeat for more.
+        /// port of the VM it goes to (1 to 65535, or 0 to close it); repeat
+        /// for more.
         #[arg(required = true, value_parser = parse_port_forward)]
         forwards: Vec<PortForwardChange>,
         #[command(flatten)]
         idempotency: IdempotencyArgs,
     },
+}
+
+#[derive(Args)]
+struct FirewallArgs {
+    /// Instance ID or name of a Shared IP instance.
+    #[arg(value_name = "INSTANCE", value_parser = parse_instance_reference)]
+    instance_id: InstanceReference,
+    /// enable or disable.
+    #[arg(value_enum)]
+    action: FirewallAction,
+    #[command(flatten)]
+    idempotency: IdempotencyArgs,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum FirewallAction {
+    Enable,
+    Disable,
 }
 
 #[derive(Args)]
@@ -5190,7 +5221,10 @@ impl Summary {
                                 .port_forwards
                                 .iter()
                                 .find(|forward| forward.guest_port == 22)
-                                .or(instance.port_forwards.first())
+                                .or(instance
+                                    .port_forwards
+                                    .iter()
+                                    .find(|forward| forward.guest_port != 0))
                                 .map_or(22, |forward| forward.public_port)
                         }),
                     })
@@ -6437,7 +6471,7 @@ fn readable_sections(command: &Command, output: &Value, terminal: Terminal) -> O
         ));
     }
     if let Command::Instance {
-        command: InstanceCommand::Ports(_),
+        command: InstanceCommand::Ports(_) | InstanceCommand::Firewall(_),
     } = command
     {
         return Some(pretty::render(&readable_port_forwards(output)?, terminal));
@@ -9720,6 +9754,7 @@ async fn approve_browser_operation(
                         spec: ContainerArgs::default(),
                         gateway_tier,
                         gateway_location: None,
+                        firewall: false,
                         gateway_option: None,
                         ssh_keys: Vec::new(),
                         ssh_key_files: Vec::new(),
@@ -10710,6 +10745,7 @@ async fn execute_instance(
                 host_id: None,
                 snapshot_reserve_percent: args.snapshot_space,
                 snapshot_reserve_bytes: args.snapshot_space_size,
+                firewall: args.firewall,
             };
             let accepted = accepted_job(
                 api.write_retryable_answered(&CreateInstance, &request, &key)
@@ -11279,6 +11315,19 @@ async fn execute_instance(
                 );
             }
             Ok(port_forwards_output(&instance))
+        }
+        InstanceCommand::Firewall(args) => {
+            let instance_id = resolve_instance(api, &args.instance_id, InstanceUse::Change).await?;
+            let instance: InstanceView = api
+                .write_retryable(
+                    &SetInstanceFirewall { instance_id },
+                    &SetInstanceFirewallRequest {
+                        enabled: matches!(args.action, FirewallAction::Enable),
+                    },
+                    &retried_by_id(args.idempotency.key(), &args.instance_id, instance_id),
+                )
+                .await?;
+            Ok(firewall_output(&instance))
         }
         InstanceCommand::Proxy(args) => {
             let add = match &args.action {
@@ -16792,18 +16841,19 @@ fn load_optional_text(
 }
 
 /// A port forward as `PUBLIC=GUEST`.
+/// A port forward as `PUBLIC=GUEST`, GUEST 0 closing the public port.
 fn parse_port_forward(value: &str) -> Result<PortForwardChange, String> {
-    let port = |text: &str| text.trim().parse::<u16>().ok().filter(|port| *port > 0);
+    let port = |text: &str| text.trim().parse::<u16>().ok();
     value
         .split_once('=')
         .and_then(|(public, guest)| {
             Some(PortForwardChange {
-                public_port: port(public)?,
+                public_port: port(public).filter(|port| *port > 0)?,
                 guest_port: port(guest)?,
             })
         })
         .ok_or_else(|| {
-            "must be PUBLIC=GUEST, such as 1020=22: the instance's public port and the port of the instance it goes to, each 1 to 65535".to_owned()
+            "must be PUBLIC=GUEST, such as 1020=22: the instance's public port (1 to 65535) and the port of the instance it goes to (0 to 65535, 0 closes it)".to_owned()
         })
 }
 
@@ -16837,13 +16887,34 @@ fn port_forwards_output(instance: &InstanceView) -> Value {
     })
 }
 
-/// `ghost instance ports`' result for reading: a forward whose guest port
+/// What `ghost instance firewall` shows: whether the firewall is enabled,
+/// then the ports as `ghost instance ports` shows them.
+fn firewall_output(instance: &InstanceView) -> Value {
+    let mut output = port_forwards_output(instance);
+    if let Some(fields) = output.as_object_mut() {
+        fields.insert(
+            "firewall".to_owned(),
+            json!(if instance.firewall {
+                "enabled"
+            } else {
+                "disabled"
+            }),
+        );
+    }
+    output
+}
+
+/// `ghost instance ports`' result for reading: a closed forward (guest port
+/// 0) says `closed` in place of its guest port, a forward whose guest port
 /// an app route selects says `proxy only` (it takes TCP only through the
-/// proxy), the others nothing; `--json` keeps `proxied` on each.
+/// proxy), the others nothing; `--json` keeps the numbers and `proxied`.
 fn readable_port_forwards(output: &Value) -> Option<Value> {
     let mut fields = output.as_object()?.clone();
     if let Some(Value::Array(forwards)) = fields.get_mut("port_forwards") {
         for forward in forwards.iter_mut().filter_map(Value::as_object_mut) {
+            if forward.get("guest_port") == Some(&json!(0)) {
+                forward.insert("guest_port".to_owned(), json!("closed"));
+            }
             if forward.remove("proxied") == Some(Value::Bool(true)) {
                 forward.insert("tcp".to_owned(), json!("proxy only"));
             }
@@ -19104,7 +19175,15 @@ mod tests {
                 },
             ])
         );
-        for wrong in ["1020", "1020=0", "=22", "1020=65536", "a=b"] {
+        // Guest port 0 closes the public port (item 433).
+        assert_eq!(
+            ports(&["set", "1021=0"]).unwrap(),
+            Some(vec![PortForwardChange {
+                public_port: 1021,
+                guest_port: 0
+            }])
+        );
+        for wrong in ["1020", "0=22", "=22", "1020=65536", "a=b"] {
             assert!(ports(&["set", wrong]).is_err(), "{wrong}");
         }
         assert!(ports(&["set"]).is_err(), "at least one port");
@@ -19161,6 +19240,76 @@ mod tests {
       GUEST_PORT  PUBLIC_PORT  TCP
       22          1020         -
       80          1021         proxy only"
+        );
+    }
+
+    #[test]
+    fn closed_ports_and_the_firewall_read_as_words() {
+        let firewall = |arguments: &[&str]| {
+            let mut line = vec!["ghost", "instance", "firewall", "web-1"];
+            line.extend(arguments);
+            Cli::try_parse_from(line).map(|cli| match cli.command {
+                Command::Instance {
+                    command: InstanceCommand::Firewall(args),
+                } => matches!(args.action, FirewallAction::Enable),
+                _ => panic!("not instance firewall"),
+            })
+        };
+        assert!(firewall(&["enable"]).unwrap());
+        assert!(!firewall(&["disable"]).unwrap());
+        assert!(firewall(&[]).is_err());
+        assert!(firewall(&["on"]).is_err());
+        let create = Cli::try_parse_from([
+            "ghost",
+            "instance",
+            "create",
+            "--offering",
+            "o",
+            "--image",
+            "debian-13",
+            "--gateway-tier",
+            "shared-ip",
+            "--firewall",
+        ])
+        .unwrap();
+        let Command::Instance {
+            command: InstanceCommand::Create(args),
+        } = create.command
+        else {
+            panic!("not instance create");
+        };
+        assert!(args.firewall);
+
+        let instance: InstanceView = serde_json::from_value(json!({
+            "instance_id": Uuid::nil(), "offering_id": "o", "restored_from_backup_id": null,
+            "hostname": "web-1", "root_disk_bytes": 1, "state": "running",
+            "desired_power_state": "running", "holds_capacity": true,
+            "public_ipv4": "203.0.113.7", "gateway_tier": "shared_ip",
+            "port_forwards": [
+                {"public_port": 1020, "guest_port": 22},
+                {"public_port": 1021, "guest_port": 0},
+            ],
+            "firewall": true,
+            "network_microusd_per_tib": 0, "created_at": Utc::now(), "billing_started_at": null,
+            "balance_reservation_microusd": 0, "provider_termination": null
+        }))
+        .unwrap();
+        let output = firewall_output(&instance);
+        assert_eq!(output["firewall"], "enabled");
+        assert_eq!(output["port_forwards"][1]["guest_port"], 0);
+        let cli =
+            Cli::try_parse_from(["ghost", "instance", "firewall", "web-1", "enable"]).unwrap();
+        assert_eq!(
+            render_result(&cli, &output, crate::pretty::Terminal::plain()),
+            "  firewall        enabled
+  outgoing_ports  -
+  public_ipv4     203.0.113.7
+  ssh             ssh -p 1020 root@203.0.113.7
+
+  ==> port_forwards
+      GUEST_PORT  PUBLIC_PORT
+      22          1020
+      closed      1021"
         );
     }
 
@@ -21518,6 +21667,7 @@ mod tests {
             gateway_location: None,
             gateway_change_free: false,
             port_forwards: Vec::new(),
+            firewall: false,
             outgoing_ports: None,
             network_microusd_per_tib: 0,
             outgoing_mail_allowed: false,

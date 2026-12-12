@@ -3615,6 +3615,12 @@ pub struct CreateInstanceRequest {
     pub snapshot_reserve_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_option: Option<GatewayOfferSelection>,
+    /// Start with the firewall enabled ([`InstanceView::firewall`]): every
+    /// public port but the one to SSH is closed from the first forward
+    /// written. Shared IP alone. Sent only when true, since a backend
+    /// before it refuses the field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub firewall: bool,
 }
 
 /// The largest snapshot reserve a renter may ask for, in percent of the
@@ -4933,7 +4939,7 @@ pub struct SetPortForwardsRequest {
 #[serde(deny_unknown_fields)]
 pub struct PortForwardChange {
     pub public_port: u16,
-    /// 1 to 65535.
+    /// 0 to 65535; 0 closes the public port.
     pub guest_port: u16,
 }
 
@@ -4942,6 +4948,7 @@ pub struct PortForwardChange {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct PortForwardView {
     pub public_port: u16,
+    /// 0: closed.
     pub guest_port: u16,
     /// An app route selects the guest port, which then takes TCP only
     /// through the proxy; UDP is forwarded as before. False from a backend
@@ -5103,6 +5110,12 @@ pub struct InstanceView {
     /// instance and from older backends.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub port_forwards: Vec<PortForwardView>,
+    /// A Shared IP instance's firewall: enabling it closes every port of
+    /// `port_forwards` (guest port 0) but those to 22 and those an HTTP
+    /// route uses; disabling it opens the closed ones again at their
+    /// default. False for every other instance and from older backends.
+    #[serde(default)]
+    pub firewall: bool,
     /// For a shared IP instance, the source ports of `public_ipv4` its
     /// outgoing connections leave from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -10004,6 +10017,14 @@ pub struct CreateVpnConnectionRequest {
     pub gateway_option: Option<GatewayOfferSelection>,
 }
 
+/// Enable or disable a Shared IP instance's firewall
+/// ([`InstanceView::firewall`]).
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetInstanceFirewallRequest {
+    pub enabled: bool,
+}
+
 /// Allow or block traffic from the internet to a VPN connection's device.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -10055,7 +10076,7 @@ pub struct SetVpnPortForwardsRequest {
 #[serde(deny_unknown_fields)]
 pub struct VpnPortForwardChange {
     pub public_port: u16,
-    /// 1 to 65535.
+    /// 0 to 65535; 0 closes the public port.
     pub device_port: u16,
 }
 
@@ -10076,6 +10097,7 @@ pub struct VpnPriceChangeView {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct VpnPortForwardView {
     pub public_port: u16,
+    /// 0: closed.
     pub device_port: u16,
 }
 

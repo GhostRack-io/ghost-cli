@@ -618,6 +618,12 @@ endpoints! {
     SetPortForwards { instance_id: Uuid } = user POST
         "/api/mut/v1/instances/{instance_id}/port-forwards" (SetPortForwardsRequest)
         => InstanceView;
+    /// Enable or disable a Shared IP instance's firewall: enabling closes
+    /// every port but those to 22 and those an HTTP route uses; disabling
+    /// opens the closed ones again. No job; returns the instance as it is now.
+    SetInstanceFirewall { instance_id: Uuid } = user POST
+        "/api/mut/v1/instances/{instance_id}/firewall"
+        (crate::website::SetInstanceFirewallRequest) => InstanceView;
     GetHttpProxy { instance_id: Uuid } = user GET
         "/v1/instances/{instance_id}/http-proxy" => crate::website::HttpProxyView;
     SetHttpProxy { instance_id: Uuid } = user PUT

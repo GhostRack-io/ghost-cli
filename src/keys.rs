@@ -1817,6 +1817,7 @@ mod tests {
             host_id: None,
             snapshot_reserve_percent: None,
             snapshot_reserve_bytes: None,
+            firewall: false,
         })
         .unwrap();
 

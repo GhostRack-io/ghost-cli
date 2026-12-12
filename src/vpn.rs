@@ -1424,7 +1424,11 @@ fn record(view: &VpnConnectionView) -> Map<String, Value> {
             json!(
                 view.port_forwards
                     .iter()
-                    .map(|forward| format!("{} → {}", forward.public_port, forward.device_port))
+                    .map(|forward| if forward.device_port == 0 {
+                        format!("{} closed", forward.public_port)
+                    } else {
+                        format!("{} → {}", forward.public_port, forward.device_port)
+                    })
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
