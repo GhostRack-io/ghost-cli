@@ -1340,6 +1340,24 @@ pub struct OfferingFilters {
     /// without a score is left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimum_instance_mark: Option<u64>,
+    /// Minimum peak combined read/write IOPS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_burst_iops: Option<u64>,
+    /// Minimum sustained combined read/write IOPS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_sustained_iops: Option<u64>,
+    /// Minimum peak root-disk write throughput, in bytes per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_burst_write_bytes_per_second: Option<u64>,
+    /// Minimum sustained root-disk write throughput, in bytes per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_sustained_write_bytes_per_second: Option<u64>,
+    /// Minimum bandwidth limit for the selected address, in Mbit/s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_bandwidth_mbit: Option<u64>,
+    /// Maximum traffic price for the selected address, in micro-USD per TiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum_traffic_microusd_per_tib: Option<u64>,
     /// Only offerings of this CPU model ([`OfferingView::cpu_model`]),
     /// compared trimmed and in any case; at most 200 characters. A model
     /// no offering has lists none.

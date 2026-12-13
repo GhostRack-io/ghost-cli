@@ -553,6 +553,15 @@ pub struct InstanceIoLimits {
     pub write_burst_seconds: Option<u32>,
 }
 
+impl InstanceIoLimits {
+    /// The write rate at peak. When there is no separate burst, the
+    /// sustained write rate is the limit at all times.
+    #[must_use]
+    pub fn peak_write_bytes_per_second(self) -> Option<u64> {
+        self.burst_write_bytes_per_sec.or(self.write_bytes_per_sec)
+    }
+}
+
 /// Detect the effective root-pool I/O storage class from its backing devices
 /// and pool-level rotational flag. Mixed-class pools take the slowest detected
 /// class; unclassified non-rotational devices (`Raid` / `Other`) fall back to
