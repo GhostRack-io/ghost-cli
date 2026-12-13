@@ -246,34 +246,196 @@ impl std::fmt::Display for StorageClass {
     }
 }
 
-/// Sustained and peak write bandwidth per `NVMe` root pool, in bytes per second.
-pub const NVME_WRITE_BYTES_PER_SEC: u64 = 8 * 1024 * 1024;
-pub const NVME_BURST_WRITE_BYTES_PER_SEC: u64 = 1024 * 1024 * 1024;
-/// Base combined read and write IOPS per `NVMe` root pool.
-pub const NVME_IOPS: u64 = 128_000;
-/// Sustained and peak write bandwidth per SSD root pool, in bytes per second.
-pub const SSD_WRITE_BYTES_PER_SEC: u64 = 8 * 1024 * 1024;
-pub const SSD_BURST_WRITE_BYTES_PER_SEC: u64 = 512 * 1024 * 1024;
-/// Base combined read and write IOPS per SSD root pool.
-pub const SSD_IOPS: u64 = 32_000;
-/// Sustained and peak write bandwidth per HDD root pool, in bytes per second.
-pub const HDD_WRITE_BYTES_PER_SEC: u64 = 16 * 1024 * 1024;
-pub const HDD_BURST_WRITE_BYTES_PER_SEC: u64 = 128 * 1024 * 1024;
-/// Base combined read and write IOPS per HDD root pool.
-pub const HDD_IOPS: u64 = 128;
-/// Minimum sustained and peak combined IOPS granted to any guest.
-pub const MIN_INSTANCE_IOPS: u64 = 4;
-pub const MIN_INSTANCE_BURST_IOPS: u64 = 20;
-/// Minimum sustained write bandwidth granted to any guest, in bytes per second.
-pub const MIN_INSTANCE_WRITE_BYTES_PER_SEC: u64 = 64 * 1024;
-/// Minimum peak write bandwidth granted to any guest, in bytes per second.
-pub const MIN_INSTANCE_BURST_WRITE_BYTES_PER_SEC: u64 = 4 * 1024 * 1024;
-/// Peak IOPS multiplier applied to the rounded share before the sustained floor.
-pub const IO_BURST_MULTIPLIER: u64 = 8;
-/// Configured IOPS burst length in seconds.
-pub const IO_BURST_SECONDS: u32 = 60;
-/// Target time at peak write rate in seconds.
-pub const WRITE_BURST_SECONDS: u32 = 600;
+/// Platform-wide policy for each guest's root disk, in whole MiB/s, KiB/s, IOPS and seconds.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RootDiskIoPolicy {
+    pub disk_io_nvme_sustained_mib_per_second: u32,
+    pub disk_io_nvme_sustained_ceiling_mib_per_second: u32,
+    pub disk_io_nvme_peak_mib_per_second: u32,
+    pub disk_io_nvme_iops: u32,
+    pub disk_io_ssd_sustained_mib_per_second: u32,
+    pub disk_io_ssd_sustained_ceiling_mib_per_second: u32,
+    pub disk_io_ssd_peak_mib_per_second: u32,
+    pub disk_io_ssd_iops: u32,
+    pub disk_io_hdd_sustained_mib_per_second: u32,
+    pub disk_io_hdd_sustained_ceiling_mib_per_second: u32,
+    pub disk_io_hdd_peak_mib_per_second: u32,
+    pub disk_io_hdd_iops: u32,
+    pub disk_io_sustained_floor_kib_per_second: u32,
+    pub disk_io_peak_floor_kib_per_second: u32,
+    pub disk_io_sustained_iops_floor: u32,
+    pub disk_io_peak_iops_floor: u32,
+    pub disk_io_iops_burst_multiplier: u32,
+    pub disk_io_iops_burst_seconds: u32,
+    pub disk_io_write_burst_seconds: u32,
+}
+
+impl Default for RootDiskIoPolicy {
+    fn default() -> Self {
+        Self {
+            disk_io_nvme_sustained_mib_per_second: 32,
+            disk_io_nvme_sustained_ceiling_mib_per_second: 8,
+            disk_io_nvme_peak_mib_per_second: 1024,
+            disk_io_nvme_iops: 128000,
+            disk_io_ssd_sustained_mib_per_second: 32,
+            disk_io_ssd_sustained_ceiling_mib_per_second: 8,
+            disk_io_ssd_peak_mib_per_second: 512,
+            disk_io_ssd_iops: 32000,
+            disk_io_hdd_sustained_mib_per_second: 64,
+            disk_io_hdd_sustained_ceiling_mib_per_second: 16,
+            disk_io_hdd_peak_mib_per_second: 128,
+            disk_io_hdd_iops: 128,
+            disk_io_sustained_floor_kib_per_second: 64,
+            disk_io_peak_floor_kib_per_second: 4096,
+            disk_io_sustained_iops_floor: 4,
+            disk_io_peak_iops_floor: 20,
+            disk_io_iops_burst_multiplier: 8,
+            disk_io_iops_burst_seconds: 60,
+            disk_io_write_burst_seconds: 600,
+        }
+    }
+}
+
+impl RootDiskIoPolicy {
+    /// Fallback on hosts that have never received a platform policy.
+    #[must_use]
+    pub fn legacy() -> Self {
+        Self {
+            disk_io_nvme_sustained_mib_per_second: 8,
+            disk_io_ssd_sustained_mib_per_second: 8,
+            disk_io_hdd_sustained_mib_per_second: 16,
+            ..Self::default()
+        }
+    }
+
+    /// Check bounds and the ordering of sustained and peak rates.
+    ///
+    /// # Errors
+    ///
+    /// Returns the setting name and requirement when a value is invalid.
+    pub fn validate(self) -> Result<(), String> {
+        const MAXIMUM_MIB_PER_SECOND: u32 = 65_536;
+        const MAXIMUM_KIB_PER_SECOND: u32 = MAXIMUM_MIB_PER_SECOND * 1024;
+        const MAXIMUM_IOPS: u32 = 4_000_000;
+        let check = |key: &str, value, lower, upper| {
+            if (lower..=upper).contains(&value) {
+                Ok(())
+            } else {
+                Err(format!("{key} must be between {lower} and {upper}"))
+            }
+        };
+        for (key, value, lower, upper) in [
+            (
+                "disk_io_nvme_sustained_mib_per_second",
+                self.disk_io_nvme_sustained_mib_per_second,
+                1,
+                self.disk_io_nvme_peak_mib_per_second,
+            ),
+            (
+                "disk_io_nvme_sustained_ceiling_mib_per_second",
+                self.disk_io_nvme_sustained_ceiling_mib_per_second,
+                self.disk_io_sustained_floor_kib_per_second
+                    .div_ceil(1024)
+                    .max(1),
+                MAXIMUM_MIB_PER_SECOND,
+            ),
+            (
+                "disk_io_nvme_peak_mib_per_second",
+                self.disk_io_nvme_peak_mib_per_second,
+                1,
+                MAXIMUM_MIB_PER_SECOND,
+            ),
+            ("disk_io_nvme_iops", self.disk_io_nvme_iops, 1, MAXIMUM_IOPS),
+            (
+                "disk_io_ssd_sustained_mib_per_second",
+                self.disk_io_ssd_sustained_mib_per_second,
+                1,
+                self.disk_io_ssd_peak_mib_per_second,
+            ),
+            (
+                "disk_io_ssd_sustained_ceiling_mib_per_second",
+                self.disk_io_ssd_sustained_ceiling_mib_per_second,
+                self.disk_io_sustained_floor_kib_per_second
+                    .div_ceil(1024)
+                    .max(1),
+                MAXIMUM_MIB_PER_SECOND,
+            ),
+            (
+                "disk_io_ssd_peak_mib_per_second",
+                self.disk_io_ssd_peak_mib_per_second,
+                1,
+                MAXIMUM_MIB_PER_SECOND,
+            ),
+            ("disk_io_ssd_iops", self.disk_io_ssd_iops, 1, MAXIMUM_IOPS),
+            (
+                "disk_io_hdd_sustained_mib_per_second",
+                self.disk_io_hdd_sustained_mib_per_second,
+                1,
+                self.disk_io_hdd_peak_mib_per_second,
+            ),
+            (
+                "disk_io_hdd_sustained_ceiling_mib_per_second",
+                self.disk_io_hdd_sustained_ceiling_mib_per_second,
+                self.disk_io_sustained_floor_kib_per_second
+                    .div_ceil(1024)
+                    .max(1),
+                MAXIMUM_MIB_PER_SECOND,
+            ),
+            (
+                "disk_io_hdd_peak_mib_per_second",
+                self.disk_io_hdd_peak_mib_per_second,
+                1,
+                MAXIMUM_MIB_PER_SECOND,
+            ),
+            ("disk_io_hdd_iops", self.disk_io_hdd_iops, 1, MAXIMUM_IOPS),
+            (
+                "disk_io_sustained_floor_kib_per_second",
+                self.disk_io_sustained_floor_kib_per_second,
+                0,
+                self.disk_io_peak_floor_kib_per_second,
+            ),
+            (
+                "disk_io_peak_floor_kib_per_second",
+                self.disk_io_peak_floor_kib_per_second,
+                0,
+                MAXIMUM_KIB_PER_SECOND,
+            ),
+            (
+                "disk_io_sustained_iops_floor",
+                self.disk_io_sustained_iops_floor,
+                0,
+                self.disk_io_peak_iops_floor,
+            ),
+            (
+                "disk_io_peak_iops_floor",
+                self.disk_io_peak_iops_floor,
+                0,
+                MAXIMUM_IOPS,
+            ),
+            (
+                "disk_io_iops_burst_multiplier",
+                self.disk_io_iops_burst_multiplier,
+                1,
+                64,
+            ),
+            (
+                "disk_io_iops_burst_seconds",
+                self.disk_io_iops_burst_seconds,
+                1,
+                3600,
+            ),
+            (
+                "disk_io_write_burst_seconds",
+                self.disk_io_write_burst_seconds,
+                1,
+                3600,
+            ),
+        ] {
+            check(key, value, lower, upper)?;
+        }
+        Ok(())
+    }
+}
 
 /// Effective root-pool storage class used for I/O budgets, ordered from
 /// slowest to fastest (`Hdd < Ssd < Nvme`).
@@ -363,10 +525,16 @@ pub struct RootPoolIoBudget {
     pub storage_class: RootIoStorageClass,
     pub raid_multiplier: u32,
     pub total_iops: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub write_bytes_per_sec: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub burst_write_bytes_per_sec: Option<u64>,
+    pub write_bytes_per_sec: u64,
+    pub burst_write_bytes_per_sec: u64,
+    sustained_write_ceiling: u64,
+    sustained_write_floor: u64,
+    peak_write_floor: u64,
+    sustained_iops_floor: u64,
+    peak_iops_floor: u64,
+    iops_burst_multiplier: u64,
+    iops_burst_seconds: u32,
+    write_burst_seconds: u32,
 }
 
 /// Per-instance root-disk (`vda`) I/O limits and burst parameters.
@@ -485,44 +653,49 @@ pub fn raid_io_multiplier(raid_levels: &[String], devices: &[StorageDeviceInvent
     }
 }
 
-/// Reproduce a legacy root pool's total I/O budget from its stored inventory.
-#[must_use]
-pub fn root_pool_io_budget(
-    effective_class: RootIoStorageClass,
-    raid_levels: &[String],
-    devices: &[StorageDeviceInventory],
-) -> RootPoolIoBudget {
-    RootPoolIoBudget::with_multiplier(effective_class, raid_io_multiplier(raid_levels, devices))
-}
-
 impl RootPoolIoBudget {
     /// Calculate the pool's budget using its inspected stripe width or explicit fallback.
     #[must_use]
-    pub fn with_multiplier(effective_class: RootIoStorageClass, raid_multiplier: u32) -> Self {
-        let multiplier = u64::from(raid_multiplier);
-        let (base_iops, sustained_write, peak_write) = match effective_class {
+    pub fn with_multiplier(
+        effective_class: RootIoStorageClass,
+        raid_multiplier: u32,
+        policy: RootDiskIoPolicy,
+    ) -> Self {
+        let (base_iops, sustained_write, peak_write, ceiling) = match effective_class {
             RootIoStorageClass::Nvme => (
-                NVME_IOPS,
-                NVME_WRITE_BYTES_PER_SEC,
-                NVME_BURST_WRITE_BYTES_PER_SEC,
+                policy.disk_io_nvme_iops,
+                policy.disk_io_nvme_sustained_mib_per_second,
+                policy.disk_io_nvme_peak_mib_per_second,
+                policy.disk_io_nvme_sustained_ceiling_mib_per_second,
             ),
             RootIoStorageClass::Ssd => (
-                SSD_IOPS,
-                SSD_WRITE_BYTES_PER_SEC,
-                SSD_BURST_WRITE_BYTES_PER_SEC,
+                policy.disk_io_ssd_iops,
+                policy.disk_io_ssd_sustained_mib_per_second,
+                policy.disk_io_ssd_peak_mib_per_second,
+                policy.disk_io_ssd_sustained_ceiling_mib_per_second,
             ),
             RootIoStorageClass::Hdd => (
-                HDD_IOPS,
-                HDD_WRITE_BYTES_PER_SEC,
-                HDD_BURST_WRITE_BYTES_PER_SEC,
+                policy.disk_io_hdd_iops,
+                policy.disk_io_hdd_sustained_mib_per_second,
+                policy.disk_io_hdd_peak_mib_per_second,
+                policy.disk_io_hdd_sustained_ceiling_mib_per_second,
             ),
         };
+        let raid_multiplier = raid_multiplier.clamp(1, 64);
         Self {
             storage_class: effective_class,
             raid_multiplier,
-            total_iops: base_iops.saturating_mul(multiplier),
-            write_bytes_per_sec: Some(sustained_write),
-            burst_write_bytes_per_sec: Some(peak_write),
+            total_iops: u64::from(base_iops) * u64::from(raid_multiplier),
+            write_bytes_per_sec: u64::from(sustained_write) << 20,
+            burst_write_bytes_per_sec: u64::from(peak_write) << 20,
+            sustained_write_ceiling: u64::from(ceiling) << 20,
+            sustained_write_floor: u64::from(policy.disk_io_sustained_floor_kib_per_second) << 10,
+            peak_write_floor: u64::from(policy.disk_io_peak_floor_kib_per_second) << 10,
+            sustained_iops_floor: u64::from(policy.disk_io_sustained_iops_floor),
+            peak_iops_floor: u64::from(policy.disk_io_peak_iops_floor),
+            iops_burst_multiplier: u64::from(policy.disk_io_iops_burst_multiplier),
+            iops_burst_seconds: policy.disk_io_iops_burst_seconds,
+            write_burst_seconds: policy.disk_io_write_burst_seconds,
         }
     }
 }
@@ -541,35 +714,32 @@ pub fn instance_io_limits(
         return None;
     }
     let share_ratio = u128::from(cpu_tier.share_ratio()?);
-    let num = u128::from(vcpu_count);
-    let den = share_ratio.checked_mul(u128::from(host_sellable_threads))?;
+    let den = share_ratio * u128::from(host_sellable_threads);
+    let num = u128::from(vcpu_count).min(den);
     let guest_share = |pool_rate: u64| {
         let rate = u128::from(pool_rate).saturating_mul(num).div_ceil(den);
         u64::try_from(rate).unwrap_or(u64::MAX)
     };
 
     let iops_share = guest_share(budget.total_iops);
-    let total_iops = iops_share.max(MIN_INSTANCE_IOPS);
+    let total_iops = iops_share.max(budget.sustained_iops_floor);
     let burst_total_iops = iops_share
-        .saturating_mul(IO_BURST_MULTIPLIER)
-        .max(MIN_INSTANCE_BURST_IOPS);
+        .saturating_mul(budget.iops_burst_multiplier)
+        .max(budget.peak_iops_floor);
 
-    let write_bytes_per_sec = budget
-        .write_bytes_per_sec
-        .filter(|&rate| rate > 0)
-        .map(|rate| guest_share(rate).max(MIN_INSTANCE_WRITE_BYTES_PER_SEC));
-    let burst_write_bytes_per_sec = budget
-        .burst_write_bytes_per_sec
-        .map(|rate| guest_share(rate).max(MIN_INSTANCE_BURST_WRITE_BYTES_PER_SEC))
-        .filter(|&peak| write_bytes_per_sec.is_some_and(|sustained| peak > sustained));
+    let write = guest_share(budget.write_bytes_per_sec)
+        .max(budget.sustained_write_floor)
+        .min(budget.sustained_write_ceiling);
+    let peak = guest_share(budget.burst_write_bytes_per_sec).max(budget.peak_write_floor);
+    let has_write_burst = peak > write;
 
     Some(InstanceIoLimits {
         total_iops,
         burst_total_iops,
-        write_bytes_per_sec,
-        burst_write_bytes_per_sec,
-        burst_seconds: IO_BURST_SECONDS,
-        write_burst_seconds: burst_write_bytes_per_sec.map(|_| WRITE_BURST_SECONDS),
+        write_bytes_per_sec: Some(write),
+        burst_write_bytes_per_sec: has_write_burst.then_some(peak),
+        burst_seconds: budget.iops_burst_seconds,
+        write_burst_seconds: has_write_burst.then_some(budget.write_burst_seconds),
     })
 }
 
@@ -1001,19 +1171,35 @@ mod io_limits_tests {
             (RootIoStorageClass::Hdd, 128, 16, 128),
         ] {
             for multiplier in [1, 2, 4] {
-                let budget = RootPoolIoBudget::with_multiplier(class, multiplier);
+                let budget = RootPoolIoBudget::with_multiplier(
+                    class,
+                    multiplier,
+                    RootDiskIoPolicy::legacy(),
+                );
                 assert_eq!(budget.total_iops, base_iops * u64::from(multiplier));
-                assert_eq!(budget.write_bytes_per_sec, Some(sustained_mib << 20));
-                assert_eq!(budget.burst_write_bytes_per_sec, Some(peak_mib << 20));
+                assert_eq!(budget.write_bytes_per_sec, sustained_mib << 20);
+                assert_eq!(budget.burst_write_bytes_per_sec, peak_mib << 20);
             }
         }
     }
 
     #[test]
     fn instance_limits_examples_floors_burst_and_overflow() {
-        let nvme = root_pool_io_budget(RootIoStorageClass::Nvme, &[], &[dev("nvme", false)]);
-        let ssd = root_pool_io_budget(RootIoStorageClass::Ssd, &[], &[dev("sata", false)]);
-        let hdd = root_pool_io_budget(RootIoStorageClass::Hdd, &[], &[dev("sata", true)]);
+        let nvme = RootPoolIoBudget::with_multiplier(
+            RootIoStorageClass::Nvme,
+            1,
+            RootDiskIoPolicy::legacy(),
+        );
+        let ssd = RootPoolIoBudget::with_multiplier(
+            RootIoStorageClass::Ssd,
+            1,
+            RootDiskIoPolicy::legacy(),
+        );
+        let hdd = RootPoolIoBudget::with_multiplier(
+            RootIoStorageClass::Hdd,
+            1,
+            RootDiskIoPolicy::legacy(),
+        );
 
         // Shared 8x on 32 threads: 1/256 of the pool, with the guest floors.
         for (budget, iops, peak_iops, write, peak_write) in [
@@ -1058,25 +1244,78 @@ mod io_limits_tests {
         assert_eq!(instance_io_limits(nvme, CpuTier::Shared1x, 1, 0), None);
         assert_eq!(instance_io_limits(nvme, CpuTier::Unknown, 1, 32), None);
 
-        // Saturated rates remain sustained settings when no larger peak fits.
-        let huge = RootPoolIoBudget {
-            total_iops: u64::MAX,
-            write_bytes_per_sec: Some(u64::MAX),
-            burst_write_bytes_per_sec: Some(u64::MAX),
-            ..nvme
-        };
-        let huge_limits = instance_io_limits(huge, CpuTier::Shared1x, u32::MAX, 1).unwrap();
-        assert_eq!(huge_limits.total_iops, u64::MAX);
-        assert_eq!(huge_limits.burst_total_iops, u64::MAX);
-        assert_eq!(huge_limits.write_bytes_per_sec, Some(u64::MAX));
-        assert_eq!(huge_limits.burst_write_bytes_per_sec, None);
-        assert_eq!(huge_limits.write_burst_seconds, None);
-
         for budget in [nvme, ssd, hdd] {
             let tiny = instance_io_limits(budget, CpuTier::Shared8x, 1, u32::MAX).unwrap();
             assert_eq!(tiny.write_bytes_per_sec, Some(64 << 10));
             assert_eq!(tiny.burst_write_bytes_per_sec, Some(4 << 20));
         }
+    }
+
+    #[test]
+    fn platform_defaults_apply_budgets_and_ceilings_for_each_pool_class() {
+        let policy = RootDiskIoPolicy::default();
+        assert_eq!(policy.validate(), Ok(()));
+        for (class, pool, ceiling) in [
+            (RootIoStorageClass::Nvme, 32, 8),
+            (RootIoStorageClass::Ssd, 32, 8),
+            (RootIoStorageClass::Hdd, 64, 16),
+        ] {
+            let budget = RootPoolIoBudget::with_multiplier(class, 1, policy);
+            let small = instance_io_limits(budget, CpuTier::Shared1x, 1, 32).unwrap();
+            assert_eq!(small.write_bytes_per_sec, Some((pool << 20) / 32));
+            let full = instance_io_limits(budget, CpuTier::Shared1x, 64, 32).unwrap();
+            assert_eq!(full.write_bytes_per_sec, Some(ceiling << 20));
+            assert_eq!(
+                full.burst_write_bytes_per_sec,
+                Some(budget.burst_write_bytes_per_sec)
+            );
+        }
+    }
+
+    #[test]
+    fn custom_policy_controls_floors_and_bursts() {
+        let mut policy = RootDiskIoPolicy {
+            disk_io_hdd_sustained_mib_per_second: 1,
+            disk_io_hdd_peak_mib_per_second: 1,
+            disk_io_sustained_floor_kib_per_second: 1024,
+            disk_io_peak_floor_kib_per_second: 1024,
+            disk_io_sustained_iops_floor: 7,
+            disk_io_peak_iops_floor: 7,
+            disk_io_iops_burst_multiplier: 1,
+            disk_io_iops_burst_seconds: 3600,
+            disk_io_write_burst_seconds: 1,
+            ..RootDiskIoPolicy::default()
+        };
+        assert_eq!(policy.validate(), Ok(()));
+        let budget = RootPoolIoBudget::with_multiplier(RootIoStorageClass::Hdd, 2, policy);
+        let limits = instance_io_limits(budget, CpuTier::Shared1x, 1, 1024).unwrap();
+        assert_eq!(limits.total_iops, 7);
+        assert_eq!(limits.burst_total_iops, 7);
+        assert_eq!(limits.write_bytes_per_sec, Some(1 << 20));
+        assert_eq!(limits.burst_write_bytes_per_sec, None);
+        assert_eq!(limits.burst_seconds, 3600);
+        assert_eq!(limits.write_burst_seconds, None);
+        policy.disk_io_peak_floor_kib_per_second = 2048;
+        let budget = RootPoolIoBudget::with_multiplier(RootIoStorageClass::Hdd, 2, policy);
+        let limits = instance_io_limits(budget, CpuTier::Shared1x, 1, 1024).unwrap();
+        assert_eq!(limits.burst_write_bytes_per_sec, Some(2 << 20));
+        assert_eq!(limits.write_burst_seconds, Some(1));
+        policy.disk_io_sustained_floor_kib_per_second = 1025;
+        policy.disk_io_hdd_sustained_ceiling_mib_per_second = 1;
+        assert!(
+            policy
+                .validate()
+                .unwrap_err()
+                .contains("disk_io_hdd_sustained_ceiling")
+        );
+        policy.disk_io_hdd_sustained_ceiling_mib_per_second = 2;
+        policy.disk_io_iops_burst_seconds = 0;
+        assert!(
+            policy
+                .validate()
+                .unwrap_err()
+                .contains("disk_io_iops_burst_seconds")
+        );
     }
 
     #[test]
