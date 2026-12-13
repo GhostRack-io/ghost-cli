@@ -8457,6 +8457,9 @@ pub struct ProviderCapacityProfileView {
     pub root_pool: String,
     pub primary: bool,
     pub root_storage_bytes_per_cpu_core: u64,
+    /// The host-wide limit of this profile, in logical CPUs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logical_cpu_limit: Option<u32>,
     /// As the detail's `sizes_below_minimum_memory` and
     /// `sizes_below_minimum_disk`, with this profile's disk.
     #[serde(default)]
@@ -8470,11 +8473,14 @@ pub struct ProviderCapacityProfileView {
     pub base_host_earnings_microusd_per_month: Option<u64>,
 }
 
-/// A capacity profile's disk in a revision of the host's capacity.
+/// A capacity profile's disk and CPU limit in a revision of the host's capacity.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct HostCapacityRevisionProfileView {
     pub root_pool: String,
     pub root_storage_bytes_per_cpu_core: u64,
+    /// The host-wide limit of this profile, in logical CPUs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logical_cpu_limit: Option<u32>,
 }
 
 /// A size of VM a host's capacity profile yields.
