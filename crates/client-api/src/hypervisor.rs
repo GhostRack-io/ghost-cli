@@ -273,12 +273,12 @@ pub struct RootDiskIoPolicy {
 impl Default for RootDiskIoPolicy {
     fn default() -> Self {
         Self {
-            disk_io_nvme_sustained_mib_per_second: 32,
-            disk_io_nvme_sustained_ceiling_mib_per_second: 8,
+            disk_io_nvme_sustained_mib_per_second: 64,
+            disk_io_nvme_sustained_ceiling_mib_per_second: 16,
             disk_io_nvme_peak_mib_per_second: 1024,
             disk_io_nvme_iops: 128000,
-            disk_io_ssd_sustained_mib_per_second: 32,
-            disk_io_ssd_sustained_ceiling_mib_per_second: 8,
+            disk_io_ssd_sustained_mib_per_second: 64,
+            disk_io_ssd_sustained_ceiling_mib_per_second: 16,
             disk_io_ssd_peak_mib_per_second: 512,
             disk_io_ssd_iops: 32000,
             disk_io_hdd_sustained_mib_per_second: 64,
@@ -1256,8 +1256,8 @@ mod io_limits_tests {
         let policy = RootDiskIoPolicy::default();
         assert_eq!(policy.validate(), Ok(()));
         for (class, pool, ceiling) in [
-            (RootIoStorageClass::Nvme, 32, 8),
-            (RootIoStorageClass::Ssd, 32, 8),
+            (RootIoStorageClass::Nvme, 64, 16),
+            (RootIoStorageClass::Ssd, 64, 16),
             (RootIoStorageClass::Hdd, 64, 16),
         ] {
             let budget = RootPoolIoBudget::with_multiplier(class, 1, policy);
