@@ -578,7 +578,7 @@ endpoints! {
     /// `offering_id`): whether the guest keeps its identity.
     GetInstanceMovePreview { instance_id: Uuid } = user GET
         "/v1/instances/{instance_id}/move-preview" => crate::website::InstanceMovePreview;
-    /// Move a shared bandwidth instance to a shared gateway at another
+    /// Move a Dedicated IPv4 instance to a shared gateway at another
     /// location, where it gets a new public address.
     MoveGatewayLocation { instance_id: Uuid } = user POST
         "/api/mut/v1/instances/{instance_id}/gateway-location"

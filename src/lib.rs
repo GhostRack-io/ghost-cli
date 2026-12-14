@@ -1945,17 +1945,17 @@ enum InstanceCommand {
     /// for a handshake with the new key; a stopped instance gets the key at
     /// its next start, and its job finishes once the gateway applied it.
     RotateGatewayKeys(RotateGatewayKeysArgs),
-    /// Change a home VM's gateway: its tier between shared IP, shared bandwidth and high
-    /// bandwidth, its location, or both.
+    /// Change a home VM's gateway: its tier between Shared IPv4, Dedicated IPv4 and
+    /// Dedicated gateway, its location, or both.
     ///
     /// The locations are the offering's `gateway_locations` (`ghost catalog offering`) for a
-    /// shared tier; high bandwidth gets a gateway of the VM's own, nearest to the host or at the
+    /// shared tier; Dedicated gateway gets a gateway of the VM's own, nearest to the host or at the
     /// location named, which Vultr takes a few minutes to create while the VM stays on its
     /// gateway. Every change gives the VM a new public address, leaves it unreachable for the
     /// seconds the change takes and costs the instance creation charge, so a change is never
     /// cheaper than renting anew; the quote shows the charge and the prices the new gateway takes
     /// from then on. To shared IP, the new slice's default ports are forwarded; from shared IP,
-    /// every port of the new address is the VM's. Leaving high bandwidth retires the VM's gateway
+    /// every port of the new address is the VM's. Leaving Dedicated gateway retires the VM's gateway
     /// of its own. A failed change leaves the VM on its old gateway and refunds the charge.
     ///
     /// A cloud VM changes between a Dedicated IP and its host's Shared IP with `--tier
@@ -2078,16 +2078,16 @@ struct CreateInstanceArgs {
     #[command(flatten)]
     spec: ContainerArgs,
     /// How the VM is reached: required for home offerings; for a cloud
-    /// offering omit it for an address of the VM's own, or give `shared_ip`
+    /// offering omit it for an address of the VM's own, or give `shared-ip`
     /// to share the host's address where the offering lists it.
     ///
-    /// `shared_bandwidth` shares a gateway in one of a few central regions
+    /// `dedicated-ipv4` shares a gateway in one of a few central regions
     /// with other VMs and has a public address of its own, every port of
-    /// which reaches the VM. `high_bandwidth` has a gateway of its own in
+    /// which reaches the VM. `dedicated-gateway` has a gateway of its own in
     /// the region nearest to the host and a lower traffic rate; the VM's
     /// address is the gateway's, less ports 27492 and TCP 27493, which the
     /// gateway keeps.
-    /// `shared_ip` shares an address, a home VM's shared gateway's or a
+    /// `shared-ip` shares an address, a home VM's shared gateway's or a
     /// cloud VM's host's: a range of its
     /// ports (the offering's `shared_ip_ports`) reaches the VM, the first
     /// on port 22 (`ghost instance ports` changes where each goes), and its
@@ -2095,12 +2095,12 @@ struct CreateInstanceArgs {
     /// than its home host's own connection, which its traffic also crosses.
     #[arg(long, value_enum)]
     gateway_tier: Option<GatewayTier>,
-    /// With `--gateway-tier shared_ip`: start with the firewall enabled,
+    /// With `--gateway-tier shared-ip`: start with the firewall enabled,
     /// every public port but the one to SSH closed (`ghost instance
     /// firewall`).
     #[arg(long)]
     firewall: bool,
-    /// For shared bandwidth and shared IP, the location of the shared gateway the VM is reached through,
+    /// For Dedicated IPv4 and shared IP, the location of the shared gateway the VM is reached through,
     /// from the offering's `gateway_locations` (`ghost catalog offering`); without it the
     /// closest with room that crosses no bottleneck from the host. A location marked
     /// `bottleneck` is reached over a congested or long-haul path.
@@ -3084,8 +3084,11 @@ struct RotateGatewayKeysArgs {
 /// instance's Dedicated IP, which is no wire tier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum GatewayTierArg {
+    #[value(alias = "shared_ip")]
     SharedIp,
+    #[value(name = "dedicated-ipv4", aliases = ["dedicated_ipv4", "shared_bandwidth", "shared-bandwidth"])]
     SharedBandwidth,
+    #[value(name = "dedicated-gateway", aliases = ["dedicated_gateway", "high_bandwidth", "high-bandwidth"])]
     HighBandwidth,
     DedicatedIp,
 }
@@ -3103,13 +3106,11 @@ impl GatewayTierArg {
     }
 
     /// The word the command line takes for it.
-    const fn word(self) -> &'static str {
-        match self {
-            Self::SharedIp => "shared-ip",
-            Self::SharedBandwidth => "shared-bandwidth",
-            Self::HighBandwidth => "high-bandwidth",
-            Self::DedicatedIp => "dedicated-ip",
-        }
+    fn word(self) -> String {
+        self.to_possible_value()
+            .expect("every gateway argument is a CLI choice")
+            .get_name()
+            .to_owned()
     }
 }
 
@@ -3118,13 +3119,12 @@ struct GatewayArgs {
     /// Instance ID or name of a home or cloud instance.
     #[arg(value_name = "INSTANCE", value_parser = parse_instance_reference)]
     instance_id: InstanceReference,
-    /// The tier to change to: `shared-ip`, `shared-bandwidth` or `high-bandwidth` for a home
-    /// instance, `dedicated-ip` or `shared-ip` for a cloud instance; without it the VM keeps
-    /// its tier.
+    /// The new tier: `shared-ip`, `dedicated-ipv4` or `dedicated-gateway` for a home
+    /// instance, or `dedicated-ip` or `shared-ip` for a cloud instance.
     #[arg(long, value_enum)]
     tier: Option<GatewayTierArg>,
     /// The location to change to, from the offering's `gateway_locations` for a shared tier;
-    /// without it the VM keeps its location, or high bandwidth takes the one nearest to the
+    /// without it the VM keeps its location, or Dedicated gateway takes the one nearest to the
     /// host.
     #[arg(long)]
     location: Option<String>,
@@ -3144,7 +3144,7 @@ struct GatewayArgs {
 
 #[derive(Args)]
 struct GatewayLocationArgs {
-    /// Instance ID or name of a shared IP or shared bandwidth home instance.
+    /// Instance ID or name of a shared IP or Dedicated IPv4 home instance.
     #[arg(value_name = "INSTANCE", value_parser = parse_instance_reference)]
     instance_id: InstanceReference,
     /// The location, from the offering's `gateway_locations`.
@@ -6200,7 +6200,7 @@ struct NetworkOption<'a> {
 /// at its preselected location among `network_prices`, and lists every
 /// location a renter may choose with the gateway's own prices; a location's
 /// traffic rate adds the provider's, which is the preselected shared price
-/// without that location's gateway rate. Shared bandwidth is listed only
+/// without that location's gateway rate. Dedicated IPv4 is listed only
 /// at the locations that sell it and have room for it now.
 fn network_options(offering: &OfferingView) -> Vec<NetworkOption<'_>> {
     let shared = offering
@@ -6274,15 +6274,16 @@ fn network_prices_text(
             let traffic = format!("{}/TiB", pretty::dollars(price.combined_microusd_per_tib));
             match price.gateway_tier {
                 Some(tier) => {
-                    let name = if tier == GatewayTier::Unknown {
-                        gateway_tier_words(tier)
-                    } else {
-                        format!(
-                            "{} (--gateway-tier {})",
-                            gateway_tier_words(tier),
-                            wire_name(tier)
-                        )
-                    };
+                    let name = tier.to_possible_value().map_or_else(
+                        || gateway_tier_words(tier),
+                        |argument| {
+                            format!(
+                                "{} (--gateway-tier {})",
+                                gateway_tier_words(tier),
+                                argument.get_name()
+                            )
+                        },
+                    );
                     let cost = if tier == GatewayTier::SharedIp && cloud {
                         format!("{traffic}, included")
                     } else {
@@ -6354,7 +6355,7 @@ fn network_option_rows(options: &[NetworkOption<'_>], cloud: bool) -> pretty::Se
                 json!({
                     "gateway_tier": option.tier.map(gateway_tier_words),
                     "gateway_location": location.map_or_else(
-                        // A shared IP is placed as shared bandwidth is,
+                        // A shared IP is placed as Dedicated IPv4 is,
                         // at --gateway-location or the default location; a
                         // cloud VM's address is its host's.
                         || if cloud {
@@ -11440,7 +11441,7 @@ async fn execute_instance(
                     ),
                     sentence,
                 )
-                .row("Gateway", args.tier.map(|tier| tier.word().to_owned()))
+                .row("Gateway", args.tier.map(GatewayTierArg::word))
                 .row("Location", args.location.clone())
                 .effect(&warning)
                 .refusal());
@@ -14194,7 +14195,7 @@ async fn quote_offering(
 /// the gateway `tier` that was asked for, the tier as people say it.
 fn unlisted_gateway_warning(offering_id: &str, tier: GatewayTier) -> String {
     format!(
-        "offering {} lists no {} gateway right now, so its gateway charges are not known here; the backend decides whether it can still be rented",
+        "offering {} lists no {} option right now, so its gateway charges are not known here; the backend decides whether it can still be rented",
         escape_control(offering_id),
         gateway_tier_words(tier)
     )
@@ -14230,8 +14231,11 @@ fn check_rental(
         ),
         (HostMode::CloudRouted, Some(tier)) if tier != GatewayTier::SharedIp => refuse!(
             "invalid_request",
-            "offering {id} is on a cloud host, which needs no gateway.\nTo rent it, leave out --gateway-tier {}.\nTo share the host's address instead: --gateway-tier shared_ip",
-            wire_name(tier)
+            "offering {id} is on a cloud host, which needs no gateway.\nTo rent it, leave out --gateway-tier {}.\nTo share the host's address instead: --gateway-tier shared-ip",
+            tier.to_possible_value().map_or_else(
+                || wire_name(tier),
+                |argument| argument.get_name().to_owned()
+            )
         ),
         (HostMode::CloudRouted, None)
             if offering
@@ -14245,7 +14249,7 @@ fn check_rental(
         {
             refuse!(
                 "invalid_request",
-                "offering {id} has no address of the VM's own left on its host, which shares its own address instead.\nTo rent it, give --gateway-tier shared_ip{}",
+                "offering {id} has no address of the VM's own left on its host, which shares its own address instead.\nTo rent it, give --gateway-tier shared-ip{}",
                 tier_choices(&offering.network_prices, true)
             )
         }
@@ -14386,9 +14390,9 @@ fn host_words(mode: HostMode) -> String {
 /// A gateway tier as people say it.
 fn gateway_tier_words(tier: GatewayTier) -> String {
     match tier {
-        GatewayTier::SharedBandwidth => "shared bandwidth".to_owned(),
-        GatewayTier::HighBandwidth => "high bandwidth".to_owned(),
-        GatewayTier::SharedIp => "shared IP".to_owned(),
+        GatewayTier::SharedBandwidth => "Dedicated IPv4".to_owned(),
+        GatewayTier::HighBandwidth => "Dedicated gateway".to_owned(),
+        GatewayTier::SharedIp => "Shared IPv4".to_owned(),
         GatewayTier::Unknown => wire_name(tier),
     }
 }
@@ -14480,9 +14484,9 @@ fn offering_quote(
     ];
     let mut network_parts = Vec::new();
     if let Some((_, tier)) = &gateway {
-        network_parts.push(format!("{tier} gateway"));
+        network_parts.push(tier.clone());
     } else if shared_ip_included {
-        network_parts.push("shared IP, included".to_owned());
+        network_parts.push("Shared IPv4, included".to_owned());
     }
     if let Some(bandwidth) = network.and_then(|network| network.bandwidth) {
         network_parts.push(bandwidth_text(bandwidth));
@@ -14525,11 +14529,7 @@ fn offering_quote(
         ),
     ));
     if let Some((base, tier)) = &gateway {
-        rows.push(QuoteRow::Money(
-            "",
-            pretty::dollars(*base),
-            format!("{tier} gateway"),
-        ));
+        rows.push(QuoteRow::Money("", pretty::dollars(*base), tier.clone()));
     }
     // A cloud offering's address, which its balance hold includes a month
     // of: its own, or its shared IP, which the host's fixed price includes.
@@ -14903,7 +14903,7 @@ fn location_place(target: &ghostrack_client_api::website::GatewayLocationView) -
     }
 }
 
-/// Why a change of `instance`'s gateway to shared bandwidth (`tier`, its
+/// Why a change of `instance`'s gateway to Dedicated IPv4 (`tier`, its
 /// own when none) at `location` (its own when none) cannot be made: the
 /// offering lists that location as selling shared IP only.
 fn shared_ip_only_target(
@@ -14934,7 +14934,7 @@ enum ChangeCharge {
     /// move the instance (`gateway_change_free`).
     Free,
     /// The offering's instance creation charge, and the setup fee of a
-    /// change onto shared bandwidth or high bandwidth (0 for none), in
+    /// change onto Dedicated IPv4 or Dedicated gateway (0 for none), in
     /// micro-dollars.
     Amount { creation: u64, setup: u64 },
     /// Not read: an older backend, or a read that failed.
@@ -14959,7 +14959,7 @@ impl ChangeCharge {
 }
 
 /// The setup fee a change onto `tier` pays once, as the offering lists it:
-/// one fee for shared bandwidth and high bandwidth, which a tier the
+/// one fee for Dedicated IPv4 and Dedicated gateway, which a tier the
 /// offering lists full does not carry, so the other's says it; 0 for a
 /// shared IP, while it is off, and from an older backend.
 fn change_setup_fee(offering: &OfferingView, tier: Option<GatewayTier>) -> u64 {
@@ -15154,7 +15154,7 @@ fn gateway_change_quote(
     // Off a gateway of its own without a location, the VM stays at its
     // location where a shared gateway there has room for the target tier,
     // else goes where a new rental of that tier would: the preselected
-    // location for shared bandwidth, the closest with a free slice that
+    // location for Dedicated IPv4, the closest with a free slice that
     // crosses no bottleneck for a shared IP, as the backend places it.
     let shared_ip = target_tier == GatewayTier::SharedIp;
     let room = |candidate: &ghostrack_client_api::website::GatewayLocationView| {
@@ -15196,7 +15196,7 @@ fn gateway_change_quote(
     };
     if target_tier == current_tier && instance.gateway_location.as_deref() == Some(location) {
         return Err(format!(
-            "the instance is reached through a {} gateway at {} already (or this repeats a change already made); the backend decides",
+            "the instance already uses {} at {} (or this repeats a change already made); the backend decides",
             gateway_tier_words(current_tier),
             escape_control(location)
         ));
@@ -15305,7 +15305,7 @@ fn gateway_change_quote(
 
 /// The quote's rows of what a change of `instance`'s gateway to `tier` is
 /// charged under `offering`: the instance creation charge, and the setup
-/// fee of a change onto shared bandwidth or high bandwidth.
+/// fee of a change onto Dedicated IPv4 or Dedicated gateway.
 fn charge_rows(
     instance: &InstanceView,
     offering: &OfferingView,
@@ -15338,9 +15338,9 @@ fn charge_rows(
     }
 }
 
-/// [`gateway_change_quote`] of a change to high bandwidth, from
+/// [`gateway_change_quote`] of a change to Dedicated gateway, from
 /// `current_tier`: a gateway of the VM's own at `location`, or without one
-/// nearest to the host, at the high bandwidth prices the offering lists
+/// nearest to the host, at the Dedicated gateway prices the offering lists
 /// (of the nearest; another location's are the backend's to decide), made
 /// in a few minutes while the VM stays on its gateway.
 fn high_bandwidth_quote(
@@ -15360,7 +15360,7 @@ fn high_bandwidth_quote(
             }
             Some(location) if instance.gateway_location.as_deref() == Some(location) => {
                 return Err(format!(
-                    "the instance is reached through a high bandwidth gateway at {} already (or this repeats a change already made); the backend decides",
+                    "the instance is reached through a dedicated gateway at {} already (or this repeats a change already made); the backend decides",
                     escape_control(location)
                 ));
             }
@@ -15413,7 +15413,7 @@ fn high_bandwidth_quote(
         {
             rows.push(QuoteRow::Fact(
                 "Gateway",
-                "none of its own can be set up now (the offering lists high bandwidth full)"
+                "none of its own can be set up now (the offering lists Dedicated gateway full)"
                     .to_owned(),
             ));
         }
@@ -15428,7 +15428,7 @@ fn high_bandwidth_quote(
         Some(GatewayTier::HighBandwidth),
     ));
     let mut lines = vec![format!(
-        "Changing the gateway of {} ({}) to high bandwidth, a gateway of its own {place}:",
+        "Changing the gateway of {} ({}) to Dedicated gateway {place}:",
         escape_control(instance.display_name()),
         instance.instance_id,
     )];
@@ -15456,7 +15456,7 @@ enum GatewayQuoteRead {
 ///
 /// # Errors
 ///
-/// A change to shared bandwidth at a location the offering lists as
+/// A change to Dedicated IPv4 at a location the offering lists as
 /// selling shared IP only ([`shared_ip_only_target`]).
 async fn quote_gateway_change(
     api: &ApiClient,
@@ -15543,7 +15543,7 @@ async fn quote_gateway_change(
             // answers it.
             if print && move_only && instance.gateway_tier == Some(GatewayTier::HighBandwidth) {
                 notice(
-                    "a high bandwidth instance does not move with gateway-location; ghost instance gateway --location changes it to a gateway of its own there",
+                    "a Dedicated gateway instance does not move with gateway-location; ghost instance gateway --location changes it to a gateway of its own there",
                 );
             } else if print {
                 match gateway_change_quote(&instance, &offering, tier, location, colors) {
@@ -18551,8 +18551,8 @@ mod tests {
             concat!(
                 "Error: offering of2_J7hnuv_uO8PmXACeyas4QY is on a home host, which a hosted gateway connects.\n",
                 "To choose its tier, give --gateway-tier:\n",
-                "  shared bandwidth (--gateway-tier shared_bandwidth)  $10.24/TiB + $5.00/month\n",
-                "  high bandwidth (--gateway-tier high_bandwidth)      $5.24/TiB + $15.00/month"
+                "  Dedicated IPv4 (--gateway-tier dedicated-ipv4)        $10.24/TiB + $5.00/month\n",
+                "  Dedicated gateway (--gateway-tier dedicated-gateway)  $5.24/TiB + $15.00/month"
             )
         );
 
@@ -19116,7 +19116,7 @@ mod tests {
         .unwrap()
     }
 
-    /// A shared IP: `--gateway-tier shared_ip` (or `shared-ip`), `ghost
+    /// A shared IPv4: `--gateway-tier shared-ip` (or `shared_ip`), `ghost
     /// instance ports ID` and `ghost instance ports ID set PUBLIC=GUEST…`,
     /// and what they show of the instance.
     #[test]
@@ -20424,11 +20424,14 @@ mod tests {
         }
     }
 
-    /// Both spellings of a multi-word value are accepted, and help shows
-    /// the one the API and catalog use.
+    /// Help shows the current tier names and both legacy spellings still parse.
     #[test]
     fn multi_word_values_take_the_catalog_spelling_and_the_old_one() {
         for tier in [
+            "dedicated-ipv4",
+            "dedicated_ipv4",
+            "dedicated-gateway",
+            "dedicated_gateway",
             "shared_bandwidth",
             "shared-bandwidth",
             "high_bandwidth",
@@ -20458,7 +20461,7 @@ mod tests {
             .map(|create| create.render_help().to_string())
             .unwrap();
         assert!(
-            help.contains("[possible values: shared_bandwidth, high_bandwidth, shared_ip]"),
+            help.contains("[possible values: dedicated-ipv4, dedicated-gateway, shared-ip]"),
             "{help}"
         );
     }
@@ -22804,10 +22807,10 @@ mod tests {
       measured_at  2026-10-01 16:50:40 UTC
 
   ==> network_prices
-      GATEWAY_TIER      GATEWAY_LOCATION  LOCATION_NAME        DISTANCE  BOTTLENECK  BASE_PER_MONTH  TRAFFIC_PER_TIB
-      shared bandwidth  sg-singapore      Singapore (default)  1427 km   no          $5.00           $10.24
-      shared bandwidth  pl-warsaw         Warsaw, Poland       8090 km   yes         $2.50           $3.24
-      high bandwidth    nearest region    -                    -         -           $15.00          $5.24"
+      GATEWAY_TIER       GATEWAY_LOCATION  LOCATION_NAME        DISTANCE  BOTTLENECK  BASE_PER_MONTH  TRAFFIC_PER_TIB
+      Dedicated IPv4     sg-singapore      Singapore (default)  1427 km   no          $5.00           $10.24
+      Dedicated IPv4     pl-warsaw         Warsaw, Poland       8090 km   yes         $2.50           $3.24
+      Dedicated gateway  nearest region    -                    -         -           $15.00          $5.24"
         );
         assert!(!text.contains("gateway_locations"), "{text}");
 
@@ -24357,11 +24360,11 @@ mod tests {
                 "  Size       1 vCPU, 5.5 GiB RAM, 48 GiB disk\n",
                 "  Location   Warsaw (pl-warsaw)\n",
                 "  Host       home, provider Example Hosting (gh-examples)\n",
-                "  Network    high bandwidth gateway\n",
+                "  Network    Dedicated gateway\n",
                 "\n",
                 "  Now         $0.13  creation fee\n",
                 "  Monthly     $3.24  base, up to $4.86 at full CPU\n",
-                "             $15.00  high bandwidth gateway\n",
+                "             $15.00  Dedicated gateway\n",
                 "  Traffic     $5.24  per TiB\n",
                 "  Held       $22.00  of your balance while the instance exists"
             )
@@ -24404,7 +24407,7 @@ mod tests {
                 "  Size       1 vCPU, 5.5 GiB RAM, 48 GiB disk\n",
                 "  Location   Warsaw (pl-warsaw)\n",
                 "  Host       cloud, provider Example Hosting (gh-examples)\n",
-                "  Network    shared IP, included\n",
+                "  Network    Shared IPv4, included\n",
                 "\n",
                 "  Now        $0.13  creation fee\n",
                 "  Monthly    $3.24  base, up to $4.86 at full CPU\n",
@@ -24423,7 +24426,7 @@ mod tests {
             .to_string();
         assert!(
             refused.contains(
-                "To rent it, give --gateway-tier shared_ip:\n  shared IP (--gateway-tier shared_ip)  $0.24/TiB, included"
+                "To rent it, give --gateway-tier shared-ip:\n  Shared IPv4 (--gateway-tier shared-ip)  $0.24/TiB, included"
             ),
             "{refused}"
         );
@@ -24475,12 +24478,12 @@ mod tests {
                 "  Size       2 vCPU, 4 GiB RAM, 20 GiB disk\n",
                 "  Location   Bangkok, Thailand (th-bangkok)\n",
                 "  Host       home, provider gh-4a2l3v67\n",
-                "  Network    shared IP gateway, 20 Mbit/s\n",
+                "  Network    Shared IPv4, 20 Mbit/s\n",
                 "\n",
                 "  Now          $0.05  creation fee\n",
                 "             $0.0062  backup restore\n",
                 "  Monthly      $2.35  base, up to $7.06 at full CPU\n",
-                "               $0.50  shared IP gateway\n",
+                "               $0.50  Shared IPv4\n",
                 "  Traffic     $10.00  per TiB\n",
                 "  Held         $1.50  of your balance while the instance exists",
             )
@@ -24615,15 +24618,15 @@ mod tests {
     #[test]
     fn the_unlisted_gateway_warning_names_the_tier_in_words() {
         for (tier, words) in [
-            (GatewayTier::SharedIp, "shared IP"),
-            (GatewayTier::HighBandwidth, "high bandwidth"),
-            (GatewayTier::SharedBandwidth, "shared bandwidth"),
+            (GatewayTier::SharedIp, "Shared IPv4"),
+            (GatewayTier::HighBandwidth, "Dedicated gateway"),
+            (GatewayTier::SharedBandwidth, "Dedicated IPv4"),
         ] {
             let warning = unlisted_gateway_warning("of2_abc", tier);
             assert_eq!(
                 warning,
                 format!(
-                    "offering of2_abc lists no {words} gateway right now, so its gateway charges are not known here; the backend decides whether it can still be rented"
+                    "offering of2_abc lists no {words} option right now, so its gateway charges are not known here; the backend decides whether it can still be rented"
                 )
             );
             assert!(!warning.contains(&wire_name(tier)), "{warning}");
@@ -25229,13 +25232,13 @@ mod tests {
         assert_eq!(
             error,
             format!(
-                "offering {offering_id} is on a cloud host, which needs no gateway.\nTo rent it, leave out --gateway-tier high_bandwidth.\nTo share the host's address instead: --gateway-tier shared_ip"
+                "offering {offering_id} is on a cloud host, which needs no gateway.\nTo rent it, leave out --gateway-tier dedicated-gateway.\nTo share the host's address instead: --gateway-tier shared-ip"
             )
         );
         let error = create(&key).await.unwrap_err().to_string();
         assert!(
             error.starts_with(&format!(
-                "offering {offering_id} is on a home host, which a hosted gateway connects.\nTo choose its tier, give --gateway-tier:\n  shared bandwidth (--gateway-tier shared_bandwidth)  $10.24/TiB + $5.00/month\n  high bandwidth (--gateway-tier high_bandwidth)"
+                "offering {offering_id} is on a home host, which a hosted gateway connects.\nTo choose its tier, give --gateway-tier:\n  Dedicated IPv4 (--gateway-tier dedicated-ipv4)        $10.24/TiB + $5.00/month\n  Dedicated gateway (--gateway-tier dedicated-gateway)"
             )),
             "{error}"
         );
@@ -31340,7 +31343,7 @@ mod tests {
         );
         assert!(
             text.contains(
-                "shared bandwidth (--gateway-tier shared_bandwidth)  $10.24/TiB + $5.00/month"
+                "Dedicated IPv4 (--gateway-tier dedicated-ipv4)        $10.24/TiB + $5.00/month"
             ),
             "{text}"
         );
@@ -31667,7 +31670,7 @@ mod tests {
             quote,
             [
                 format!(
-                    "Changing the gateway of web-1 ({}) to shared bandwidth in Frankfurt, Germany (de-fra):",
+                    "Changing the gateway of web-1 ({}) to Dedicated IPv4 in Frankfurt, Germany (de-fra):",
                     Uuid::nil()
                 ),
                 "  Distance   840 km from the host, crosses a bottleneck".to_owned(),
@@ -31691,7 +31694,7 @@ mod tests {
         .unwrap()
         .join("\n");
         assert!(
-            ip.contains("to shared IP in Frankfurt")
+            ip.contains("to Shared IPv4 in Frankfurt")
                 && ip.contains("$0.50 → $0.30")
                 && ip.contains("$10.00 → $9.00")
                 && ip.contains("$0.80"),
@@ -31749,10 +31752,10 @@ mod tests {
         );
     }
 
-    /// A location from a backend of before sells shared bandwidth and has
+    /// A location from a backend of before sells Dedicated IPv4 and has
     /// room for it; one that sells shared IP only or is full for shared
-    /// bandwidth (item 241) is no shared bandwidth option, and a change to
-    /// shared bandwidth there is told so.
+    /// bandwidth (item 241) is no Dedicated IPv4 option, and a change to
+    /// Dedicated IPv4 there is told so.
     #[test]
     fn shared_bandwidth_is_an_option_only_where_it_is_sold_with_room() {
         let offering = home_offering_with_locations();
@@ -31844,7 +31847,7 @@ mod tests {
         let high = notice(Some(GatewayTier::HighBandwidth), None, "sg-singapore");
         assert!(
             high.starts_with(
-                "the instance is reached through a high bandwidth gateway at sg-singapore already"
+                "the instance is reached through a dedicated gateway at sg-singapore already"
             ),
             "{high}"
         );
@@ -31864,9 +31867,8 @@ mod tests {
         }
         let here = notice(Some(GatewayTier::SharedBandwidth), None, "sg-singapore");
         assert!(
-            here.starts_with(
-                "the instance is reached through a shared bandwidth gateway at sg-singapore already"
-            ) && here.ends_with("the backend decides"),
+            here.starts_with("the instance already uses Dedicated IPv4 at sg-singapore")
+                && here.ends_with("the backend decides"),
             "{here}"
         );
         // Another tier at the same location is a change: with the
@@ -31890,7 +31892,7 @@ mod tests {
         .unwrap()
         .join("\n");
         assert!(
-            quote.contains("to shared IP in Singapore (sg-singapore):")
+            quote.contains("to Shared IPv4 in Singapore (sg-singapore):")
                 && quote.contains("$0.50 → $0.30")
                 && quote.contains("$10.00 → $9.00")
                 && quote.contains("$0.80"),
@@ -31905,19 +31907,17 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            same.starts_with(
-                "the instance is reached through a shared bandwidth gateway at sg-singapore already"
-            ),
+            same.starts_with("the instance already uses Dedicated IPv4 at sg-singapore"),
             "{same}"
         );
     }
 
-    /// A change to high bandwidth quotes a gateway of the VM's own: that it
+    /// A change to Dedicated gateway quotes a gateway of the VM's own: that it
     /// takes a few minutes, the tier's prices the offering lists, the
     /// charge; full while the offering lists the tier full. A high
     /// bandwidth instance's change to a shared tier without a location goes
     /// where the backend places it: its location where one there has room
-    /// for the tier, else the preselected one for shared bandwidth and the
+    /// for the tier, else the preselected one for Dedicated IPv4 and the
     /// closest with a free slice that crosses no bottleneck for a shared IP.
     #[test]
     fn the_gateway_change_quote_of_high_bandwidth() {
@@ -31941,7 +31941,7 @@ mod tests {
             quote,
             [
                 format!(
-                    "Changing the gateway of web-1 ({}) to high bandwidth, a gateway of its own nearest to the host:",
+                    "Changing the gateway of web-1 ({}) to Dedicated gateway nearest to the host:",
                     Uuid::nil()
                 ),
                 "  Takes     a few minutes: Vultr creates the gateway; the VM stays on its gateway until then"
@@ -31955,7 +31955,7 @@ mod tests {
             ],
             "{quote:#?}"
         );
-        // Another location of a high bandwidth instance: the nearest's
+        // Another location of a Dedicated gateway instance: the nearest's
         // prices, said so.
         let mut high = quoted_instance(true);
         high.gateway_tier = Some(GatewayTier::HighBandwidth);
@@ -31963,7 +31963,7 @@ mod tests {
             .unwrap()
             .join("\n");
         assert!(
-            moved.contains("a gateway of its own at jp-tokyo:")
+            moved.contains("Dedicated gateway at jp-tokyo:")
                 && moved.contains("per month (nearest location's)"),
             "{moved}"
         );
@@ -31981,8 +31981,8 @@ mod tests {
         .unwrap()
         .join("\n");
         assert!(none.contains("none of its own can be set up now"), "{none}");
-        // Off high bandwidth, the instance's location is not listed: the
-        // preselected one for shared bandwidth, the closest with a free
+        // Off Dedicated gateway, the instance's location is not listed: the
+        // preselected one for Dedicated IPv4, the closest with a free
         // slice that crosses no bottleneck for a shared IP.
         let shared = |instance: &InstanceView, offering: &OfferingView, tier| {
             gateway_change_quote(instance, offering, Some(tier), None, false)
@@ -31992,11 +31992,11 @@ mod tests {
         listed.gateway_locations[0].preselected = true;
         let bandwidth = shared(&high, &listed, GatewayTier::SharedBandwidth).unwrap();
         assert!(
-            bandwidth.contains("to shared bandwidth in Frankfurt, Germany (de-fra):"),
+            bandwidth.contains("to Dedicated IPv4 in Frankfurt, Germany (de-fra):"),
             "{bandwidth}"
         );
         let slice = shared(&high, &listed, GatewayTier::SharedIp).unwrap();
-        assert!(slice.contains("to shared IP in old:"), "{slice}");
+        assert!(slice.contains("to Shared IPv4 in old:"), "{slice}");
         // Its location is listed but has no room for the target tier: not
         // there either (item 241).
         let mut mixed = offering.clone();
@@ -32020,7 +32020,7 @@ mod tests {
             instance.gateway_location = Some(location.to_owned());
             instance
         };
-        // Shared bandwidth from a location that sells shared IP only, or
+        // Dedicated IPv4 from a location that sells shared IP only, or
         // that is full for it: the preselected one.
         let bandwidth = shared(
             &high_at("us-new-jersey"),
@@ -32029,7 +32029,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            bandwidth.contains("to shared bandwidth in Frankfurt, Germany (de-fra):"),
+            bandwidth.contains("to Dedicated IPv4 in Frankfurt, Germany (de-fra):"),
             "{bandwidth}"
         );
         let mut full = mixed.clone();
@@ -32042,7 +32042,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            bandwidth.contains("to shared bandwidth in Frankfurt, Germany (de-fra):")
+            bandwidth.contains("to Dedicated IPv4 in Frankfurt, Germany (de-fra):")
                 && !bandwidth.contains("no room now"),
             "{bandwidth}"
         );
@@ -32050,12 +32050,12 @@ mod tests {
         // without one for the closest with one.
         let slice = shared(&high_at("us-new-jersey"), &mixed, GatewayTier::SharedIp).unwrap();
         assert!(
-            slice.contains("to shared IP in New York (us-new-jersey):"),
+            slice.contains("to Shared IPv4 in New York (us-new-jersey):"),
             "{slice}"
         );
         let slice = shared(&high_at("de-fra"), &mixed, GatewayTier::SharedIp).unwrap();
         assert!(
-            slice.contains("to shared IP in New York (us-new-jersey):")
+            slice.contains("to Shared IPv4 in New York (us-new-jersey):")
                 && !slice.contains("no free slice now"),
             "{slice}"
         );
@@ -32726,7 +32726,7 @@ mod tests {
             format!("POST /api/mut/v1/instances/{id}/gateway")
         );
 
-        // High bandwidth: the quote says it takes minutes and names the
+        // Dedicated gateway: the quote says it takes minutes and names the
         // charge; with --yes it posts the tier alone.
         let (url, received) =
             canned_server(vec![(200, instance.clone()), (200, offering.clone())]).await;
@@ -32820,20 +32820,40 @@ mod tests {
     #[test]
     fn the_gateway_command_takes_dedicated_ip_as_a_tier() {
         let id = Uuid::nil().to_string();
-        for (word, arg, wire) in [
-            ("dedicated-ip", GatewayTierArg::DedicatedIp, None),
+        for (word, canonical, arg, wire) in [
             (
+                "dedicated-ip",
+                "dedicated-ip",
+                GatewayTierArg::DedicatedIp,
+                None,
+            ),
+            (
+                "shared-ip",
                 "shared-ip",
                 GatewayTierArg::SharedIp,
                 Some(GatewayTier::SharedIp),
             ),
             (
                 "shared-bandwidth",
+                "dedicated-ipv4",
                 GatewayTierArg::SharedBandwidth,
                 Some(GatewayTier::SharedBandwidth),
             ),
             (
                 "high-bandwidth",
+                "dedicated-gateway",
+                GatewayTierArg::HighBandwidth,
+                Some(GatewayTier::HighBandwidth),
+            ),
+            (
+                "dedicated-ipv4",
+                "dedicated-ipv4",
+                GatewayTierArg::SharedBandwidth,
+                Some(GatewayTier::SharedBandwidth),
+            ),
+            (
+                "dedicated-gateway",
+                "dedicated-gateway",
                 GatewayTierArg::HighBandwidth,
                 Some(GatewayTier::HighBandwidth),
             ),
@@ -32847,7 +32867,7 @@ mod tests {
                 panic!("not the gateway command");
             };
             assert_eq!(args.tier, Some(arg));
-            assert_eq!(arg.word(), word);
+            assert_eq!(arg.word(), canonical);
             assert_eq!(arg.wire(), wire);
         }
         assert!(

@@ -203,9 +203,8 @@ pub(crate) struct CreateArgs {
     /// optional `@TOTAL` after `TRAFFIC/T` must equal BASE.
     #[arg(long, value_parser = crate::parse_gateway_option)]
     gateway_option: Option<ghostrack_client_api::website::GatewayOfferSelection>,
-    /// `shared-ip`, `shared-bandwidth`, or `dedicated-ip` (also
-    /// `high-bandwidth`) for a gateway of its own; a trial account takes
-    /// `shared-ip` only.
+    /// `shared-ip`, `dedicated-ipv4`, or `dedicated-gateway`. Trial accounts
+    /// can use `shared-ip`.
     #[arg(long, value_enum)]
     tier: GatewayTierArg,
     /// Its name: lowercase letters, digits and `-`, at most 63. Without it,
@@ -327,9 +326,8 @@ fn parse_public_key(value: &str) -> Result<String, String> {
         })
 }
 
-/// The wire tier of `--tier`: Dedicated IP is a gateway of the
-/// connection's own, the instances' high bandwidth tier
-/// (`high_bandwidth`), which `high-bandwidth` names too.
+/// VPN connections also accept `dedicated-ip` as a legacy name for
+/// `dedicated-gateway`.
 const fn vpn_tier(tier: GatewayTierArg) -> GatewayTier {
     match tier {
         GatewayTierArg::SharedIp => GatewayTier::SharedIp,
@@ -2355,7 +2353,7 @@ mod tests {
             Terminal::plain(),
         )
         .unwrap();
-        assert!(readable.contains("shared IP"), "{readable}");
+        assert!(readable.contains("Shared IPv4"), "{readable}");
         assert!(readable.contains("applied"), "{readable}");
         let catalog_cli = command(&url, &seed, &["vpn", "catalog"]);
         let output = crate::execute(&catalog_cli).await.unwrap();

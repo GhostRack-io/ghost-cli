@@ -2917,15 +2917,15 @@ pub struct OfferingView {
     /// tier's price.
     pub network_prices: Vec<NetworkPriceView>,
     /// For a home offering, the locations with a shared gateway that has
-    /// room for a shared bandwidth instance, the closest to the host first,
+    /// room for a Dedicated IPv4 instance, the closest to the host first,
     /// of which the instance's creation may choose one
     /// (`gateway_location`). Without a choice the preselected one is taken:
     /// the closest whose path from the host crosses no bottleneck. If none
-    /// is preselected, shared bandwidth requires an explicit location.
+    /// is preselected, Dedicated IPv4 requires an explicit location.
     #[serde(default)]
     pub gateway_locations: Vec<GatewayLocationView>,
     /// For a home offering, the gateway tiers its location has that take
-    /// no new instance now: high bandwidth while the gateway pool is at its
+    /// no new instance now: Dedicated gateway while the gateway pool is at its
     /// instance quota, shared IP where gateways near that take slices have
     /// none free for an instance that names no location (one whose path
     /// crosses no bottleneck). They are not in `network_prices`. Absent
@@ -3057,7 +3057,7 @@ impl OfferingView {
 
     /// The gateway a new instance of this offering takes without a choice:
     /// for a home offering the shared gateway location chosen by default,
-    /// or else the cheapest location with room for shared bandwidth, or
+    /// or else the cheapest location with room for Dedicated IPv4, or
     /// else the cheapest gateway
     /// tier of an address of the rental's own (by their base charges, the
     /// first of equals); none for a cloud offering. The listed price and
@@ -3160,7 +3160,7 @@ impl OfferingView {
     /// reference where the offering has one, else as for any); for the
     /// dedicated one (and for any) a cloud offering's own address's, and a
     /// home offering's default gateway's ([`Self::default_gateway`]; a
-    /// shared gateway location is the shared bandwidth tier's). `None` from
+    /// shared gateway location is the Dedicated IPv4 tier's). `None` from
     /// older backends, which send none.
     #[must_use]
     pub fn bandwidth_for(&self, choice: IpChoice) -> Option<BandwidthView> {
@@ -3240,7 +3240,7 @@ impl OfferingView {
     }
 
     /// The provider's own traffic rate per TiB of a home offering, which a
-    /// shared gateway location's rate is added to: the shared bandwidth
+    /// shared gateway location's rate is added to: the Dedicated IPv4
     /// tier's combined rate less the rate of the location it was priced
     /// at (the preselected one, else the first with room for shared
     /// bandwidth); 0 without either.
@@ -3426,7 +3426,7 @@ pub struct NetworkPriceView {
     pub bandwidth: Option<BandwidthView>,
     /// What a rental or a gateway change onto this choice pays once, from
     /// the funded balance, beside the creation charge: the gateway setup
-    /// fee of a shared bandwidth or high bandwidth lease or of a cloud
+    /// fee of a Dedicated IPv4 or Dedicated gateway lease or of a cloud
     /// offering's Dedicated IP (its own address), 0 for the others and
     /// while it is off. Absent (0) from older backends.
     #[serde(default)]
@@ -3495,9 +3495,9 @@ pub struct GatewayPriceOption {
     pub bandwidth_options: Vec<GatewayBandwidthOffer>,
 }
 
-/// A location a shared bandwidth or shared IP instance of a home offering
+/// A location a Dedicated IPv4 or shared IP instance of a home offering
 /// may be reached through: a shared gateway there has room for either
-/// tier. `shared_bandwidth_offered` says whether shared bandwidth is sold
+/// tier. `shared_bandwidth_offered` says whether Dedicated IPv4 is sold
 /// there at all, and each tier's `_full` that it has no room now.
 #[allow(clippy::struct_excessive_bools)] // A wire format of flags.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -3514,7 +3514,7 @@ pub struct GatewayLocationView {
     pub bottleneck: bool,
     /// Taken without a choice: the closest that crosses no bottleneck.
     pub preselected: bool,
-    /// What a shared bandwidth instance pays for the gateway placement
+    /// What a Dedicated IPv4 instance pays for the gateway placement
     /// takes there: a month's base charge, and the traffic rate on top of
     /// the offering's provider rate. A move there takes these prices.
     /// Absent from older backends.
@@ -3535,12 +3535,12 @@ pub struct GatewayLocationView {
     /// has a free slice.
     #[serde(default)]
     pub shared_ip_full: bool,
-    /// Whether a gateway there sells shared bandwidth at all; false where
+    /// Whether a gateway there sells Dedicated IPv4 at all; false where
     /// its gateways have no address for it and sell shared IP only. Older
     /// backends list only locations that sell it.
     #[serde(default = "shared_bandwidth_offered_default")]
     pub shared_bandwidth_offered: bool,
-    /// Shared bandwidth is sold there, but no gateway there has room for
+    /// Dedicated IPv4 is sold there, but no gateway there has room for
     /// it now. Never set where it is not offered.
     #[serde(default)]
     pub shared_bandwidth_full: bool,
@@ -3551,7 +3551,7 @@ const fn shared_bandwidth_offered_default() -> bool {
 }
 
 impl GatewayLocationView {
-    /// Shared bandwidth can be placed here now: offered and not full.
+    /// Dedicated IPv4 can be placed here now: offered and not full.
     #[must_use]
     pub const fn shared_bandwidth_room(&self) -> bool {
         self.shared_bandwidth_offered && !self.shared_bandwidth_full
@@ -3576,7 +3576,7 @@ pub struct CreateInstanceRequest {
     /// address (a slice of its ports) where the offering lists that tier.
     #[serde(default, deserialize_with = "known_option")]
     pub gateway_tier: Option<GatewayTier>,
-    /// For a shared bandwidth or shared IP instance, the location of the
+    /// For a Dedicated IPv4 or shared IP instance, the location of the
     /// shared gateway it is reached through, from the offering's
     /// `gateway_locations`; the preselected one without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4239,26 +4239,25 @@ impl RedeployInstanceRequest {
     }
 }
 
-/// A command line names these as the API and the catalog do; the older
-/// kebab-case spelling is still accepted.
+/// Gateway tiers use stable API values. The CLI also accepts the legacy
+/// spellings as aliases for the current tier names.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
-#[cfg_attr(feature = "clap", value(rename_all = "snake_case"))]
 pub enum GatewayTier {
     /// A shared gateway in one of a few central regions, and a reserved
     /// public address of the rental's own.
-    #[cfg_attr(feature = "clap", value(alias = "shared-bandwidth"))]
+    #[cfg_attr(feature = "clap", value(name = "dedicated-ipv4", aliases = ["dedicated_ipv4", "shared_bandwidth", "shared-bandwidth"]))]
     SharedBandwidth,
     /// A gateway of the rental's own in the region nearest to its home
     /// host, whose address is the rental's.
-    #[cfg_attr(feature = "clap", value(alias = "high-bandwidth"))]
+    #[cfg_attr(feature = "clap", value(name = "dedicated-gateway", aliases = ["dedicated_gateway", "high_bandwidth", "high-bandwidth"]))]
     HighBandwidth,
     /// A slice of a shared gateway's own address: a range of its ports
     /// forwarded to the rental, each to a port the renter chooses, and a
     /// range its outgoing connections leave from. Older releases read it
     /// as [`Self::Unknown`].
-    #[cfg_attr(feature = "clap", value(alias = "shared-ip"))]
+    #[cfg_attr(feature = "clap", value(name = "shared-ip", alias = "shared_ip"))]
     SharedIp,
     /// A variant of a newer release, which this one does not know.
     #[serde(other)]
@@ -9677,7 +9676,7 @@ const fn is_one_multiplier(value: &u32) -> bool {
     *value == SHARED_IP_TRAFFIC_MULTIPLIER_ONE
 }
 
-/// Move a shared bandwidth instance to a shared gateway at another
+/// Move a Dedicated IPv4 instance to a shared gateway at another
 /// location, from its offering's `gateway_locations`: the instance gets a
 /// new public address there.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -9689,7 +9688,7 @@ pub struct MoveGatewayLocationRequest {
 }
 
 /// Change a home instance's gateway: its tier, its location from the catalog's `gateway_locations`
-/// for a shared tier (for high bandwidth a location with an enabled Vultr region, or without one
+/// for a shared tier (for Dedicated gateway a location with an enabled Vultr region, or without one
 /// the nearest to the host), or both; at least one of them, and at least one different from now.
 /// Every change gives the instance a new public address and costs the instance creation charge.
 ///
