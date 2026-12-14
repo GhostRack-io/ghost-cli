@@ -5112,6 +5112,10 @@ pub struct InstanceView {
     /// once it is placed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_location: Option<String>,
+    /// The assigned shared gateway's currently advertised base and traffic
+    /// prices. Available on instance detail when the catalog prices it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_gateway_offer: Option<GatewayOfferSelection>,
     /// Whether a change of the gateway (`ChangeGateway`,
     /// `MoveGatewayLocation`) costs nothing now: the gateway is being taken
     /// out of service and the instance's owner was asked to move the

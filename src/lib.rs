@@ -21636,6 +21636,7 @@ mod tests {
         let instance_id = Uuid::now_v7();
         let instance = InstanceView {
             gateway_bandwidth: None,
+            current_gateway_offer: None,
             delete_at: None,
             deletion_safety: None,
             bandwidth_limits: None,
