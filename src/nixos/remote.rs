@@ -117,6 +117,8 @@ impl Created {
 #[serde(default)]
 pub(super) struct Status {
     pub build_id: Uuid,
+    /// Nil for a public build.
+    pub instance_id: Option<Uuid>,
     pub generation_id: Uuid,
     pub state: String,
     pub ending: Option<String>,
@@ -147,7 +149,7 @@ impl Status {
 
     /// What the build prints at its end.
     pub fn receipt(&self) -> Value {
-        json!({
+        let mut receipt = json!({
             "build_id": self.build_id,
             "generation_id": self.generation_id,
             "root_path": self.root_path,
@@ -156,7 +158,13 @@ impl Status {
             "seconds": self.seconds,
             "amount": self.amount_microusd.map(dollars),
             "source_ref": self.source_ref,
-        })
+        });
+        // A public build's generation is its release, which `ghost nixos
+        // public pin`, `unpin` and `delete` take.
+        if self.instance_id.is_some_and(|instance| instance.is_nil()) {
+            receipt["release_id"] = json!(self.generation_id);
+        }
+        receipt
     }
 }
 
@@ -553,7 +561,7 @@ async fn confirm_source(api: &ApiClient, created: &Created, key: &str) -> Result
 
 /// Read build `id` until it ends or `wait` is over, printing its new output
 /// and its state changes to standard error.
-async fn follow(api: &ApiClient, id: Uuid, wait: Option<Duration>) -> Result<Outcome> {
+pub(super) async fn follow(api: &ApiClient, id: Uuid, wait: Option<Duration>) -> Result<Outcome> {
     let deadline = wait.map(|wait| tokio::time::Instant::now() + wait);
     let mut printed = None;
     let mut shown: Option<String> = None;
@@ -614,7 +622,9 @@ async fn follow(api: &ApiClient, id: Uuid, wait: Option<Duration>) -> Result<Out
         tokio::select! {
             () = sleep => {}
             _ = tokio::signal::ctrl_c() => {
-                anyhow::bail!("build {id} goes on; `ghost nixos cancel {id}` ends it");
+                anyhow::bail!(
+                    "build {id} goes on; `ghost nixos build --follow {id}` follows it, `ghost nixos cancel {id}` ends it"
+                );
             }
         }
         if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
@@ -666,6 +676,25 @@ pub(super) async fn providers(api: &ApiClient, set: Option<&[Uuid]>, clear: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_public_build_names_its_release() {
+        let generation = Uuid::from_u128(7);
+        let public = Status {
+            instance_id: Some(Uuid::nil()),
+            generation_id: generation,
+            ..Status::default()
+        };
+        assert_eq!(public.receipt()["release_id"], json!(generation));
+        for instance_id in [Some(Uuid::from_u128(1)), None] {
+            let private = Status {
+                instance_id,
+                generation_id: generation,
+                ..Status::default()
+            };
+            assert!(private.receipt().get("release_id").is_none());
+        }
+    }
 
     #[test]
     fn new_output_is_what_follows_the_printed_bytes() {

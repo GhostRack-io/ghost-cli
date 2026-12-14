@@ -163,7 +163,7 @@ pub(crate) struct BuildArgs {
 #[derive(Args)]
 pub(crate) struct BuildTarget {
     /// ID of the GhostRack NixOS instance.
-    #[arg(required_unless_present = "public")]
+    #[arg(required_unless_present_any = ["public", "follow"])]
     instance: Option<Uuid>,
     /// Local directory with flake.nix and flake.lock; DIR#NAME names the
     /// configuration.
@@ -182,6 +182,9 @@ pub(crate) struct BuildTarget {
     /// nixosConfigurations.NAME.config.system.build.toplevel.
     #[arg(long, conflicts_with = "instance")]
     public: Option<String>,
+    /// Follow a build started earlier, by its ID, until it ends.
+    #[arg(long, conflicts_with_all = ["instance", "public", "flake_ref", "configuration", "tier", "max_time"])]
+    follow: Option<Uuid>,
 }
 
 impl BuildTarget {
@@ -408,16 +411,17 @@ pub(crate) async fn execute(api: &ApiClient, command: &NixosCommand) -> Result<V
                 .clone()
                 .unwrap_or_else(fresh_idempotency_key);
             let wait = Some(Duration::from_secs(*wait_seconds));
-            let outcome = match (build.instance(), &build.public) {
-                (Some((instance, build)), _) => {
+            let outcome = match (build.follow, build.instance(), &build.public) {
+                (Some(id), _, _) => remote::follow(api, id, wait).await?,
+                (None, Some((instance, build)), _) => {
                     remote::build(api, instance, &build, remote, &key, wait)
                         .await?
                         .0
                 }
-                (None, Some(public)) => {
+                (None, None, Some(public)) => {
                     remote::public_build(api, public, remote, &key, wait).await?
                 }
-                (None, None) => anyhow::bail!("name the instance, or --public"),
+                (None, None, None) => anyhow::bail!("name the instance, or --public"),
             };
             match outcome {
                 remote::Outcome::Done(status) => Ok(status.receipt()),
@@ -807,6 +811,29 @@ mod tests {
         let (instance, build) = build.instance().expect("an instance build");
         assert_eq!(instance, INSTANCE.parse::<Uuid>().unwrap());
         assert_eq!(build.flake.flake, ".");
+    }
+
+    #[test]
+    fn a_build_is_followed_by_its_id_alone() {
+        let id = job_id();
+        let Ok(NixosCommand::Build { build, .. }) =
+            parse(&["build", "--follow", id, "--wait-seconds", "60"])
+        else {
+            panic!("--follow parses");
+        };
+        assert_eq!(build.follow, Some(id.parse::<Uuid>().unwrap()));
+        let output =
+            "github:o/r/0123456789abcdef0123456789abcdef01234567#packages.x86_64-linux.hello";
+        for refused in [
+            &["build", "--follow", id, INSTANCE][..],
+            &["build", "--follow", id, "--public", output],
+            &["build", "--follow", id, "--flake-ref", "github:o/r#web"],
+            &["build", "--follow", id, "--configuration", "web"],
+            &["build", "--follow", id, "--tier", "4k"],
+            &["build", "--follow", "not-an-id"],
+        ] {
+            assert!(parse(refused).is_err(), "{refused:?}");
+        }
     }
 
     #[test]
