@@ -10434,7 +10434,6 @@ pub struct StageContainerCandidatesRequest {
 /// Identifies one managed kept-image promotion. These fields are fixed
 /// before the registry uploader submits the proof.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct KeptImageRun {
     pub slug: String,
     pub generation: i64,
@@ -10447,7 +10446,6 @@ pub struct KeptImageRun {
 
 /// Source enabled by the operator. The slug names the upstream branch.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct ManagedKeptImage {
     pub slug: String,
     pub supported_through: chrono::NaiveDate,
@@ -10462,6 +10460,8 @@ pub enum KeptImagePhase {
     Superseded,
     Recovered,
     Failed,
+    #[serde(other)]
+    Unknown,
 }
 
 /// The primary's current promotion for a kept slug.
