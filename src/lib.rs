@@ -404,16 +404,6 @@ enum ImageRefreshCommand {
         #[command(flatten)]
         idempotency: IdempotencyArgs,
     },
-    /// Recover a pending publication after draining the publisher.
-    RecoverKept {
-        /// The refresh run ID from the stock receipt.
-        run_id: Uuid,
-        /// The recovery JSON file with the verified public commit and reason. Use `-` for standard input.
-        #[arg(long, value_name = "FILE")]
-        file: PathBuf,
-        #[command(flatten)]
-        idempotency: IdempotencyArgs,
-    },
 }
 
 #[derive(Subcommand)]
@@ -4351,23 +4341,6 @@ async fn execute_command(cli: &Cli) -> Result<Value> {
                     to_value(
                         api.write_retryable(
                             &ghostrack_client_api::api::ResolveKeptImage { run_id: *run_id },
-                            &request,
-                            &idempotency.key(),
-                        )
-                        .await?,
-                    )
-                }
-                ImageRefreshCommand::RecoverKept {
-                    run_id,
-                    file,
-                    idempotency,
-                } => {
-                    let request =
-                        serde_json::from_str(&read_text_or_stdin(file, "the recovery record")?)
-                            .with_context(|| format!("decode {}", file.display()))?;
-                    to_value(
-                        api.write_retryable(
-                            &ghostrack_client_api::api::RecoverKeptImage { run_id: *run_id },
                             &request,
                             &idempotency.key(),
                         )

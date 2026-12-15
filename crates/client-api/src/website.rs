@@ -10520,14 +10520,6 @@ pub struct ResolveKeptImageRequest {
     pub public_commit: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct RecoverKeptImageRequest {
-    pub generation: i64,
-    pub public_commit: String,
-    pub reason: String,
-}
-
 /// Staged stock container images ([`StageContainerCandidatesRequest`]).
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ContainerCandidatesView {

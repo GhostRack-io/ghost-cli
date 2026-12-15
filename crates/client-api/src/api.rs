@@ -534,9 +534,6 @@ endpoints! {
         (crate::website::PrepareKeptImageRequest) => crate::website::KeptImageReceipt;
     ResolveKeptImage { run_id: Uuid } = wallet POST "/api/mut/v1/image-refresh/kept/{run_id}/resolve"
         (crate::website::ResolveKeptImageRequest) => crate::website::KeptImageReceipt;
-    RecoverKeptImage { run_id: Uuid } =
-        operator POST "/api/mut/v1/admin/image-refresh/kept/{run_id}/recover"
-        (crate::website::RecoverKeptImageRequest) => crate::website::KeptImageReceipt;
     /// Record a refresh run, which the backend publishes when it passed
     /// (item 405d): the platform's `image_refresh` account alone.
     RecordImageRefreshRun = wallet POST "/api/mut/v1/image-refresh/runs"
