@@ -5137,6 +5137,10 @@ pub struct InstanceView {
     /// instance and from older backends.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub port_forwards: Vec<PortForwardView>,
+    /// TCP ports that take traffic only through the HTTP proxy. Included
+    /// on single-instance reads for an instance with its own IPv4 address.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proxied_tcp_ports: Vec<u16>,
     /// A Shared IP instance's firewall: enabling it closes every port of
     /// `port_forwards` (guest port 0) but those to 22 and those an HTTP
     /// route uses; disabling it opens the closed ones again at their
