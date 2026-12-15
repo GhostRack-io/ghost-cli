@@ -21710,6 +21710,7 @@ mod tests {
         let seed = seed.to_str().unwrap().to_owned();
         let instance_id = Uuid::now_v7();
         let instance = InstanceView {
+            host_uplink_mbit: None,
             gateway_bandwidth: None,
             current_gateway_offer: None,
             delete_at: None,

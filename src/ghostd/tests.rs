@@ -316,6 +316,7 @@ fn exit_codes_map_as_a_shell_does() {
 
 fn instance_fixture() -> InstanceView {
     InstanceView {
+        host_uplink_mbit: None,
         gateway_bandwidth: None,
         current_gateway_offer: None,
         delete_at: None,

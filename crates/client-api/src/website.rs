@@ -2799,6 +2799,9 @@ pub struct OfferingView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_website_url: Option<String>,
     pub host_mode: HostMode,
+    /// Lowest configured upload speed among this offering's hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_uplink_mbit: Option<u32>,
     pub location: String,
     pub location_name: String,
     pub country_code: String,
@@ -5063,6 +5066,9 @@ pub struct InstanceView {
     pub provider_alias: String,
     #[serde(default)]
     pub host_mode: Option<HostMode>,
+    /// The instance host's configured upload speed in Mbit/s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_uplink_mbit: Option<u32>,
     /// The x86-64 level (1 to 4) the instance's host's CPUs meet, as its
     /// agent last reported it: a reinstall offers the images of this level
     /// or below. None where the host never reported one (level 1), and
