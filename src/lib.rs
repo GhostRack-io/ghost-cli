@@ -354,6 +354,9 @@ enum ImageRefreshCommand {
         /// The release's `images.json`, or - for standard input.
         #[arg(long, value_name = "FILE")]
         images_file: PathBuf,
+        /// The managed kept-image source metadata, as JSON.
+        #[arg(long, value_name = "JSON")]
+        kept: Option<String>,
         #[command(flatten)]
         idempotency: IdempotencyArgs,
     },
@@ -371,6 +374,33 @@ enum ImageRefreshCommand {
     /// `RecordPlatformChecks` request. Sending it again replaces them.
     RecordChecks {
         /// The request's JSON.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        #[command(flatten)]
+        idempotency: IdempotencyArgs,
+    },
+    /// Read the managed stock image and its publication from the primary.
+    KeptState,
+    /// Read a kept-image publisher receipt by run ID.
+    KeptReceipt { run_id: Uuid },
+    /// Attest a prepared kept image and its floor test.
+    PrepareKept {
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        #[command(flatten)]
+        idempotency: IdempotencyArgs,
+    },
+    /// Report the Git outcome for the pending receipt.
+    ResolveKept {
+        run_id: Uuid,
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        #[command(flatten)]
+        idempotency: IdempotencyArgs,
+    },
+    /// Recover a pending publication after draining the publisher.
+    RecoverKept {
+        run_id: Uuid,
         #[arg(long, value_name = "FILE")]
         file: PathBuf,
         #[command(flatten)]
@@ -4233,12 +4263,15 @@ async fn execute_command(cli: &Cli) -> Result<Value> {
                 ImageRefreshCommand::StageContainers {
                     run_id,
                     images_file,
+                    kept,
                     idempotency,
                 } => {
                     let images_json = read_text_or_stdin(images_file, "the release's images.json")?;
+                    let kept = kept.as_deref().map(serde_json::from_str).transpose()?;
                     let request = ghostrack_client_api::website::StageContainerCandidatesRequest {
                         run_id: *run_id,
                         images_json,
+                        kept,
                     };
                     to_value(
                         api.write_retryable(
@@ -4269,6 +4302,64 @@ async fn execute_command(cli: &Cli) -> Result<Value> {
                     to_value(
                         api.write_retryable(
                             &ghostrack_client_api::api::RecordPlatformChecks,
+                            &request,
+                            &idempotency.key(),
+                        )
+                        .await?,
+                    )
+                }
+                ImageRefreshCommand::KeptState => to_value(
+                    api.read(&ghostrack_client_api::api::GetKeptImageState, "")
+                        .await?,
+                ),
+                ImageRefreshCommand::KeptReceipt { run_id } => to_value(
+                    api.read(
+                        &ghostrack_client_api::api::GetKeptImageReceipt { run_id: *run_id },
+                        "",
+                    )
+                    .await?,
+                ),
+                ImageRefreshCommand::PrepareKept { file, idempotency } => {
+                    let request =
+                        serde_json::from_str(&read_text_or_stdin(file, "the artifact proof")?)
+                            .with_context(|| format!("decode {}", file.display()))?;
+                    to_value(
+                        api.write_retryable(
+                            &ghostrack_client_api::api::PrepareKeptImage,
+                            &request,
+                            &idempotency.key(),
+                        )
+                        .await?,
+                    )
+                }
+                ImageRefreshCommand::ResolveKept {
+                    run_id,
+                    file,
+                    idempotency,
+                } => {
+                    let request =
+                        serde_json::from_str(&read_text_or_stdin(file, "the Git outcome")?)
+                            .with_context(|| format!("decode {}", file.display()))?;
+                    to_value(
+                        api.write_retryable(
+                            &ghostrack_client_api::api::ResolveKeptImage { run_id: *run_id },
+                            &request,
+                            &idempotency.key(),
+                        )
+                        .await?,
+                    )
+                }
+                ImageRefreshCommand::RecoverKept {
+                    run_id,
+                    file,
+                    idempotency,
+                } => {
+                    let request =
+                        serde_json::from_str(&read_text_or_stdin(file, "the recovery record")?)
+                            .with_context(|| format!("decode {}", file.display()))?;
+                    to_value(
+                        api.write_retryable(
+                            &ghostrack_client_api::api::RecoverKeptImage { run_id: *run_id },
                             &request,
                             &idempotency.key(),
                         )

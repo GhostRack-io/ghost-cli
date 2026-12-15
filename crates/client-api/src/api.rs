@@ -525,6 +525,18 @@ endpoints! {
     /// `image_refresh` account alone.
     GetImageRefreshCatalog = user GET "/v1/image-refresh/catalog"
         => crate::website::ImageRefreshCatalogView;
+    /// Read the managed source and any publication directly from the primary.
+    GetKeptImageState = wallet GET "/api/mut/v1/image-refresh/kept"
+        => crate::website::KeptImageState;
+    GetKeptImageReceipt { run_id: Uuid } =
+        wallet GET "/api/mut/v1/image-refresh/kept/{run_id}" => crate::website::KeptImageState;
+    PrepareKeptImage = wallet POST "/api/mut/v1/image-refresh/kept"
+        (crate::website::PrepareKeptImageRequest) => crate::website::KeptImageReceipt;
+    ResolveKeptImage { run_id: Uuid } = wallet POST "/api/mut/v1/image-refresh/kept/{run_id}/resolve"
+        (crate::website::ResolveKeptImageRequest) => crate::website::KeptImageReceipt;
+    RecoverKeptImage { run_id: Uuid } =
+        operator POST "/api/mut/v1/admin/image-refresh/kept/{run_id}/recover"
+        (crate::website::RecoverKeptImageRequest) => crate::website::KeptImageReceipt;
     /// Record a refresh run, which the backend publishes when it passed
     /// (item 405d): the platform's `image_refresh` account alone.
     RecordImageRefreshRun = wallet POST "/api/mut/v1/image-refresh/runs"

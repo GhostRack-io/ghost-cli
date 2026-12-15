@@ -10426,6 +10426,106 @@ pub struct StageContainerCandidatesRequest {
     pub run_id: Uuid,
     /// The release's `images.json`, as it was published.
     pub images_json: String,
+    /// The prepared artifact and its expected stock generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<KeptImageRun>,
+}
+
+/// Identifies one managed kept-image promotion. These fields are fixed
+/// before the registry uploader submits the proof.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeptImageRun {
+    pub slug: String,
+    pub generation: i64,
+    pub previous_digest: Option<String>,
+    pub digest: String,
+    pub public_base: String,
+    pub upstream_revision: String,
+    pub lock_sha256: String,
+}
+
+/// Source enabled by the operator. The slug names the upstream branch.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedKeptImage {
+    pub slug: String,
+    pub supported_through: chrono::NaiveDate,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeptImagePhase {
+    Prepared,
+    Pending,
+    Published,
+    Superseded,
+    Recovered,
+    Failed,
+}
+
+/// The primary's current promotion for a kept slug.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct KeptImageReceipt {
+    pub run_id: Uuid,
+    pub source: KeptImageRun,
+    pub entry: StockImage,
+    pub phase: KeptImagePhase,
+    pub stock_revision: Option<i64>,
+    pub stock_committed_at: Option<DateTime<Utc>>,
+    pub public_commit: Option<String>,
+}
+
+/// A primary read, including the switches and the actual current stock.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct KeptImageState {
+    pub managed: Option<ManagedKeptImage>,
+    pub auto_publish: bool,
+    pub stock: Option<StockImage>,
+    pub generation: i64,
+    pub receipt: Option<KeptImageReceipt>,
+    pub verified: Option<KeptImageVerifiedPair>,
+}
+
+/// The public tree and stock entry whose pairing the publisher confirmed.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct KeptImageVerifiedPair {
+    pub public_commit: String,
+    pub lock_sha256: String,
+    pub entry: StockImage,
+}
+
+/// The uploader attests that this exact image and lock passed the floor.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrepareKeptImageRequest {
+    pub run_id: Uuid,
+    pub source: KeptImageRun,
+    pub previous_entry: Option<StockImage>,
+    pub entry: StockImage,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeptImageGitOutcome {
+    Published,
+    Superseded,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolveKeptImageRequest {
+    pub generation: i64,
+    pub outcome: KeptImageGitOutcome,
+    pub public_commit: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoverKeptImageRequest {
+    pub generation: i64,
+    pub public_commit: String,
+    pub reason: String,
 }
 
 /// Staged stock container images ([`StageContainerCandidatesRequest`]).
@@ -10539,7 +10639,7 @@ impl Default for ImageRefreshAutoPublish {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RecordImageRefreshRunRequest {
     pub run_id: Uuid,
-    /// `vm` or `container`.
+    /// `vm`, `container` or `kept_container`.
     pub kind: String,
     /// What the VM found: for `vm` `passed`, `canary_failed`,
     /// `build_failed` or `superseded`; for `container` `tested` or
@@ -10579,6 +10679,9 @@ pub struct RecordImageRefreshRunRequest {
     /// The canary's verdicts; none for a run that never reached one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canary: Option<ImageRefreshCanary>,
+    /// The exact artifact prepared and staged for a managed kept image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<KeptImageRun>,
 }
 
 /// A refresh run's canary verdict ([`RecordImageRefreshRunRequest`]): a
