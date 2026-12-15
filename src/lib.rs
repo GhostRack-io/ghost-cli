@@ -382,9 +382,13 @@ enum ImageRefreshCommand {
     /// Read the managed stock image and its publication from the primary.
     KeptState,
     /// Read a kept-image publisher receipt by run ID.
-    KeptReceipt { run_id: Uuid },
+    KeptReceipt {
+        /// The refresh run ID from the stock receipt.
+        run_id: Uuid,
+    },
     /// Attest a prepared kept image and its floor test.
     PrepareKept {
+        /// The artifact proof JSON file. Use `-` for standard input.
         #[arg(long, value_name = "FILE")]
         file: PathBuf,
         #[command(flatten)]
@@ -392,7 +396,9 @@ enum ImageRefreshCommand {
     },
     /// Report the Git outcome for the pending receipt.
     ResolveKept {
+        /// The refresh run ID from the stock receipt.
         run_id: Uuid,
+        /// The publication outcome JSON file. Use `-` for standard input.
         #[arg(long, value_name = "FILE")]
         file: PathBuf,
         #[command(flatten)]
@@ -400,7 +406,9 @@ enum ImageRefreshCommand {
     },
     /// Recover a pending publication after draining the publisher.
     RecoverKept {
+        /// The refresh run ID from the stock receipt.
         run_id: Uuid,
+        /// The recovery JSON file with the verified public commit and reason. Use `-` for standard input.
         #[arg(long, value_name = "FILE")]
         file: PathBuf,
         #[command(flatten)]
