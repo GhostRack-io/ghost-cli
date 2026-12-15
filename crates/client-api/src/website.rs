@@ -7084,6 +7084,11 @@ pub struct ProviderHostView {
     /// before its first publication.
     #[serde(default)]
     pub pricing: Option<HostPricingView>,
+    /// The highest published base compute earnings for a current capacity
+    /// profile, normalized to the host's saleable vCPUs for a 30-day month.
+    /// Absent without a priced current profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highest_profile_base_host_earnings_microusd_per_month: Option<u64>,
     /// The host's CPU model as its agent reported it; absent before its
     /// first inventory.
     #[serde(default)]
@@ -7103,6 +7108,11 @@ pub struct ProviderHostView {
     /// inventory names none.
     #[serde(default)]
     pub installed_storage_bytes: u64,
+    /// The sum of the current profiles' rentable disk, each limited by
+    /// the profile's CPU capacity and the root pool space for guests.
+    /// Absent before a profile is bound to a root pool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rentable_storage_bytes: Option<u64>,
     /// Its saleable vCPUs: its CPU limit per NUMA node times its allowed
     /// NUMA nodes. 0 before its first inventory, and from a backend of
     /// before.
