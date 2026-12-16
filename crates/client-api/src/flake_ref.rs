@@ -104,9 +104,9 @@ pub fn check(text: &str) -> Result<FlakeRef, FlakeRefError> {
         };
         if let Some(reference) = find(&parameters, "ref")
             && !git_ref(reference)
-            && !reference
+            && reference
                 .strip_prefix("refs/tags/")
-                .is_some_and(|tag| exact_ref(RefKind::Tag, tag).is_ok())
+                .is_none_or(|tag| exact_ref(RefKind::Tag, tag).is_err())
         {
             return Err(FlakeRefError::Invalid("ref"));
         }
