@@ -7089,6 +7089,11 @@ pub struct ProviderHostView {
     /// Absent without a priced current profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub highest_profile_base_host_earnings_microusd_per_month: Option<u64>,
+    /// The maximum combined monthly base compute earnings at current
+    /// profile rates, limited by host threads, profile CPU caps and
+    /// rentable root pool disk. Absent without a priced current profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum_combined_base_host_earnings_microusd_per_month: Option<u64>,
     /// The host's CPU model as its agent reported it; absent before its
     /// first inventory.
     #[serde(default)]
