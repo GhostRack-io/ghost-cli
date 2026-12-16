@@ -375,10 +375,7 @@ async fn fetch_radicle(
     build::run(without_credentials(&mut clone), "unpack Radicle bundle").await?;
     let mut url = reqwest::Url::from_file_path(&work)
         .map_err(|()| anyhow::anyhow!("invalid builder scratch path"))?;
-    url.query_pairs_mut()
-        .append_pair("ref", "refs/heads/ci")
-        .append_pair("rev", commit);
-    let reference = format!("git+{url}");
+    let reference = radicle_flake_url(&mut url, commit, dir);
     let mut output = fetch_with_dir(&reference, out, true, dir).await?;
     ensure!(
         output.commit == commit,
@@ -386,6 +383,19 @@ async fn fetch_radicle(
     );
     provenance.clone_into(&mut output.source_ref);
     Ok(output)
+}
+
+fn radicle_flake_url(url: &mut reqwest::Url, commit: &str, dir: Option<&str>) -> String {
+    {
+        let mut query = url.query_pairs_mut();
+        query
+            .append_pair("ref", "refs/heads/ci")
+            .append_pair("rev", commit);
+        if let Some(dir) = dir {
+            query.append_pair("dir", dir);
+        }
+    }
+    format!("git+{url}")
 }
 
 /// Whether an exported source of `length` bytes is one a build takes.
@@ -639,6 +649,22 @@ mod tests {
         assert!(within_limit(MAXIMUM_SOURCE));
         assert!(!within_limit(MAXIMUM_SOURCE + 1));
         assert!(!within_limit(0));
+    }
+
+    #[test]
+    fn radicle_flake_metadata_and_prefetch_use_the_pinned_directory() {
+        let mut url = reqwest::Url::parse("file:///build/source").unwrap();
+        let commit = "1".repeat(40);
+        let reference = radicle_flake_url(&mut url, &commit, Some("nixos/config"));
+        assert!(reference.starts_with("git+file:///build/source?"));
+        assert_eq!(
+            url.query_pairs().collect::<Vec<_>>(),
+            [
+                ("ref".into(), "refs/heads/ci".into()),
+                ("rev".into(), commit.into()),
+                ("dir".into(), "nixos/config".into()),
+            ]
+        );
     }
 
     #[test]
