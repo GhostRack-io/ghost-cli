@@ -19,7 +19,7 @@ pub fn exact_ref(kind: RefKind, name: &str) -> Result<String, FlakeRefError> {
         || name == "@"
         || name
             .split('/')
-            .any(|part| part.starts_with('.') || part.ends_with(".lock"))
+            .any(|part| part.starts_with('.') || part.strip_suffix(".lock").is_some())
     {
         return Err(FlakeRefError::Invalid("ref"));
     }

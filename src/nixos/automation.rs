@@ -158,8 +158,8 @@ pub(crate) enum PublicCommand {
     },
 }
 
-fn display(rule: Rule, deployment: bool) -> Result<Value> {
-    let mut result = serde_json::to_value(&rule)?;
+fn display(rule: &Rule, deployment: bool) -> Result<Value> {
+    let mut result = serde_json::to_value(rule)?;
     if let Some(build) = rule.latest_build {
         result["build_status"] = json!(format!("ghost nixos build --follow {build}"));
     }
@@ -176,7 +176,7 @@ fn display(rule: Rule, deployment: bool) -> Result<Value> {
 
 async fn change(api: &ApiClient, target: &str, body: Value, deployment: bool) -> Result<Value> {
     let answer = app_mutation(api, "POST", target, Some(&body), &fresh_idempotency_key()).await?;
-    display(serde_json::from_value(answer)?, deployment)
+    display(&serde_json::from_value(answer)?, deployment)
 }
 
 pub(super) async fn deployment(api: &ApiClient, command: &DeploymentCommand) -> Result<Value> {
@@ -204,7 +204,7 @@ pub(super) async fn deployment(api: &ApiClient, command: &DeploymentCommand) -> 
                     None,
                 )
                 .await?;
-            display(serde_json::from_value(answer)?, true)
+            display(&serde_json::from_value(answer)?, true)
         }
         DeploymentCommand::Pause { instance, version }
         | DeploymentCommand::Resume { instance, version } => {
@@ -259,7 +259,7 @@ pub(super) async fn public(api: &ApiClient, command: &PublicCommand) -> Result<V
                 let answer = api.app("nix", "GET", &target, None, None).await?;
                 let page: ListRules = serde_json::from_value(answer)?;
                 for rule in page.rules {
-                    results.push(display(rule, false)?);
+                    results.push(display(&rule, false)?);
                 }
                 if page.next.is_none() {
                     return Ok(Value::Array(results));

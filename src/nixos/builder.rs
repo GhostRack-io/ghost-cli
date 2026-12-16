@@ -379,7 +379,7 @@ async fn fetch_radicle(
         output.commit == commit,
         "the Radicle bundle resolved another commit"
     );
-    output.source_ref = provenance.to_owned();
+    provenance.clone_into(&mut output.source_ref);
     Ok(output)
 }
 
