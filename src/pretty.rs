@@ -16,7 +16,7 @@
 use std::{fmt::Write as _, io::IsTerminal};
 
 use chrono::{DateTime, Utc};
-use ghostrack_client_api::hypervisor::{CpuTier, size_cpu_text};
+use ghostrack_client_api::hypervisor::{CpuTier, drive_capacity_parts, size_cpu_text};
 use serde::Deserialize as _;
 use serde_json::{Map, Number, Value};
 
@@ -502,10 +502,12 @@ impl Page {
             .unwrap_or(0)
             .max(LABEL_WIDTH)
             .max(self.label_floor);
+        let drive = fields.iter().any(|(key, _)| key.as_str() == "transport")
+            && fields.iter().any(|(key, _)| key.as_str() == "model");
         for (index, ((key, value), name)) in fields.iter().zip(&names).enumerate() {
             let start = self.start(indent, item && index == 0);
             let label = Text::painted(escape_control(name), Paint::Bold);
-            if let Some(text) = inline(Some(key), value) {
+            if let Some(text) = inline_field(key, value, drive) {
                 let padding = label_width.saturating_sub(label.width()).max(COLUMN_GAP);
                 let column = indent + label.width() + padding;
                 let mut lines = text_lines(value).unwrap_or_default().into_iter();
@@ -588,11 +590,12 @@ impl Page {
         let mut cells = Vec::with_capacity(rows.len());
         for row in rows {
             let mut line = Vec::with_capacity(columns.len());
+            let drive = row.contains_key("transport") && row.contains_key("model");
             for column in columns {
                 let cell = match row.get(*column) {
                     // A text of several lines takes a block of its own.
                     Some(value) if text_lines(value).is_some() => return false,
-                    Some(value) => match inline(Some(column), value) {
+                    Some(value) => match inline_field(column, value, drive) {
                         Some(cell) => cell,
                         None => return false,
                     },
@@ -847,6 +850,16 @@ fn state_paint(state: &str) -> Option<Paint> {
     }
 }
 
+fn inline_field(key: &str, value: &Value, drive: bool) -> Option<Text> {
+    if drive
+        && key == "capacity_bytes"
+        && let Some(bytes) = value.as_u64()
+    {
+        return Some(Text::plain(drive_capacity(bytes)));
+    }
+    inline(Some(key), value)
+}
+
 /// `value` on one line, or `None` for a record or a list of records, which
 /// take lines of their own. `key` is the name of the field it came from.
 fn inline(key: Option<&str>, value: &Value) -> Option<Text> {
@@ -940,6 +953,9 @@ fn number_text(key: Option<&str>, number: &Number) -> String {
     };
     if let Some(value) = number.as_u64() {
         let wide = u128::from(value);
+        if key == "installed_storage_bytes" {
+            return drive_capacity(value);
+        }
         // Memory held over time, such as 1 GiB for 15 minutes, which the
         // `_seconds` below would take for a duration.
         if key.ends_with("_byte_seconds") {
@@ -1146,6 +1162,12 @@ pub(crate) fn binary_size(bytes: u64) -> String {
     scaled(u128::from(bytes), 1024, &BINARY_UNITS)
 }
 
+/// A drive capacity in the units used on the drive's spec sheet.
+pub(crate) fn drive_capacity(bytes: u64) -> String {
+    let (number, unit) = drive_capacity_parts(bytes);
+    format!("{number} {unit}")
+}
+
 /// The unit of a price as it is written: `gib_month` is "GiB month".
 fn unit_words(unit: &str) -> String {
     unit.split('_')
@@ -1160,6 +1182,38 @@ fn unit_words(unit: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod drive_capacity_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn drive_inventory_uses_decimal_capacities_in_tables_and_blocks() {
+        let inventory = json!({
+            "installed_storage_bytes": 2_400_000_000_000_u64,
+            "storage_pools": [{
+                "capacity_bytes": 1_u64 << 40,
+                "backing_devices": [
+                    {"model": "Samsung PM893", "transport": "sata", "capacity_bytes": 1_920_383_410_176_u64},
+                    {"model": "Example SSD", "transport": "sata", "capacity_bytes": 480_103_981_056_u64}
+                ]
+            }]
+        });
+        for width in [40, 120] {
+            let text = render(
+                &inventory,
+                Terminal {
+                    colors: false,
+                    width,
+                },
+            );
+            for expected in ["2.4 TB", "1.92 TB", "480 GB", "1 TiB"] {
+                assert!(text.contains(expected), "missing {expected} in {text}");
+            }
+        }
+    }
 }
 
 #[cfg(test)]

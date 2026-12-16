@@ -6163,7 +6163,7 @@ fn installed_storage(host: &ProviderHostView) -> Option<String> {
     [host.installed_storage_bytes, host.storage_bytes]
         .into_iter()
         .find(|&bytes| bytes > 0)
-        .map(pretty::binary_size)
+        .map(pretty::drive_capacity)
 }
 
 /// An SLA target in basis points as the tiers are named: "99.0%",
@@ -23174,8 +23174,8 @@ mod tests {
                     "7950X",
                     "64",
                     "GiB",
-                    "3.5",
-                    "TiB",
+                    "3.84",
+                    "TB",
                     "99.99%",
                     "$5.00",
                     "$50.40"
@@ -23196,8 +23196,8 @@ mod tests {
                     "7950X",
                     "64",
                     "GiB",
-                    "3.5",
-                    "TiB",
+                    "3.84",
+                    "TB",
                     "99.99%",
                     "-",
                     "$50.40"

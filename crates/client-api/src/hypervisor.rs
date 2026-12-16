@@ -140,6 +140,28 @@ pub struct PcieDevice {
 /// The transport of a hardware RAID controller's logical disk.
 pub const HARDWARE_RAID_TRANSPORT: &str = "raid";
 
+/// A drive's capacity in decimal units, as manufacturers specify it.
+#[must_use]
+pub fn drive_capacity_parts(bytes: u64) -> (String, &'static str) {
+    const GB: u64 = 1_000_000_000;
+    const TB: u64 = 1_000 * GB;
+    if (GB..TB).contains(&bytes) {
+        return (((bytes + GB / 2) / GB).to_string(), "GB");
+    }
+
+    let (unit, label) = if bytes >= TB { (TB, "TB") } else { (GB, "GB") };
+    let hundredth = unit / 100;
+    let rounded = bytes / hundredth + u64::from(bytes % hundredth >= hundredth / 2);
+    let whole = rounded / 100;
+    let fraction = rounded % 100;
+    let number = match fraction {
+        0 => whole.to_string(),
+        n if n % 10 == 0 => format!("{whole}.{}", n / 10),
+        n => format!("{whole}.{n:02}"),
+    };
+    (number, label)
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq)]
 pub struct StorageDeviceInventory {
     /// Device model reported by Linux, or a conservative generic label.
