@@ -104,6 +104,9 @@ pub fn check(text: &str) -> Result<FlakeRef, FlakeRefError> {
         };
         if let Some(reference) = find(&parameters, "ref")
             && !git_ref(reference)
+            && !reference
+                .strip_prefix("refs/tags/")
+                .is_some_and(|tag| exact_ref(RefKind::Tag, tag).is_ok())
         {
             return Err(FlakeRefError::Invalid("ref"));
         }
@@ -351,6 +354,36 @@ mod tests {
     use super::*;
 
     const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn fully_qualified_ref_preserves_the_tag_name_limit() {
+        for length in [245, 246, 255] {
+            let tag = "v".repeat(length);
+            let pinned = FollowedGit::parse(
+                "git+https://codeberg.org/user/repo?dir=flake",
+                RefKind::Tag,
+                &tag,
+            )
+            .unwrap()
+            .pinned(COMMIT)
+            .unwrap();
+            assert!(pinned.ends_with(&format!("?ref=refs/tags/{tag}&rev={COMMIT}&dir=flake")));
+        }
+        let tag = "v".repeat(256);
+        assert!(
+            check(&format!(
+                "git+https://codeberg.org/user/repo?ref=refs/tags/{tag}"
+            ))
+            .is_err()
+        );
+        assert!(
+            check(&format!(
+                "git+https://codeberg.org/user/repo?ref=refs/heads/{}",
+                "v".repeat(246)
+            ))
+            .is_err()
+        );
+    }
 
     #[test]
     fn the_accepted_forms_pass() {
