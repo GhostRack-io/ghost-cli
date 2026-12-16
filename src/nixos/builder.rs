@@ -37,14 +37,19 @@ pub(crate) enum BuilderCommand {
     },
     /// Export a locked flake from a verified native Radicle bundle.
     FetchRadicle {
+        /// Path to the verified Git bundle.
         #[arg(long)]
         bundle: PathBuf,
+        /// Exact commit to export.
         #[arg(long)]
         commit: String,
+        /// Flake subdirectory within the repository.
         #[arg(long)]
         dir: Option<String>,
+        /// Backend-issued identifier for the pinned Radicle source.
         #[arg(long)]
         provenance: String,
+        /// Where to write the source archive.
         #[arg(long)]
         out: PathBuf,
     },

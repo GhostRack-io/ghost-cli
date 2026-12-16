@@ -24,6 +24,7 @@ pub(crate) struct Settings {
     /// Public flake repository, with optional ?dir=SUBDIRECTORY.
     #[arg(long)]
     source: String,
+    /// Whether to follow a branch or a tag.
     #[arg(long, value_enum)]
     kind: Kind,
     /// Exact branch or tag name.
@@ -107,6 +108,7 @@ impl Settings {
 pub(crate) enum DeploymentCommand {
     /// Follow a public source and deploy its new generations.
     Set {
+        /// The instance ID.
         instance: Uuid,
         /// ID of an existing Deploy key scoped to this instance.
         #[arg(long)]
@@ -115,16 +117,23 @@ pub(crate) enum DeploymentCommand {
         settings: Settings,
     },
     /// Read the deployment rule and its latest build and deployment.
-    Status { instance: Uuid },
+    Status {
+        /// The instance ID.
+        instance: Uuid,
+    },
     /// Pause new builds and deployments.
     Pause {
+        /// The instance ID.
         instance: Uuid,
+        /// The current rule version.
         #[arg(long)]
         version: i64,
     },
     /// Resume from the latest public revision.
     Resume {
+        /// The instance ID.
         instance: Uuid,
+        /// The current rule version.
         #[arg(long)]
         version: i64,
     },
@@ -134,6 +143,7 @@ pub(crate) enum DeploymentCommand {
 pub(crate) enum PublicCommand {
     /// Create a publishing rule, or edit an exact rule with --rule.
     Set {
+        /// The existing rule ID when editing.
         #[arg(long)]
         rule: Option<Uuid>,
         #[command(flatten)]
@@ -141,18 +151,23 @@ pub(crate) enum PublicCommand {
     },
     /// List the account's publishing rules or one project's rules.
     List {
+        /// Show only the rules for this public cache project ID.
         #[arg(long)]
         project: Option<Uuid>,
     },
     /// Pause new builds and releases.
     Pause {
+        /// The publishing rule ID.
         rule: Uuid,
+        /// The current rule version.
         #[arg(long)]
         version: i64,
     },
     /// Resume publishing from the latest public revision.
     Resume {
+        /// The publishing rule ID.
         rule: Uuid,
+        /// The current rule version.
         #[arg(long)]
         version: i64,
     },
