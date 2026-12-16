@@ -63,7 +63,7 @@ fn minute(text: &str) -> Result<u16, String> {
         let (hour, minute) = text.split_once(':')?;
         let hour = hour.parse::<u16>().ok()?;
         let minute = minute.parse::<u16>().ok()?;
-        (hour < 24 && minute < 60).then_some(hour * 60 + minute)
+        (hour < 24 && minute < 60).then(|| hour * 60 + minute)
     };
     parse().ok_or_else(|| "use a UTC time between 00:00 and 23:59".into())
 }
