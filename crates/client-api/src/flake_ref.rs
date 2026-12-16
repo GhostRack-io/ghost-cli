@@ -12,6 +12,10 @@
 //!
 //! A `REF` (or `rev`) of 40 lowercase hexadecimal digits is a commit.
 
+mod follow;
+
+pub use follow::{FollowedGit, GitProvider, RefKind, exact_ref};
+
 /// The longest reference taken, in bytes.
 pub const MAXIMUM_FLAKE_REF: usize = 1024;
 
