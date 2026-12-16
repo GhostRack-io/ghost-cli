@@ -1,4 +1,5 @@
 mod archive;
+mod automation;
 mod build;
 mod builder;
 mod public;
@@ -119,6 +120,11 @@ pub(crate) enum NixosCommand {
     Public {
         #[command(subcommand)]
         command: public::PublicCommand,
+    },
+    /// Follow a public source and deploy new NixOS generations.
+    Automation {
+        #[command(subcommand)]
+        command: automation::DeploymentCommand,
     },
     /// Show or set the providers remote builds may run on.
     Providers {
@@ -317,6 +323,7 @@ fn needs_account_key(command: &NixosCommand) -> Option<&'static str> {
         } => (*local || *snapshot).then_some(if *local { "--local" } else { "--snapshot" }),
         NixosCommand::Build { build, .. } => build.public.is_some().then_some("--public"),
         NixosCommand::Public { .. } => Some("nixos public"),
+        NixosCommand::Automation { .. } => Some("nixos automation"),
         NixosCommand::Rollback { .. }
         | NixosCommand::Status { .. }
         | NixosCommand::Cancel { .. }
@@ -430,6 +437,7 @@ pub(crate) async fn execute(api: &ApiClient, command: &NixosCommand) -> Result<V
         }
         NixosCommand::Cancel { build } => remote::cancel(api, *build).await,
         NixosCommand::Public { command } => public::execute(api, command).await,
+        NixosCommand::Automation { command } => automation::deployment(api, command).await,
         NixosCommand::Providers { set, clear } => {
             remote::providers(api, set.as_deref(), *clear).await
         }

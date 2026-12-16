@@ -35,6 +35,19 @@ pub(crate) enum BuilderCommand {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Export a locked flake from a verified native Radicle bundle.
+    FetchRadicle {
+        #[arg(long)]
+        bundle: PathBuf,
+        #[arg(long)]
+        commit: String,
+        #[arg(long)]
+        dir: Option<String>,
+        #[arg(long)]
+        provenance: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Build a source archive's NixOS configuration, or one flake output
     /// for the public cache, and pack its generation.
     Build {
@@ -79,6 +92,15 @@ pub(crate) async fn execute(command: &BuilderCommand) -> Result<Value> {
         BuilderCommand::Fetch { flake_ref, out } => {
             Ok(serde_json::to_value(fetch(flake_ref, out, false).await?)?)
         }
+        BuilderCommand::FetchRadicle {
+            bundle,
+            commit,
+            dir,
+            provenance,
+            out,
+        } => Ok(serde_json::to_value(
+            fetch_radicle(bundle, commit, dir.as_deref(), provenance, out).await?,
+        )?),
         BuilderCommand::Build {
             source,
             configuration,
@@ -173,6 +195,15 @@ pub(super) struct Fetched {
 /// for no credentials and Nix is given none. `allow_local` lets a test
 /// fetch a `git+file:` fixture.
 pub(super) async fn fetch(reference: &str, out: &Path, allow_local: bool) -> Result<Fetched> {
+    fetch_with_dir(reference, out, allow_local, None).await
+}
+
+async fn fetch_with_dir(
+    reference: &str,
+    out: &Path,
+    allow_local: bool,
+    local_dir: Option<&str>,
+) -> Result<Fetched> {
     let checked = if allow_local && reference.starts_with("git+file:") {
         None
     } else {
@@ -267,7 +298,10 @@ pub(super) async fn fetch(reference: &str, out: &Path, allow_local: bool) -> Res
     build::run(&mut add_root, "protect the fetched flake source").await?;
     let canonical = build::flake_directory(
         &root,
-        checked.as_ref().and_then(|checked| checked.dir.as_deref()),
+        checked
+            .as_ref()
+            .and_then(|checked| checked.dir.as_deref())
+            .or(local_dir),
     )?;
     archive::export_source(out, &canonical).await?;
     let bytes = tokio::fs::read(out)
@@ -284,6 +318,69 @@ pub(super) async fn fetch(reference: &str, out: &Path, allow_local: bool) -> Res
         source_ref: metadata.url,
         commit,
     })
+}
+
+async fn fetch_radicle(
+    bundle: &Path,
+    commit: &str,
+    dir: Option<&str>,
+    provenance: &str,
+    out: &Path,
+) -> Result<Fetched> {
+    ensure!(flake_ref::is_commit(commit), "invalid Radicle commit");
+    ensure!(
+        provenance.starts_with("rad:")
+            && provenance.len() <= 2048
+            && provenance.bytes().all(|byte| byte.is_ascii_graphic()),
+        "invalid Radicle source reference"
+    );
+    if let Some(dir) = dir {
+        flake_ref::check(&format!("github:source/repo?dir={dir}"))?;
+    }
+    let scratch = tempfile::Builder::new()
+        .prefix("ghost-radicle-flake-")
+        .tempdir()?;
+    let work = scratch.path().join("source");
+    let bundle = bundle
+        .canonicalize()
+        .context("open the verified Radicle bundle")?;
+    ensure!(
+        within_limit(bundle.metadata()?.len()),
+        "the Radicle bundle exceeds 64 MiB"
+    );
+    let mut clone = Command::new("git");
+    clone
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", "/nonexistent")
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .kill_on_drop(true)
+        .current_dir(scratch.path())
+        .args([
+            "clone",
+            "--quiet",
+            "--no-local",
+            "--single-branch",
+            "--branch",
+            "ci",
+            "--",
+        ])
+        .arg(bundle)
+        .arg(&work);
+    build::run(without_credentials(&mut clone), "unpack Radicle bundle").await?;
+    let mut url = reqwest::Url::from_file_path(&work)
+        .map_err(|()| anyhow::anyhow!("invalid builder scratch path"))?;
+    url.query_pairs_mut()
+        .append_pair("ref", "refs/heads/ci")
+        .append_pair("rev", commit);
+    let reference = format!("git+{url}");
+    let mut output = fetch_with_dir(&reference, out, true, dir).await?;
+    ensure!(
+        output.commit == commit,
+        "the Radicle bundle resolved another commit"
+    );
+    output.source_ref = provenance.to_owned();
+    Ok(output)
 }
 
 /// Whether an exported source of `length` bytes is one a build takes.

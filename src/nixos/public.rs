@@ -12,6 +12,11 @@ use super::app_mutation;
 
 #[derive(Subcommand)]
 pub(crate) enum PublicCommand {
+    /// Build and publish new revisions of a public source.
+    Automation {
+        #[command(subcommand)]
+        command: super::automation::PublicCommand,
+    },
     /// List your public projects, or one project's releases.
     List {
         /// Repository of the project, as `ghost nixos public list` shows
@@ -44,6 +49,7 @@ const OLDER: &str = "the Nix app's public cache API is older than this ghost; it
 
 pub(super) async fn execute(api: &ApiClient, command: &PublicCommand) -> Result<Value> {
     match command {
+        PublicCommand::Automation { command } => super::automation::public(api, command).await,
         PublicCommand::List { repository: None } => Ok(Value::Array(projects(api).await?)),
         PublicCommand::List {
             repository: Some(repository),

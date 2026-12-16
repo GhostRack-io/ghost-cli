@@ -6,6 +6,7 @@ pub mod container_image;
 pub mod flake_ref;
 pub mod http_proxy;
 pub mod hypervisor;
+pub mod nix_automation;
 pub mod release;
 pub mod support_window;
 pub mod totp;
