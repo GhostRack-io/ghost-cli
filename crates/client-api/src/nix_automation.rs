@@ -7,7 +7,6 @@ use uuid::Uuid;
 use crate::flake_ref::RefKind;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Source {
     pub repository: String,
     pub kind: RefKind,
@@ -17,7 +16,6 @@ pub struct Source {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Schedule {
     /// Minute of the UTC day, 0 through 1439.
     pub utc_minute: u16,
@@ -26,7 +24,7 @@ pub struct Schedule {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct SetRule {
+pub struct SetRuleRequest {
     #[serde(default)]
     pub version: Option<i64>,
     #[serde(default)]
@@ -46,7 +44,7 @@ pub struct SetRule {
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct ChangeState {
+pub struct ChangeStateRequest {
     pub version: i64,
 }
 

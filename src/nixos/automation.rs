@@ -2,7 +2,7 @@ use anyhow::{Result, bail, ensure};
 use clap::{Args, Subcommand, ValueEnum};
 use ghostrack_client_api::{
     flake_ref::RefKind,
-    nix_automation::{ChangeState, ListRules, Rule, Schedule, SetRule, Source},
+    nix_automation::{ChangeStateRequest, ListRules, Rule, Schedule, SetRuleRequest, Source},
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -69,7 +69,7 @@ fn minute(text: &str) -> Result<u16, String> {
 }
 
 impl Settings {
-    fn rule(&self, deploy_key: Option<Uuid>) -> Result<SetRule> {
+    fn rule(&self, deploy_key: Option<Uuid>) -> Result<SetRuleRequest> {
         let schedule = self
             .time
             .zip(self.repeat_hours)
@@ -81,7 +81,7 @@ impl Settings {
             self.events || schedule.is_some(),
             "choose a schedule or --events"
         );
-        Ok(SetRule {
+        Ok(SetRuleRequest {
             version: self.version,
             daily_limit_version: self.daily_limit_version,
             source: Source {
@@ -216,7 +216,7 @@ pub(super) async fn deployment(api: &ApiClient, command: &DeploymentCommand) -> 
             change(
                 api,
                 &format!("/automation/deployments/{instance}/{action}"),
-                serde_json::to_value(ChangeState { version: *version })?,
+                serde_json::to_value(ChangeStateRequest { version: *version })?,
                 true,
             )
             .await
@@ -279,7 +279,7 @@ pub(super) async fn public(api: &ApiClient, command: &PublicCommand) -> Result<V
             change(
                 api,
                 &format!("{PUBLIC}/{rule}/{action}"),
-                serde_json::to_value(ChangeState { version: *version })?,
+                serde_json::to_value(ChangeStateRequest { version: *version })?,
                 false,
             )
             .await
