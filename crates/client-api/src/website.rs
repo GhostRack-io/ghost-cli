@@ -3449,7 +3449,6 @@ pub struct NetworkPriceView {
 
 /// A cloud bandwidth purchase as quoted by the platform.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct CloudBandwidthQuote {
     pub factor: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
