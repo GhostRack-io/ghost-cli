@@ -5,9 +5,25 @@ use std::{
 
 use ghost::{OutputFormat, Terminal};
 
+/// The stack of the thread that runs the CLI. Building the argument
+/// parser takes more than the 1 MiB main-thread stack Windows gives.
+const STACK_BYTES: usize = 8 << 20;
+
 fn main() -> ExitCode {
     ghost::dispatch();
-    runtime_main()
+    match std::thread::Builder::new()
+        .name("main".to_owned())
+        .stack_size(STACK_BYTES)
+        .spawn(runtime_main)
+    {
+        Ok(thread) => thread
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        Err(error) => {
+            let _ = writeln!(io::stderr(), "Error: cannot start the CLI thread: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[tokio::main]
