@@ -92,9 +92,10 @@ use ghostrack_client_api::{
         AuthorizeBackupRestoreRequest, BACKUP_DOWNLOAD_RENEWAL, BackupDestinationFilter,
         BackupDestinationKind, BackupDownloadView, BackupPricingView, BackupScheduleFrequency,
         BackupScheduleRuleInput, BackupScheduleRuleView, BackupScheduleView, BackupSort,
-        BackupStateFilter, BackupView, ChangeGatewayRequest, CloneHost, CloudIpAddressInput,
-        CloudIpAddressView, CloudIpPoolScope, CloudIpPoolView, ContainerEnvVar, ContainerImageView,
-        ContainerLogView, CreateBackupRequest, CreateCloudIpPoolRequest, CreateContainerRequest,
+        BackupStateFilter, BackupView, ChangeGatewayRequest, CloneHost, CloudBandwidthOffer,
+        CloudBandwidthQuote, CloudIpAddressInput, CloudIpAddressView, CloudIpPoolScope,
+        CloudIpPoolView, ContainerEnvVar, ContainerImageView, ContainerLogView,
+        CreateBackupRequest, CreateCloudIpPoolRequest, CreateContainerRequest,
         CreateHostEnrollmentTokenRequest, CreateInstanceRequest, CreateInstanceSnapshotRequest,
         CreateProviderPayoutRequest, CreateSupportTicketRequest, DeclareHostEmergencyRequest,
         DepositLookupView, DiskChoice, DownloadBackupRequest, GatewayTier, GatewayTrafficView,
@@ -2140,9 +2141,9 @@ struct CreateInstanceArgs {
     /// optional `@TOTAL` after `TRAFFIC/T` must equal BASE.
     #[arg(long, value_parser = parse_gateway_option)]
     gateway_option: Option<ghostrack_client_api::website::GatewayOfferSelection>,
-    /// Exact cloud bandwidth quote from the offering, as JSON.
-    #[arg(long, value_parser = parse_cloud_bandwidth)]
-    cloud_bandwidth: Option<ghostrack_client_api::website::CloudBandwidthQuote>,
+    /// Cloud bandwidth in Mbit/s and its monthly extra in USD, such as `250M@4.00`.
+    #[arg(long = "bandwidth", value_name = "SPEEDM@PRICE", value_parser = |value: &str| parse_cloud_bandwidth(value).map(RentalBandwidth::Terms))]
+    cloud_bandwidth: Option<RentalBandwidth>,
     /// OpenSSH public key line for root; repeat for multiple keys.
     // Armor starts with dashes: taken as a value, a private key given here
     // is refused by name, where clap would echo it as an unknown argument.
@@ -9831,7 +9832,7 @@ async fn approve_browser_operation(
                         spec: ContainerArgs::default(),
                         gateway_tier,
                         gateway_location: None,
-                        cloud_bandwidth,
+                        cloud_bandwidth: cloud_bandwidth.map(RentalBandwidth::Approved),
                         firewall: false,
                         gateway_option: None,
                         ssh_keys: Vec::new(),
@@ -10157,8 +10158,8 @@ async fn quote_operation(
                 *gateway_tier,
                 Some(&backup),
                 None,
-                None,
-                *cloud_bandwidth,
+                RentalQuoteDisplay::Approval,
+                cloud_bandwidth.map(RentalBandwidth::Approved),
             )
             .await?;
         }
@@ -10767,7 +10768,10 @@ async fn execute_instance(
             } else {
                 None
             };
-            let offering = if show_progress {
+            let approved_bandwidth = args.cloud_bandwidth.and_then(RentalBandwidth::approved);
+            let needs_bandwidth_quote =
+                matches!(args.cloud_bandwidth, Some(RentalBandwidth::Terms(_)));
+            let (offering, cloud_bandwidth) = if show_progress || needs_bandwidth_quote {
                 let kind = quoted_kind(container.is_some(), args.image.is_some());
                 quote_offering(
                     api,
@@ -10775,7 +10779,11 @@ async fn execute_instance(
                     args.gateway_tier,
                     selected_backup.as_ref(),
                     kind,
-                    Some("Creating an instance:"),
+                    if show_progress {
+                        RentalQuoteDisplay::Create
+                    } else {
+                        RentalQuoteDisplay::Quiet
+                    },
                     args.cloud_bandwidth,
                 )
                 .await?
@@ -10785,16 +10793,18 @@ async fn execute_instance(
                     Some(GatewayTier::SharedIp | GatewayTier::SharedBandwidth)
                 )
             {
-                api.read_as_account(
-                    &GetOffering {
-                        offering_id: args.offering.clone(),
-                    },
-                    "",
-                )
-                .await
-                .ok()
+                let offering = api
+                    .read_as_account(
+                        &GetOffering {
+                            offering_id: args.offering.clone(),
+                        },
+                        "",
+                    )
+                    .await
+                    .ok();
+                (offering, approved_bandwidth)
             } else {
-                None
+                (None, approved_bandwidth)
             };
             let selection = args.gateway_tier.and_then(|tier| {
                 offering.as_ref().and_then(|offering| {
@@ -10813,7 +10823,7 @@ async fn execute_instance(
             };
 
             let request = CreateInstanceRequest {
-                cloud_bandwidth: args.cloud_bandwidth,
+                cloud_bandwidth,
                 gateway_option,
                 offering_id: args.offering.clone(),
                 source,
@@ -14079,10 +14089,56 @@ fn gateway_option_arg(
     arg
 }
 
-pub(crate) fn parse_cloud_bandwidth(
-    value: &str,
-) -> Result<ghostrack_client_api::website::CloudBandwidthQuote, String> {
-    serde_json::from_str(value).map_err(|_| "supply the cloud bandwidth quote as JSON".to_owned())
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CloudBandwidthTerms {
+    limit_mbit: u32,
+    extra_microusd_per_month: u64,
+}
+
+fn parse_cloud_bandwidth(value: &str) -> Result<CloudBandwidthTerms, String> {
+    let invalid = || {
+        "use SPEEDM@PRICE, such as 250M@4.00, with up to six decimal places in the monthly USD price".to_owned()
+    };
+    let (speed, price) = value.trim().split_once("M@").ok_or_else(invalid)?;
+    if !speed.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    let limit_mbit = speed
+        .parse::<u32>()
+        .ok()
+        .filter(|rate| *rate > 0)
+        .ok_or_else(invalid)?;
+    Ok(CloudBandwidthTerms {
+        limit_mbit,
+        extra_microusd_per_month: exact_usd(price, 14).ok_or_else(invalid)?,
+    })
+}
+
+fn quoted_cloud_bandwidth(offer: CloudBandwidthOffer) -> CloudBandwidthQuote {
+    CloudBandwidthQuote {
+        factor: offer.factor,
+        limit_mbit: Some(offer.limit_mbit),
+        extra_microusd_per_month: Some(offer.extra_microusd_per_month),
+    }
+}
+
+fn matching_cloud_bandwidth(
+    offering: &OfferingView,
+    tier: Option<GatewayTier>,
+    terms: CloudBandwidthTerms,
+    host: Option<Uuid>,
+) -> Option<CloudBandwidthOffer> {
+    let offer = offering
+        .network_prices
+        .iter()
+        .find(|price| price.gateway_tier == tier)?
+        .cloud_bandwidth_options
+        .iter()
+        .find(|offer| {
+            offer.limit_mbit == terms.limit_mbit
+                && offer.extra_microusd_per_month == terms.extra_microusd_per_month
+        })?;
+    offering.cloud_bandwidth_offer(tier, quoted_cloud_bandwidth(*offer), host)
 }
 
 fn parse_gateway_option(
@@ -14216,22 +14272,44 @@ pub(crate) fn gateway_bandwidth_request(
     )
 }
 
-/// Print what renting `offering_id` costs before it is rented. A malformed
-/// ID is refused here, and so is a rental of a listed offering that the
-/// backend would refuse for its gateway tier or `backup`. One the catalog
-/// does not list now is only warned about: the backend decides whether it
-/// can still be rented, and a retried creation may itself have taken the
-/// offering's last capacity.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RentalQuoteDisplay {
+    Create,
+    Approval,
+    Quiet,
+}
+
+#[derive(Clone, Copy)]
+enum RentalBandwidth {
+    Terms(CloudBandwidthTerms),
+    Approved(CloudBandwidthQuote),
+}
+
+impl RentalBandwidth {
+    fn approved(self) -> Option<CloudBandwidthQuote> {
+        match self {
+            Self::Approved(quote) => Some(quote),
+            Self::Terms(_) => None,
+        }
+    }
+}
+
+/// Read what renting `offering_id` costs and resolve `--bandwidth` against
+/// the current quote. For ordinary rentals with an unlisted offering, the
+/// backend decides whether it can still be rented. A retried creation may
+/// have taken the offering's last capacity.
 async fn quote_offering(
     api: &ApiClient,
     offering_id: &str,
     gateway_tier: Option<GatewayTier>,
     backup: Option<&BackupView>,
     kind: Option<InstanceKind>,
-    heading: Option<&str>,
-    bandwidth: Option<ghostrack_client_api::website::CloudBandwidthQuote>,
-) -> Result<Option<OfferingView>> {
+    display: RentalQuoteDisplay,
+    bandwidth: Option<RentalBandwidth>,
+) -> Result<(Option<OfferingView>, Option<CloudBandwidthQuote>)> {
     check_offering_id(offering_id)?;
+    let print = display != RentalQuoteDisplay::Quiet;
+    let approved = bandwidth.and_then(RentalBandwidth::approved);
     let colors = Terminal::stderr().colors;
     // As the account reads the catalog: a private host's offering is listed to the accounts its
     // provider allows alone.
@@ -14249,45 +14327,70 @@ async fn quote_offering(
                 check_kind(&offering, kind)?;
             }
             check_rental(&offering, gateway_tier, backup)?;
-            if let Some(tier) = gateway_tier.filter(|tier| {
-                !offering
-                    .network_prices
-                    .iter()
-                    .any(|price| price.gateway_tier == Some(*tier))
-            }) {
+            if print
+                && let Some(tier) = gateway_tier.filter(|tier| {
+                    !offering
+                        .network_prices
+                        .iter()
+                        .any(|price| price.gateway_tier == Some(*tier))
+                })
+            {
                 notice(&unlisted_gateway_warning(offering_id, tier));
             }
-            if let Some(heading) = heading {
-                notice(heading);
-            }
-            let bandwidth = if let Some(quote) = bandwidth.filter(|quote| quote.factor > 1) {
-                let local_host = backup
-                    .filter(|backup| backup.destination == BackupDestinationKind::Local)
-                    .and_then(|backup| backup.host_id);
-                let Some(offer) = offering.cloud_bandwidth_offer(gateway_tier, quote, local_host)
-                else {
-                    notice(
-                        "The requested bandwidth quote is no longer listed for this address. The backend will check it before renting.",
-                    );
-                    return Ok(Some(offering));
-                };
-                Some(offer)
-            } else {
-                None
+            let local_host = backup
+                .filter(|backup| backup.destination == BackupDestinationKind::Local)
+                .and_then(|backup| backup.host_id);
+            let paid = match bandwidth {
+                Some(RentalBandwidth::Terms(terms)) => {
+                    let Some(offer) =
+                        matching_cloud_bandwidth(&offering, gateway_tier, terms, local_host)
+                    else {
+                        refuse!(
+                            "invalid_request",
+                            "this cloud address and host do not offer {} Mbit/s at {} extra per month",
+                            terms.limit_mbit,
+                            pretty::exact_dollars(terms.extra_microusd_per_month)
+                        );
+                    };
+                    Some(offer)
+                }
+                Some(RentalBandwidth::Approved(quote)) if quote.factor > 1 => {
+                    let Some(offer) =
+                        offering.cloud_bandwidth_offer(gateway_tier, quote, local_host)
+                    else {
+                        notice(
+                            "The requested bandwidth quote is no longer listed for this address. The backend will check it before renting.",
+                        );
+                        return Ok((Some(offering), approved));
+                    };
+                    Some(offer)
+                }
+                _ => None,
             };
-            for line in offering_quote(
-                &offering,
-                gateway_tier,
-                backup.and_then(restore_charge),
-                bandwidth,
-                colors,
-            ) {
-                notice(&line);
+            if print {
+                if display == RentalQuoteDisplay::Create {
+                    notice("Creating an instance:");
+                }
+                for line in offering_quote(
+                    &offering,
+                    gateway_tier,
+                    backup.and_then(restore_charge),
+                    paid,
+                    colors,
+                ) {
+                    notice(&line);
+                }
+                notice("");
             }
-            notice("");
-            Ok(Some(offering))
+            Ok((
+                Some(offering),
+                paid.map(quoted_cloud_bandwidth).or(approved),
+            ))
         }
         Err(error) if api::rejection_code(&error) == Some("invalid_offering_token") => Err(error),
+        Err(error) if matches!(bandwidth, Some(RentalBandwidth::Terms(_))) => {
+            Err(error.context("could not read the cloud bandwidth quote"))
+        }
         Err(error) => {
             notice(&format!(
                 "offering {} is not listed right now ({}); the backend decides whether it can still be rented",
@@ -14298,7 +14401,7 @@ async fn quote_offering(
                 notice(&quote);
                 notice("");
             }
-            Ok(None)
+            Ok((None, approved))
         }
     }
 }
@@ -24452,7 +24555,6 @@ mod tests {
 
     #[test]
     fn a_paid_cloud_quote_matches_its_address_and_includes_its_reserve() {
-        use ghostrack_client_api::website::{CloudBandwidthOffer, CloudBandwidthQuote};
         let mut offering = listed_offering(HostMode::CloudRouted);
         let paid = CloudBandwidthOffer {
             factor: 5,
@@ -24463,18 +24565,22 @@ mod tests {
         offering.network_prices[0]
             .cloud_bandwidth_options
             .push(paid);
-        let requested = CloudBandwidthQuote {
-            factor: 5,
-            limit_mbit: Some(1_250),
-            extra_microusd_per_month: Some(4_000_000),
-        };
+        let requested = parse_cloud_bandwidth("1250M@4.00").unwrap();
         assert!(
-            offering
-                .cloud_bandwidth_offer(Some(GatewayTier::SharedIp), requested, None)
+            matching_cloud_bandwidth(&offering, Some(GatewayTier::SharedIp), requested, None)
                 .is_none()
         );
-        let matched = offering.cloud_bandwidth_offer(None, requested, None);
+        let matched = matching_cloud_bandwidth(&offering, None, requested, None);
         assert_eq!(matched, Some(paid));
+        assert!(
+            matching_cloud_bandwidth(
+                &offering,
+                None,
+                parse_cloud_bandwidth("1250M@4.01").unwrap(),
+                None
+            )
+            .is_none()
+        );
         let quote = offering_quote(&offering, None, None, matched, false).join("\n");
         assert!(quote.contains("5× at 1250 Mbit/s"), "{quote}");
         assert!(
@@ -24482,6 +24588,35 @@ mod tests {
             "{quote}"
         );
         assert!(quote.contains("$9.00  of your balance"), "{quote}");
+    }
+
+    #[test]
+    fn cloud_bandwidth_accepts_speed_and_exact_usd() {
+        assert_eq!(
+            parse_cloud_bandwidth("250M@4.001234"),
+            Ok(CloudBandwidthTerms {
+                limit_mbit: 250,
+                extra_microusd_per_month: 4_001_234,
+            })
+        );
+        assert_eq!(
+            parse_cloud_bandwidth("250M@0")
+                .unwrap()
+                .extra_microusd_per_month,
+            0
+        );
+        for invalid in [
+            "5x",
+            "5x,250M@4.00",
+            "250M",
+            "0M@4",
+            "+250M@4",
+            "250M@4.0000001",
+            "250M@-4",
+            r#"{"factor":5,"limit_mbit":250,"extra_microusd_per_month":4000000}"#,
+        ] {
+            assert!(parse_cloud_bandwidth(invalid).is_err(), "{invalid}");
+        }
     }
 
     #[test]
@@ -24951,6 +25086,75 @@ mod tests {
                 format!("GET /v1/catalog/offerings/{listed}"),
                 "POST /api/mut/v1/instances".to_owned(),
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn instance_create_resolves_the_bandwidth_flag_without_sending_a_stale_price() {
+        let directory = tempfile::tempdir().unwrap();
+        let seed = directory.path().join("account.seed");
+        keys::generate_seed(&seed).unwrap();
+        let image = Uuid::now_v7().to_string();
+        let job_id = Uuid::now_v7();
+        let mut offering = listed_offering(HostMode::CloudRouted);
+        offering.network_prices[0]
+            .cloud_bandwidth_options
+            .push(CloudBandwidthOffer {
+                factor: 5,
+                limit_mbit: 250,
+                extra_microusd_per_month: 4_000_000,
+                extra_reservation_microusd: 2_000_000,
+            });
+        let listed = serde_json::to_string(&offering).unwrap();
+        let accepted = json!({"job_id": job_id, "resource_id": Uuid::now_v7(), "status_url": format!("/v1/jobs/{job_id}")});
+        let (url, received) = canned_server(vec![
+            (200, listed.clone()),
+            (202, accepted.to_string()),
+            (200, listed),
+        ])
+        .await;
+        let create = |bandwidth| {
+            account_command(
+                &url,
+                &seed,
+                &[
+                    "--compact",
+                    "instance",
+                    "create",
+                    "--offering",
+                    &offering.offering_id,
+                    "--image",
+                    &image,
+                    "--ssh-key",
+                    TEST_PUBLIC_KEY,
+                    "--bandwidth",
+                    bandwidth,
+                ],
+            )
+        };
+        assert_eq!(
+            execute(&create("250M@4.00")).await.unwrap()["job_id"],
+            job_id.to_string()
+        );
+        let stale = execute(&create("250M@3.99")).await.unwrap_err();
+        assert!(
+            stale
+                .to_string()
+                .contains("do not offer 250 Mbit/s at $3.99"),
+            "{stale}"
+        );
+        assert_eq!(
+            request_lines(&received),
+            [
+                format!("GET /v1/catalog/offerings/{}", offering.offering_id),
+                "POST /api/mut/v1/instances".to_owned(),
+                format!("GET /v1/catalog/offerings/{}", offering.offering_id),
+            ]
+        );
+        let body: Value = serde_json::from_slice(&received.lock().unwrap()[1].1).unwrap();
+        assert_eq!(
+            body["cloud_bandwidth"],
+            json!({"factor":5,"limit_mbit":250,"extra_microusd_per_month":4_000_000})
         );
     }
 
