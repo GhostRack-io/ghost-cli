@@ -10150,18 +10150,17 @@ async fn quote_operation(
             if let Some(mesh) = lan_mesh_id {
                 notice(&format!("On a host in LAN mesh {mesh}."));
             }
-            if let Some(quote) = cloud_bandwidth
-                && let (Some(rate), Some(extra)) =
-                    (quote.limit_mbit, quote.extra_microusd_per_month)
-            {
-                notice(&format!(
-                    "Bandwidth: {}× at {rate} Mbit/s, +{}/month",
-                    quote.factor,
-                    pretty::dollars(extra)
-                ));
-            }
             notice("");
-            quote_offering(api, offering_id, *gateway_tier, Some(&backup), None, None).await?;
+            quote_offering(
+                api,
+                offering_id,
+                *gateway_tier,
+                Some(&backup),
+                None,
+                None,
+                *cloud_bandwidth,
+            )
+            .await?;
         }
         BrowserOperation::ReinstallInstance { request, .. } => {
             if let Some(review) = review {
@@ -10777,6 +10776,7 @@ async fn execute_instance(
                     selected_backup.as_ref(),
                     kind,
                     Some("Creating an instance:"),
+                    args.cloud_bandwidth,
                 )
                 .await?
             } else if args.gateway_option.is_none()
@@ -14229,6 +14229,7 @@ async fn quote_offering(
     backup: Option<&BackupView>,
     kind: Option<InstanceKind>,
     heading: Option<&str>,
+    bandwidth: Option<ghostrack_client_api::website::CloudBandwidthQuote>,
 ) -> Result<Option<OfferingView>> {
     check_offering_id(offering_id)?;
     let colors = Terminal::stderr().colors;
@@ -14259,10 +14260,26 @@ async fn quote_offering(
             if let Some(heading) = heading {
                 notice(heading);
             }
+            let bandwidth = if let Some(quote) = bandwidth.filter(|quote| quote.factor > 1) {
+                let local_host = backup
+                    .filter(|backup| backup.destination == BackupDestinationKind::Local)
+                    .and_then(|backup| backup.host_id);
+                let Some(offer) = offering.cloud_bandwidth_offer(gateway_tier, quote, local_host)
+                else {
+                    notice(
+                        "The requested bandwidth quote is no longer listed for this address. The backend will check it before renting.",
+                    );
+                    return Ok(Some(offering));
+                };
+                Some(offer)
+            } else {
+                None
+            };
             for line in offering_quote(
                 &offering,
                 gateway_tier,
                 backup.and_then(restore_charge),
+                bandwidth,
                 colors,
             ) {
                 notice(&line);
@@ -14510,6 +14527,7 @@ fn offering_quote(
     offering: &OfferingView,
     gateway_tier: Option<GatewayTier>,
     restore: Option<u64>,
+    bandwidth: Option<ghostrack_client_api::website::CloudBandwidthOffer>,
     colors: bool,
 ) -> Vec<String> {
     let network = offering
@@ -14539,7 +14557,9 @@ fn offering_quote(
         .balance_reservation_microusd
         .saturating_sub(offering.address_microusd_per_month)
         .saturating_add(address)
-        .saturating_add(gateway.as_ref().map_or(0, |(base, _)| *base));
+        .saturating_add(gateway.as_ref().map_or(0, |(base, _)| *base))
+        .saturating_add(bandwidth.map_or(0, |offer| offer.extra_reservation_microusd));
+    let extra = bandwidth.map_or(0, |offer| offer.extra_microusd_per_month);
     let shared_ip_included = cloud && gateway_tier == Some(GatewayTier::SharedIp);
 
     let location = if offering.location_name.is_empty() {
@@ -14583,8 +14603,10 @@ fn offering_quote(
     } else if shared_ip_included {
         network_parts.push("Shared IPv4, included".to_owned());
     }
-    if let Some(bandwidth) = network.and_then(|network| network.bandwidth) {
-        network_parts.push(bandwidth_text(bandwidth));
+    if let Some(offer) = bandwidth {
+        network_parts.push(format!("{}× at {} Mbit/s", offer.factor, offer.limit_mbit));
+    } else if let Some(included) = network.and_then(|network| network.bandwidth) {
+        network_parts.push(bandwidth_text(included));
     }
     if !network_parts.is_empty() {
         rows.push(QuoteRow::Fact("Network", network_parts.join(", ")));
@@ -14617,10 +14639,14 @@ fn offering_quote(
     }
     rows.push(QuoteRow::Money(
         "Monthly",
-        pretty::dollars(offering.base_price_microusd_per_month),
+        pretty::dollars(offering.base_price_microusd_per_month.saturating_add(extra)),
         format!(
             "base, up to {} at full CPU",
-            pretty::dollars(offering.full_utilization_price_microusd_per_month)
+            pretty::dollars(
+                offering
+                    .full_utilization_price_microusd_per_month
+                    .saturating_add(extra)
+            )
         ),
     ));
     if let Some((base, tier)) = &gateway {
@@ -24307,7 +24333,7 @@ mod tests {
         let mut offering = listed_offering(HostMode::CloudRouted);
         offering.cpu_tier = CpuTier::Shared2x;
         offering.vcpu_count = 4;
-        let quote = offering_quote(&offering, None, None, false);
+        let quote = offering_quote(&offering, None, None, None, false);
         assert_eq!(
             quote[1], "  Size       4 vCPU, 5.5 GiB RAM, 48 GiB disk",
             "{quote:?}"
@@ -24419,15 +24445,49 @@ mod tests {
         assert_eq!(rows[1].last(), Some(&"BANDWIDTH"), "{prices}");
         assert!(rows[2].ends_with(&["100", "Mbit/s"]), "{prices}");
         assert!(rows[4].ends_with(&["no", "limit"]), "{prices}");
-        let quote = offering_quote(&cloud, None, None, false).join("\n");
+        let quote = offering_quote(&cloud, None, None, None, false).join("\n");
         assert!(quote.contains("  Network    50 Mbit/s\n"), "{quote}");
         assert!(quote.contains("  Traffic    $0.24  per TiB\n"), "{quote}");
     }
 
     #[test]
+    fn a_paid_cloud_quote_matches_its_address_and_includes_its_reserve() {
+        use ghostrack_client_api::website::{CloudBandwidthOffer, CloudBandwidthQuote};
+        let mut offering = listed_offering(HostMode::CloudRouted);
+        let paid = CloudBandwidthOffer {
+            factor: 5,
+            limit_mbit: 1_250,
+            extra_microusd_per_month: 4_000_000,
+            extra_reservation_microusd: 2_000_000,
+        };
+        offering.network_prices[0]
+            .cloud_bandwidth_options
+            .push(paid);
+        let requested = CloudBandwidthQuote {
+            factor: 5,
+            limit_mbit: Some(1_250),
+            extra_microusd_per_month: Some(4_000_000),
+        };
+        assert!(
+            offering
+                .cloud_bandwidth_offer(Some(GatewayTier::SharedIp), requested, None)
+                .is_none()
+        );
+        let matched = offering.cloud_bandwidth_offer(None, requested, None);
+        assert_eq!(matched, Some(paid));
+        let quote = offering_quote(&offering, None, None, matched, false).join("\n");
+        assert!(quote.contains("5× at 1250 Mbit/s"), "{quote}");
+        assert!(
+            quote.contains("$7.24  base, up to $8.86 at full CPU"),
+            "{quote}"
+        );
+        assert!(quote.contains("$9.00  of your balance"), "{quote}");
+    }
+
+    #[test]
     fn an_offering_quote_names_its_terms_and_every_charge() {
         let quote = |offering: &OfferingView, tier, restore| {
-            let lines = offering_quote(offering, tier, restore, false);
+            let lines = offering_quote(offering, tier, restore, None, false);
             assert!(
                 lines.iter().all(|line| line.chars().count() <= 100),
                 "{lines:#?}"
@@ -24571,7 +24631,13 @@ mod tests {
             }),
             setup_fee_microusd: 0,
         }];
-        let quote = offering_quote(&offering, Some(GatewayTier::SharedIp), Some(6_200), false);
+        let quote = offering_quote(
+            &offering,
+            Some(GatewayTier::SharedIp),
+            Some(6_200),
+            None,
+            false,
+        );
         assert_eq!(
             quote.join("\n"),
             concat!(
@@ -24592,7 +24658,7 @@ mod tests {
         // Colors only where the stream shows them, and no wire names.
         assert!(!quote.join("").contains('\x1b'));
         assert!(
-            offering_quote(&offering, Some(GatewayTier::SharedIp), None, true)[0]
+            offering_quote(&offering, Some(GatewayTier::SharedIp), None, None, true)[0]
                 .contains("\x1b[1m")
         );
         let id = Uuid::nil();
@@ -24746,6 +24812,7 @@ mod tests {
             &listed_offering(HostMode::CloudRouted),
             None,
             Some(12_881),
+            None,
             false,
         )
         .join("\n");
@@ -32179,7 +32246,8 @@ mod tests {
                 price.setup_fee_microusd = 1_000_000;
             }
         }
-        let rent = offering_quote(&home, Some(GatewayTier::HighBandwidth), None, false).join("\n");
+        let rent =
+            offering_quote(&home, Some(GatewayTier::HighBandwidth), None, None, false).join("\n");
         assert!(
             rent.contains("  Now         $0.13  creation fee\n              $1.00  setup fee\n"),
             "{rent}"
@@ -32187,6 +32255,7 @@ mod tests {
         let without = offering_quote(
             &listed_offering(HostMode::HomeGateway),
             Some(GatewayTier::HighBandwidth),
+            None,
             None,
             false,
         )
@@ -32203,12 +32272,13 @@ mod tests {
              "combined_microusd_per_tib": 240_000},
         ]))
         .unwrap();
-        let own = offering_quote(&cloud, None, None, false).join("\n");
+        let own = offering_quote(&cloud, None, None, None, false).join("\n");
         assert!(
             own.contains("  Now        $0.13  creation fee\n             $1.00  setup fee\n"),
             "{own}"
         );
-        let shared = offering_quote(&cloud, Some(GatewayTier::SharedIp), None, false).join("\n");
+        let shared =
+            offering_quote(&cloud, Some(GatewayTier::SharedIp), None, None, false).join("\n");
         assert!(shared.contains("creation fee"), "{shared}");
         assert!(!shared.contains("setup fee"), "{shared}");
 

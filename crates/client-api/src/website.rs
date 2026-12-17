@@ -3051,6 +3051,38 @@ impl MemoryProfile {
 }
 
 impl OfferingView {
+    /// A current exact paid quote for the requested address and any pinned host.
+    #[must_use]
+    pub fn cloud_bandwidth_offer(
+        &self,
+        gateway_tier: Option<GatewayTier>,
+        quote: CloudBandwidthQuote,
+        host_id: Option<Uuid>,
+    ) -> Option<CloudBandwidthOffer> {
+        if let Some(host_id) = host_id {
+            let address = usize::from(gateway_tier == Some(GatewayTier::SharedIp));
+            if !self.host_storage_devices.iter().any(|host| {
+                host.host_id == host_id
+                    && host
+                        .cloud_bandwidth_factors
+                        .is_some_and(|tiers| tiers[address] >= quote.factor)
+            }) {
+                return None;
+            }
+        }
+        self.network_prices
+            .iter()
+            .find(|network| network.gateway_tier == gateway_tier)?
+            .cloud_bandwidth_options
+            .iter()
+            .copied()
+            .find(|offer| {
+                offer.factor == quote.factor
+                    && Some(offer.limit_mbit) == quote.limit_mbit
+                    && Some(offer.extra_microusd_per_month) == quote.extra_microusd_per_month
+            })
+    }
+
     /// The memory of each hardware profile: `memory_profiles`, or when
     /// absent, derived from `hardware_profiles` for compatibility.
     #[must_use]
@@ -3457,7 +3489,7 @@ pub struct CloudBandwidthQuote {
     pub extra_microusd_per_month: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct CloudBandwidthOffer {
     pub factor: u8,
     pub limit_mbit: u32,
@@ -3465,13 +3497,15 @@ pub struct CloudBandwidthOffer {
     pub extra_reservation_microusd: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct CloudBandwidthView {
     pub factor: u8,
     pub limit_mbit: Option<u32>,
     pub extra_microusd_per_month: u64,
     pub host_limited: bool,
     pub pending_factor: Option<u8>,
+    #[serde(default)]
+    pub can_remove: bool,
     pub options: Vec<CloudBandwidthOffer>,
 }
 
