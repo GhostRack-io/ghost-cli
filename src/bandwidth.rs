@@ -5,15 +5,16 @@ use ghostrack_client_api::{
     api::{ChangeInstanceCloudBandwidth, ChangeInstanceGatewayBandwidth, GetInstance},
     hypervisor::HostMode,
     website::{
-        ChangeGatewayBandwidthRequest, CloudBandwidthQuote, CloudBandwidthView,
-        GatewayBandwidthChoiceView, GatewayBandwidthView, InstanceView,
+        ChangeGatewayBandwidthRequest, CloudBandwidthOffer, CloudBandwidthQuote,
+        CloudBandwidthView, GatewayBandwidthChoiceView, GatewayBandwidthView, InstanceView,
     },
 };
 use serde_json::Value;
 
 use crate::{
-    ApiClient, IdempotencyArgs, InstanceReference, InstanceUse, pretty::dollars, resolve_instance,
-    retried_by_id, to_value,
+    ApiClient, IdempotencyArgs, InstanceReference, InstanceUse,
+    pretty::{dollars, exact_dollars},
+    resolve_instance, retried_by_id, to_value,
 };
 
 #[cfg(test)]
@@ -94,7 +95,7 @@ pub(crate) async fn execute(
             if view.purchased_bandwidth_mbit == option.bandwidth_mbit {
                 return to_value(view);
             }
-            let request = confirm_gateway_option(option, yes)?;
+            let request = confirm_gateway_option(option, yes, exact_dollars)?;
             to_value(
                 api.write_retryable(
                     &ChangeInstanceGatewayBandwidth { instance_id },
@@ -169,7 +170,7 @@ fn cloud_bandwidth_request(
         let reservation = if offer.extra_reservation_microusd > 0 {
             format!(
                 " The additional balance reservation is {}.",
-                dollars(offer.extra_reservation_microusd)
+                exact_dollars(offer.extra_reservation_microusd)
             )
         } else {
             String::new()
@@ -177,14 +178,18 @@ fn cloud_bandwidth_request(
         bail!(
             "{factor}x bandwidth ({} Mbit/s) costs {} extra per month.{reservation} Give --yes to accept.",
             offer.limit_mbit,
-            dollars(offer.extra_microusd_per_month)
+            exact_dollars(offer.extra_microusd_per_month)
         );
     }
-    Ok(Some(CloudBandwidthQuote {
-        factor,
+    Ok(Some(quoted_cloud_bandwidth(*offer)))
+}
+
+pub(crate) fn quoted_cloud_bandwidth(offer: CloudBandwidthOffer) -> CloudBandwidthQuote {
+    CloudBandwidthQuote {
+        factor: offer.factor,
         limit_mbit: Some(offer.limit_mbit),
         extra_microusd_per_month: Some(offer.extra_microusd_per_month),
-    }))
+    }
 }
 
 fn gateway_option_at_rate(
@@ -233,18 +238,19 @@ pub(crate) fn gateway_bandwidth_request(
                 .find(|option| option.bandwidth_mbit == speed && option.room)
         })
         .context("this bandwidth option is unavailable")?;
-    confirm_gateway_option(option, yes)
+    confirm_gateway_option(option, yes, dollars)
 }
 
 fn confirm_gateway_option(
     option: &GatewayBandwidthChoiceView,
     yes: bool,
+    price_text: fn(u64) -> String,
 ) -> Result<ChangeGatewayBandwidthRequest> {
     ensure!(
         yes,
         "{} Mbit/s costs {} per month for the gateway. Give --yes to accept.",
         option.limit_mbit,
-        dollars(option.total_base_microusd_per_month)
+        price_text(option.total_base_microusd_per_month)
     );
     Ok(ChangeGatewayBandwidthRequest {
         bandwidth_mbit: option.bandwidth_mbit,

@@ -14143,14 +14143,6 @@ fn parse_cloud_bandwidth(value: &str) -> Result<CloudBandwidthTerms, String> {
     })
 }
 
-fn quoted_cloud_bandwidth(offer: CloudBandwidthOffer) -> CloudBandwidthQuote {
-    CloudBandwidthQuote {
-        factor: offer.factor,
-        limit_mbit: Some(offer.limit_mbit),
-        extra_microusd_per_month: Some(offer.extra_microusd_per_month),
-    }
-}
-
 fn matching_cloud_bandwidth(
     offering: &OfferingView,
     tier: Option<GatewayTier>,
@@ -14167,7 +14159,7 @@ fn matching_cloud_bandwidth(
             offer.limit_mbit == terms.limit_mbit
                 && offer.extra_microusd_per_month == terms.extra_microusd_per_month
         })?;
-    offering.cloud_bandwidth_offer(tier, quoted_cloud_bandwidth(*offer), host)
+    offering.cloud_bandwidth_offer(tier, bandwidth::quoted_cloud_bandwidth(*offer), host)
 }
 
 fn parse_gateway_option(
@@ -14381,7 +14373,7 @@ async fn quote_offering(
             }
             Ok((
                 Some(offering),
-                paid.map(quoted_cloud_bandwidth).or(approved),
+                paid.map(bandwidth::quoted_cloud_bandwidth).or(approved),
             ))
         }
         Err(error) if api::rejection_code(&error) == Some("invalid_offering_token") => Err(error),

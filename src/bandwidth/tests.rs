@@ -28,16 +28,19 @@ fn cloud_view(factor: u8, limit: u32, pending: Option<u8>) -> Value {
     })
 }
 
-fn gateway_view(purchased: Option<u32>) -> Value {
+fn gateway_option(bandwidth: Option<u32>, limit: u32, total: u64, room: bool) -> Value {
+    json!({
+        "bandwidth_mbit": bandwidth,
+        "limit_mbit": limit,
+        "total_base_microusd_per_month": total,
+        "room": room,
+    })
+}
+
+fn gateway_view(purchased: Option<u32>, options: &[Value]) -> Value {
     json!({
         "purchased_bandwidth_mbit": purchased,
-        "options": [
-            {"bandwidth_mbit": 50, "limit_mbit": 50, "total_base_microusd_per_month": 3_200_000, "room": true},
-            {"bandwidth_mbit": 75, "limit_mbit": 100, "total_base_microusd_per_month": 4_200_000, "room": true},
-            {"bandwidth_mbit": 100, "limit_mbit": 100, "total_base_microusd_per_month": 4_600_000, "room": true},
-            {"bandwidth_mbit": 150, "limit_mbit": 150, "total_base_microusd_per_month": 5_100_000, "room": false},
-            {"bandwidth_mbit": null, "limit_mbit": 50, "total_base_microusd_per_month": 3_200_000, "room": true},
-        ],
+        "options": options,
     })
 }
 
@@ -97,6 +100,8 @@ async fn a_cloud_bandwidth_purchase_submits_the_quote_and_shows_pending_status()
         .as_array_mut()
         .unwrap()
         .truncate(1);
+    instance["cloud_bandwidth"]["options"][0]["extra_microusd_per_month"] = json!(2_341_234);
+    instance["cloud_bandwidth"]["options"][0]["extra_reservation_microusd"] = json!(3_455_678);
     instance["bandwidth_limits"] = json!({"normal_mbit": 50, "renter_mbit": 25});
     let mut answer = instance["cloud_bandwidth"].clone();
     answer["pending_factor"] = json!(2);
@@ -111,7 +116,12 @@ async fn a_cloud_bandwidth_purchase_submits_the_quote_and_shows_pending_status()
     let command = |args: &[&str]| account_command(&url, &seed, args);
     let preview = command(&["instance", "set-bandwidth", "vm", "100M"]);
     let error = execute(&preview).await.unwrap_err().to_string();
-    for text in ["100 Mbit/s", "$2.34 extra per month", "$3.45", "--yes"] {
+    for text in [
+        "100 Mbit/s",
+        "$2.341234 extra per month",
+        "$3.455678",
+        "--yes",
+    ] {
         assert!(error.contains(text), "{error}");
     }
     let detail_path = format!("GET /v1/instances/{id}");
@@ -143,7 +153,7 @@ async fn a_cloud_bandwidth_purchase_submits_the_quote_and_shows_pending_status()
     let request: Value = serde_json::from_slice(&requests.lock().unwrap()[4].1).unwrap();
     assert_eq!(
         request,
-        json!({"factor": 2, "limit_mbit": 100, "extra_microusd_per_month": 2_340_000})
+        json!({"factor": 2, "limit_mbit": 100, "extra_microusd_per_month": 2_341_234})
     );
     assert!(
         heads.lock().unwrap()[4]
@@ -349,16 +359,42 @@ async fn home_bandwidth_uses_the_cheapest_available_exact_rate() {
     let mut instance = listed_instance(id, "vm", "running", 1);
     instance["host_mode"] = json!("home_gateway");
     instance["cloud_bandwidth"] = cloud_view(1, 50, None); // Explicit mode wins.
-    instance["gateway_bandwidth"] = gateway_view(Some(100));
-    for (speed, yes, error) in [
-        ("2x", true, "available only on cloud"),
-        ("150M", true, "Available rates in Mbit/s: 50, 100"),
+
+    let base = gateway_option(None, 20, 3_200_000, true);
+    let paid_200 = gateway_option(Some(200), 200, 4_200_003, true);
+    let capped_to_200 = gateway_view(
+        Some(500),
+        &[
+            base.clone(),
+            paid_200.clone(),
+            gateway_option(Some(500), 200, 5_100_000, true),
+        ],
+    );
+    let unavailable_upgrade = gateway_view(
+        Some(200),
+        &[
+            base.clone(),
+            paid_200.clone(),
+            gateway_option(Some(500), 500, 5_100_000, false),
+        ],
+    );
+
+    for (view, speed, yes, error) in [
+        (&capped_to_200, "2x", true, "available only on cloud"),
         (
-            "100M",
+            &unavailable_upgrade,
+            "500M",
+            true,
+            "500 Mbit/s is unavailable. Available rates in Mbit/s: 20, 200.",
+        ),
+        (
+            &capped_to_200,
+            "200M",
             false,
-            "100 Mbit/s costs $4.20 per month for the gateway. Give --yes",
+            "200 Mbit/s costs $4.200003 per month for the gateway. Give --yes",
         ),
     ] {
+        instance["gateway_bandwidth"] = view.clone();
         let (url, requests) = canned_server(vec![(200, instance.to_string())]).await;
         let mut args = vec!["instance", "set-bandwidth", &id_arg, speed];
         if yes {
@@ -375,9 +411,43 @@ async fn home_bandwidth_uses_the_cheapest_available_exact_rate() {
         );
     }
 
-    for (speed, bandwidth_mbit, total) in [("100m", Some(75), 4_200_000), ("50M", None, 3_200_000)]
-    {
-        let answer = gateway_view(bandwidth_mbit);
+    let capped_to_150 = gateway_view(
+        Some(500),
+        &[
+            base.clone(),
+            gateway_option(Some(500), 150, 5_100_000, true),
+        ],
+    );
+    instance["gateway_bandwidth"] = capped_to_150.clone();
+    let (url, requests) = canned_server(vec![(200, instance.to_string())]).await;
+    let unchanged = account_command(&url, &seed, &["instance", "set-bandwidth", &id_arg, "150M"]);
+    assert_eq!(execute(&unchanged).await.unwrap(), capped_to_150);
+    assert_eq!(
+        request_lines(&requests),
+        [format!("GET /v1/instances/{id}")]
+    );
+
+    let capped_to_base = gateway_view(
+        Some(500),
+        &[base.clone(), gateway_option(Some(500), 20, 3_200_000, true)],
+    );
+    for (view, speed, bandwidth_mbit, total, answer) in [
+        (
+            capped_to_200,
+            "200m",
+            Some(200),
+            4_200_003,
+            gateway_view(Some(200), &[base.clone(), paid_200]),
+        ),
+        (
+            capped_to_base,
+            "20M",
+            None,
+            3_200_000,
+            gateway_view(None, &[base]),
+        ),
+    ] {
+        instance["gateway_bandwidth"] = view;
         let mut refreshed = instance.clone();
         refreshed.as_object_mut().unwrap().remove("host_mode");
         refreshed.as_object_mut().unwrap().remove("cloud_bandwidth");
@@ -443,7 +513,8 @@ async fn instance_bandwidth_requires_unambiguous_tier_information() {
             instance["cloud_bandwidth"] = cloud_view(1, 50, None);
         }
         if home {
-            instance["gateway_bandwidth"] = gateway_view(None);
+            instance["gateway_bandwidth"] =
+                gateway_view(None, &[gateway_option(None, 20, 3_200_000, true)]);
         }
         let (url, requests) = canned_server(vec![(200, instance.to_string())]).await;
         let command = account_command(
@@ -466,35 +537,57 @@ async fn legacy_gateway_bandwidth_accepts_raw_purchased_rates_and_base() {
     let seed = directory.path().join("account.seed");
     keys::generate_seed(&seed).unwrap();
     let id = Uuid::now_v7();
+    let base = gateway_option(None, 20, 3_200_003, true);
+    let paid_200 = gateway_option(Some(200), 200, 4_200_003, true);
+    let paid_500 = gateway_option(Some(500), 500, 5_100_000, true);
+    let options = [base.clone(), paid_200, paid_500];
     let mut instance = listed_instance(id, "vm", "running", 1);
-    instance["gateway_bandwidth"] = gateway_view(Some(100));
+    instance["gateway_bandwidth"] = gateway_view(
+        Some(500),
+        &[base, gateway_option(Some(500), 150, 5_100_000, true)],
+    );
     let vpn = json!({
         "id": id, "name": "vpn", "tier": "shared_ip", "location": "eu-fra",
         "location_name": "Frankfurt", "state": "ready", "created_at": chrono::Utc::now(),
         "device_public_key": "", "tracked_connections": 100, "incoming_allowed": false,
-        "gateway_bandwidth": gateway_view(Some(100)),
+        "gateway_bandwidth": gateway_view(Some(500), &options),
     });
-    for (family, get, detail, speed, purchased, total) in [
+    for (family, get, detail, speed, purchased, total, confirmation, answer) in [
         (
             "instance",
             format!("/v1/instances/{id}"),
             &instance,
             "base",
             None,
-            3_200_000,
+            3_200_003,
+            "20 Mbit/s costs $3.20 per month",
+            gateway_view(None, &options[..1]),
         ),
         (
             "vpn",
             format!("/v1/vpn/connections/{id}"),
             &vpn,
-            "75",
-            Some(75),
-            4_200_000,
+            "200",
+            Some(200),
+            4_200_003,
+            "200 Mbit/s costs $4.20 per month",
+            gateway_view(Some(200), &options),
         ),
     ] {
-        let answer = gateway_view(purchased);
-        let (url, requests) =
-            canned_server(vec![(200, detail.to_string()), (200, answer.to_string())]).await;
+        let (url, requests) = canned_server(vec![
+            (200, detail.to_string()),
+            (200, detail.to_string()),
+            (200, answer.to_string()),
+        ])
+        .await;
+        let preview = account_command(
+            &url,
+            &seed,
+            &[family, "gateway-bandwidth", &id.to_string(), speed],
+        );
+        let error = execute(&preview).await.unwrap_err().to_string();
+        assert!(error.contains(confirmation), "{error}");
+        assert_eq!(request_lines(&requests), [format!("GET {get}")]);
         let command = account_command(
             &url,
             &seed,
@@ -505,10 +598,11 @@ async fn legacy_gateway_bandwidth_accepts_raw_purchased_rates_and_base() {
             request_lines(&requests),
             [
                 format!("GET {get}"),
+                format!("GET {get}"),
                 format!("POST /api/mut{get}/gateway-bandwidth")
             ]
         );
-        let request: Value = serde_json::from_slice(&requests.lock().unwrap()[1].1).unwrap();
+        let request: Value = serde_json::from_slice(&requests.lock().unwrap()[2].1).unwrap();
         assert_eq!(
             request,
             json!({"bandwidth_mbit": purchased, "total_base_microusd_per_month": total})
