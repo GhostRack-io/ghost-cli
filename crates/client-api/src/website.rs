@@ -3501,6 +3501,9 @@ pub struct CloudBandwidthOffer {
 pub struct CloudBandwidthView {
     pub factor: u8,
     pub limit_mbit: Option<u32>,
+    /// The advertised rate with no paid tier, before any renter limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub included_limit_mbit: Option<u32>,
     pub extra_microusd_per_month: u64,
     pub host_limited: bool,
     pub pending_factor: Option<u8>,
