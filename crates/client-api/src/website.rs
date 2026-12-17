@@ -2697,6 +2697,9 @@ pub struct IpPoolQuery {
     /// by default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Include the provider's rentals holding addresses in this window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_rentals: Option<bool>,
 }
 
 /// The query of `GET /v1/provider/incidents` (`ListIncidents`), each field
@@ -8797,7 +8800,19 @@ pub struct CloudIpAddressView {
     /// it: when it may go to a rental again. No rental gets it before.
     #[serde(default)]
     pub available_at: Option<DateTime<Utc>>,
+    /// The provider's rental holding this address, when requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rental: Option<CloudIpAddressRentalView>,
     pub created_at: DateTime<Utc>,
+}
+
+/// The rental holding an address and the host serving the rental.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CloudIpAddressRentalView {
+    pub instance_id: Uuid,
+    pub host_id: Uuid,
+    /// The rental's name or hostname, if it has one.
+    pub name: String,
 }
 
 /// A pool's addresses counted, all of them, whichever an answer lists.
