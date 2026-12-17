@@ -2140,6 +2140,9 @@ struct CreateInstanceArgs {
     /// optional `@TOTAL` after `TRAFFIC/T` must equal BASE.
     #[arg(long, value_parser = parse_gateway_option)]
     gateway_option: Option<ghostrack_client_api::website::GatewayOfferSelection>,
+    /// Exact cloud bandwidth quote from the offering, as JSON.
+    #[arg(long, value_parser = parse_cloud_bandwidth)]
+    cloud_bandwidth: Option<ghostrack_client_api::website::CloudBandwidthQuote>,
     /// OpenSSH public key line for root; repeat for multiple keys.
     // Armor starts with dashes: taken as a value, a private key given here
     // is refused by name, where clap would echo it as an unknown argument.
@@ -9814,6 +9817,7 @@ async fn approve_browser_operation(
                 name,
                 tags,
                 lan_mesh_id,
+                cloud_bandwidth,
             } => {
                 Box::pin(execute_instance(
                     cli,
@@ -9827,6 +9831,7 @@ async fn approve_browser_operation(
                         spec: ContainerArgs::default(),
                         gateway_tier,
                         gateway_location: None,
+                        cloud_bandwidth,
                         firewall: false,
                         gateway_option: None,
                         ssh_keys: Vec::new(),
@@ -10118,6 +10123,7 @@ async fn quote_operation(
             name,
             tags,
             lan_mesh_id,
+            cloud_bandwidth,
         } => {
             let backup: BackupView = api
                 .read(
@@ -10143,6 +10149,16 @@ async fn quote_operation(
             }
             if let Some(mesh) = lan_mesh_id {
                 notice(&format!("On a host in LAN mesh {mesh}."));
+            }
+            if let Some(quote) = cloud_bandwidth
+                && let (Some(rate), Some(extra)) =
+                    (quote.limit_mbit, quote.extra_microusd_per_month)
+            {
+                notice(&format!(
+                    "Bandwidth: {}× at {rate} Mbit/s, +{}/month",
+                    quote.factor,
+                    pretty::dollars(extra)
+                ));
             }
             notice("");
             quote_offering(api, offering_id, *gateway_tier, Some(&backup), None, None).await?;
@@ -10797,6 +10813,7 @@ async fn execute_instance(
             };
 
             let request = CreateInstanceRequest {
+                cloud_bandwidth: args.cloud_bandwidth,
                 gateway_option,
                 offering_id: args.offering.clone(),
                 source,
@@ -14062,7 +14079,13 @@ fn gateway_option_arg(
     arg
 }
 
-pub(crate) fn parse_gateway_option(
+pub(crate) fn parse_cloud_bandwidth(
+    value: &str,
+) -> Result<ghostrack_client_api::website::CloudBandwidthQuote, String> {
+    serde_json::from_str(value).map_err(|_| "supply the cloud bandwidth quote as JSON".to_owned())
+}
+
+fn parse_gateway_option(
     value: &str,
 ) -> Result<ghostrack_client_api::website::GatewayOfferSelection, String> {
     use ghostrack_client_api::website::{GatewayBandwidthSelection, GatewayOfferSelection};
@@ -21712,6 +21735,7 @@ mod tests {
         let instance = InstanceView {
             host_uplink_mbit: None,
             gateway_bandwidth: None,
+            cloud_bandwidth: None,
             current_gateway_offer: None,
             delete_at: None,
             deletion_safety: None,
@@ -22480,6 +22504,7 @@ mod tests {
                     tags: None,
                     name: None,
                     lan_mesh_id: None,
+                    cloud_bandwidth: None,
                 },
                 expires_at: Utc::now() + chrono::Duration::minutes(10),
                 started_job_id: Some(job_id),
@@ -24468,6 +24493,7 @@ mod tests {
         addressed
             .network_prices
             .push(ghostrack_client_api::website::NetworkPriceView {
+                cloud_bandwidth_options: Vec::new(),
                 gateway_tier: Some(GatewayTier::SharedIp),
                 gateway_base_charge_microusd_per_month: 0,
                 combined_microusd_per_tib: 240_000,
@@ -24536,6 +24562,7 @@ mod tests {
         offering.balance_reservation_microusd = 1_000_000;
         offering.address_microusd_per_month = 0;
         offering.network_prices = vec![ghostrack_client_api::website::NetworkPriceView {
+            cloud_bandwidth_options: Vec::new(),
             gateway_tier: Some(GatewayTier::SharedIp),
             gateway_base_charge_microusd_per_month: 500_000,
             combined_microusd_per_tib: 10_000_000,
@@ -24571,7 +24598,7 @@ mod tests {
         let id = Uuid::nil();
         let output = json!({"request": {}, "approve_command": format!("ghost account approve {id} --yes"),
             "notice": approval_notice(&ghostrack_client_api::website::BrowserOperation::CreateFromBackup {
-                offering_id: "o".to_owned(), backup_id: id, gateway_tier: None, hostname: None, name: None, tags: None, lan_mesh_id: None }, true)});
+                offering_id: "o".to_owned(), backup_id: id, gateway_tier: None, hostname: None, name: None, tags: None, lan_mesh_id: None, cloud_bandwidth: None }, true)});
         let cli = Cli::try_parse_from(["ghost", "account", "approve", &id.to_string()]).unwrap();
         assert_eq!(
             render_result(&cli, &output, Terminal::plain()),
@@ -24656,6 +24683,7 @@ mod tests {
             tags: None,
             name: None,
             lan_mesh_id: None,
+            cloud_bandwidth: None,
         };
         let restore = BrowserOperation::RestoreBackup {
             instance_id: Uuid::nil(),

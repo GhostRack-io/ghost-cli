@@ -610,6 +610,9 @@ endpoints! {
     ChangeInstanceGatewayBandwidth { instance_id: Uuid } = user POST
         "/api/mut/v1/instances/{instance_id}/gateway-bandwidth"
         (crate::website::ChangeGatewayBandwidthRequest) => crate::website::GatewayBandwidthView;
+    ChangeInstanceCloudBandwidth { instance_id: Uuid } = user POST
+        "/api/mut/v1/instances/{instance_id}/cloud-bandwidth"
+        (crate::website::CloudBandwidthQuote) => crate::website::CloudBandwidthView;
     SetInstanceBandwidthLimit { instance_id: Uuid } = user POST
         "/api/mut/v1/instances/{instance_id}/bandwidth-limit"
         (SetInstanceBandwidthLimitRequest) => InstanceView;

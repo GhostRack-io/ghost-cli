@@ -549,6 +549,8 @@ pub enum BrowserOperation {
         /// capacity; any host of the offering when absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lan_mesh_id: Option<Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cloud_bandwidth: Option<CloudBandwidthQuote>,
     },
     /// Reinstall an instance with exactly this request (item 296).
     ReinstallInstance {
@@ -607,6 +609,8 @@ pub enum BrowserOperationInput {
         tags: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lan_mesh_id: Option<Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cloud_bandwidth: Option<CloudBandwidthQuote>,
     },
     ReinstallInstance {
         instance_id: Uuid,
@@ -652,6 +656,7 @@ impl From<BrowserOperationInput> for BrowserOperation {
                 name,
                 tags,
                 lan_mesh_id,
+                cloud_bandwidth,
             } => Self::CreateFromBackup {
                 offering_id,
                 backup_id,
@@ -660,6 +665,7 @@ impl From<BrowserOperationInput> for BrowserOperation {
                 name,
                 tags,
                 lan_mesh_id,
+                cloud_bandwidth,
             },
             BrowserOperationInput::ReinstallInstance {
                 instance_id,
@@ -2782,6 +2788,9 @@ pub struct OfferingHostStorage {
     /// in every offering; absent otherwise, and from older backends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_pool_id: Option<Uuid>,
+    /// Largest paid factor available for Dedicated IP and Shared IPv4, respectively.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_bandwidth_factors: Option<[u8; 2]>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -3427,6 +3436,8 @@ pub struct NetworkPriceView {
     /// choice. Absent from older backends.
     #[serde(default)]
     pub bandwidth: Option<BandwidthView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cloud_bandwidth_options: Vec<CloudBandwidthOffer>,
     /// What a rental or a gateway change onto this choice pays once, from
     /// the funded balance, beside the creation charge: the gateway setup
     /// fee of a Dedicated IPv4 or Dedicated gateway lease or of a cloud
@@ -3434,6 +3445,35 @@ pub struct NetworkPriceView {
     /// while it is off. Absent (0) from older backends.
     #[serde(default)]
     pub setup_fee_microusd: u64,
+}
+
+/// A cloud bandwidth purchase as quoted by the platform.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloudBandwidthQuote {
+    pub factor: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_mbit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_microusd_per_month: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CloudBandwidthOffer {
+    pub factor: u8,
+    pub limit_mbit: u32,
+    pub extra_microusd_per_month: u64,
+    pub extra_reservation_microusd: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CloudBandwidthView {
+    pub factor: u8,
+    pub limit_mbit: Option<u32>,
+    pub extra_microusd_per_month: u64,
+    pub host_limited: bool,
+    pub pending_factor: Option<u8>,
+    pub options: Vec<CloudBandwidthOffer>,
 }
 
 /// An instance's bandwidth limit, each direction.
@@ -3636,6 +3676,8 @@ pub struct CreateInstanceRequest {
     pub snapshot_reserve_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_option: Option<GatewayOfferSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_bandwidth: Option<CloudBandwidthQuote>,
     /// Start with the firewall enabled ([`InstanceView::firewall`]): every
     /// public port but the one to SSH is closed from the first forward
     /// written. Shared IP alone. Sent only when true, since a backend
@@ -5161,6 +5203,8 @@ pub struct InstanceView {
     pub bandwidth: Option<BandwidthView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_bandwidth: Option<GatewayBandwidthView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_bandwidth: Option<CloudBandwidthView>,
     /// Whether the instance may send mail straight to other mail servers
     /// (TCP port 25) and submit it at a mail service (465 and 587). It may
     /// not unless the operator lifted the block for the account on its
@@ -6317,6 +6361,9 @@ pub struct InstancePrices {
     /// rest is the provider's. Absent from older backends, and left out while 0.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub platform_fixed_price_microusd_per_month: u64,
+    /// Of the base and full prices, the platform's cloud bandwidth surcharge.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cloud_bandwidth_microusd_per_month: u64,
     /// The factor, in basis points, `provider_network_microusd_per_tib` carries: a cloud VM's with
     /// a shared IP pays its host's published rate times it, rounded up. Absent from older backends,
     /// and left out while 10 000 (the rate as published).
