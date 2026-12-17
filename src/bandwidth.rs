@@ -57,13 +57,13 @@ pub(crate) async fn execute(
 ) -> Result<Value> {
     let instance_id = resolve_instance(api, reference, InstanceUse::Change).await?;
     let instance: InstanceView = api.read(&GetInstance { instance_id }, "").await?;
-    let mode = instance.host_mode.or_else(|| {
+    let mode = instance.host_mode.or(
         match (&instance.cloud_bandwidth, &instance.gateway_bandwidth) {
             (Some(_), None) => Some(HostMode::CloudRouted),
             (None, Some(_)) => Some(HostMode::HomeGateway),
             _ => None,
-        }
-    });
+        },
+    );
     match mode {
         Some(HostMode::CloudRouted) => {
             let view = instance
