@@ -793,8 +793,11 @@ pub(crate) async fn execute(
         } => {
             let connection_id = resolve(api, connection, true).await?;
             let view: VpnConnectionView = api.read(&GetVpnConnection { connection_id }, "").await?;
-            let request =
-                crate::gateway_bandwidth_request(view.gateway_bandwidth.as_ref(), speed, *yes)?;
+            let request = crate::bandwidth::gateway_bandwidth_request(
+                view.gateway_bandwidth.as_ref(),
+                speed,
+                *yes,
+            )?;
             to_value(
                 api.write_retryable(
                     &ghostrack_client_api::api::ChangeVpnGatewayBandwidth { connection_id },

@@ -6,6 +6,7 @@
 
 mod api;
 mod backup_file;
+mod bandwidth;
 mod builder;
 mod dispatch;
 pub use builder::run_builder_connect;
@@ -1939,13 +1940,13 @@ enum InstanceCommand {
     /// The name follows the rules of a hostname. Only the platform shows it:
     /// the guest and its hostname stay as they are, so no job runs.
     Rename(RenameArgs),
-    /// Lower an instance's bandwidth limit below its size's, or restore it.
+    /// Set or clear an instance's custom bandwidth limit.
     ///
-    /// The limit applies while the instance runs. It never raises the
-    /// instance's own limit, which `ghost instance get` lists as
-    /// `bandwidth`; a number above it is refused. `--clear` restores the
-    /// instance's own limit.
-    Bandwidth(BandwidthArgs),
+    /// The custom limit can lower the speed of the instance's current tier.
+    /// Give `--clear` to restore the full speed of that tier. To change tiers,
+    /// use `ghost instance set-bandwidth`.
+    #[command(alias = "bandwidth")]
+    BandwidthLimit(BandwidthArgs),
     /// Add tags to an instance, or remove some: your own labels to group
     /// and filter instances by (`ghost instance list --tag`).
     ///
@@ -1995,6 +1996,25 @@ enum InstanceCommand {
     /// alias of `gateway --location`, with its charge (the instance creation charge). The
     /// locations are the offering's `gateway_locations`.
     GatewayLocation(GatewayLocationArgs),
+    /// Change an instance's purchased bandwidth.
+    ///
+    /// Cloud instances accept 1x (included), 2x, 5x or 10x. Cloud instances
+    /// and home instances on an assigned shared gateway also accept an exact
+    /// offered speed in whole Mbit/s, such as 50M or 100M. Give --yes to
+    /// accept the quoted price and apply the change. An existing custom
+    /// limit set with `ghost instance bandwidth-limit` still applies.
+    SetBandwidth {
+        /// Instance ID or name, from `ghost instance list`.
+        #[arg(value_name = "INSTANCE", value_parser = parse_instance_reference)]
+        instance_id: InstanceReference,
+        /// Cloud multiplier or exact speed with an M suffix.
+        bandwidth: bandwidth::BandwidthSelection,
+        /// Accept the quoted price.
+        #[arg(long)]
+        yes: bool,
+        #[command(flatten)]
+        mutation: IdempotencyArgs,
+    },
     /// Change the purchased bandwidth on a shared home gateway.
     GatewayBandwidth {
         /// Instance ID or name, from `ghost instance list`.
@@ -11373,7 +11393,7 @@ async fn execute_instance(
             }
             to_value(instance)
         }
-        InstanceCommand::Bandwidth(args) => {
+        InstanceCommand::BandwidthLimit(args) => {
             let instance_id = resolve_instance(api, &args.instance_id, InstanceUse::Change).await?;
             let instance: InstanceView = api
                 .write_retryable(
@@ -11608,6 +11628,12 @@ async fn execute_instance(
                 .await?;
             mutation_result(api, accepted, &args.mutation, show_progress).await
         }
+        InstanceCommand::SetBandwidth {
+            instance_id,
+            bandwidth,
+            yes,
+            mutation,
+        } => bandwidth::execute(api, instance_id, *bandwidth, *yes, mutation).await,
         InstanceCommand::GatewayBandwidth {
             instance_id,
             speed,
@@ -11616,8 +11642,11 @@ async fn execute_instance(
         } => {
             let id = resolve_instance(api, instance_id, InstanceUse::Change).await?;
             let instance: InstanceView = api.read(&GetInstance { instance_id: id }, "").await?;
-            let request =
-                gateway_bandwidth_request(instance.gateway_bandwidth.as_ref(), speed, *yes)?;
+            let request = bandwidth::gateway_bandwidth_request(
+                instance.gateway_bandwidth.as_ref(),
+                speed,
+                *yes,
+            )?;
             to_value(
                 api.write_retryable(
                     &ghostrack_client_api::api::ChangeInstanceGatewayBandwidth { instance_id: id },
@@ -14238,38 +14267,6 @@ fn offering_gateway_selection(
             gateway_selection(&place.gateway_options, tier, speed)
                 .map(|option| (place.location.clone(), option))
         })
-}
-
-pub(crate) fn gateway_bandwidth_request(
-    view: Option<&ghostrack_client_api::website::GatewayBandwidthView>,
-    speed: &str,
-    yes: bool,
-) -> Result<ghostrack_client_api::website::ChangeGatewayBandwidthRequest> {
-    let speed = if speed == "base" {
-        None
-    } else {
-        Some(speed.parse::<u32>()?)
-    };
-    let option = view
-        .and_then(|view| {
-            view.options
-                .iter()
-                .find(|option| option.bandwidth_mbit == speed && option.room)
-        })
-        .ok_or_else(|| anyhow::anyhow!("this bandwidth option is unavailable"))?;
-    if !yes {
-        bail!(
-            "{} Mbit/s costs {} per month for the gateway. Give --yes to accept.",
-            option.limit_mbit,
-            pretty::dollars(option.total_base_microusd_per_month)
-        );
-    }
-    Ok(
-        ghostrack_client_api::website::ChangeGatewayBandwidthRequest {
-            bandwidth_mbit: speed,
-            total_base_microusd_per_month: option.total_base_microusd_per_month,
-        },
-    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -22837,7 +22834,7 @@ mod tests {
     }
 
     /// A test account's command line against a canned server.
-    fn account_command(url: &str, seed: &Path, arguments: &[&str]) -> Cli {
+    pub(super) fn account_command(url: &str, seed: &Path, arguments: &[&str]) -> Cli {
         let mut line = vec![
             "ghost",
             "--api-url",
@@ -25249,7 +25246,7 @@ mod tests {
         assert_eq!(body, json!({"name": "shop"}));
     }
 
-    /// `ghost instance bandwidth` takes a limit or `--clear`, never both or
+    /// `ghost instance bandwidth-limit` takes a limit or `--clear`, never both or
     /// neither, and sends the limit or null.
     #[tokio::test]
     async fn an_instances_bandwidth_limit_is_set_or_cleared() {
@@ -25263,10 +25260,23 @@ mod tests {
             (vec!["100001"], false),
             (vec!["fast"], false),
         ] {
-            let mut line = vec!["ghost", "instance", "bandwidth", &instance];
+            let mut line = vec!["ghost", "instance", "bandwidth-limit", &instance];
             line.extend(&args);
             assert_eq!(Cli::try_parse_from(&line).is_ok(), valid, "{args:?}");
         }
+        let help = Cli::try_parse_from(["ghost", "instance", "--help"])
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            help.split_whitespace()
+                .any(|word| word == "bandwidth-limit")
+        );
+        assert!(
+            !help
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some("bandwidth"))
+        );
         let directory = tempfile::tempdir().unwrap();
         let seed = directory.path().join("account.seed");
         keys::generate_seed(&seed).unwrap();
@@ -25281,7 +25291,7 @@ mod tests {
             canned_server(vec![(200, answer.to_string()), (200, answer.to_string())]).await;
         for (args, sent) in [
             (
-                vec!["instance", "bandwidth", &instance, "40"],
+                vec!["instance", "bandwidth-limit", &instance, "40"],
                 json!({"limit_mbit": 40}),
             ),
             (
