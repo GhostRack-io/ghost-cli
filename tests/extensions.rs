@@ -16,6 +16,13 @@ fn fixture() -> &'static Path {
 use std::io::{Read,Write};
 fn main() {
  let mode=std::env::var("TEST_HELPER_MODE").unwrap_or_default();
+ if mode == "copy" {
+     let mut paths = std::env::args_os().skip(1);
+     let source = paths.next().unwrap();
+     let destination = paths.next().unwrap();
+     std::fs::copy(source, destination).unwrap();
+     return;
+ }
  if mode=="streams" { let mut input=Vec::new(); std::io::stdin().read_to_end(&mut input).unwrap(); std::io::stdout().write_all(&input).unwrap(); eprint!("helper stderr"); }
  else if mode=="cwd" { std::io::stdout().write_all(&std::fs::read("cwd-marker").unwrap()).unwrap(); }
  else if mode=="signal" { #[cfg(unix)] { std::process::Command::new("/bin/kill").args(["-TERM",&std::process::id().to_string()]).status().unwrap(); } }
@@ -35,6 +42,19 @@ fn helper_name() -> &'static str {
         "ghost-example"
     }
 }
+
+fn copy_executable(source: impl AsRef<Path>, destination: impl AsRef<Path>) {
+    // Keep the writable file descriptor out of the test process so that a
+    // concurrent fork cannot inherit it and block exec with ETXTBSY.
+    let status = Command::new(fixture())
+        .env("TEST_HELPER_MODE", "copy")
+        .arg(source.as_ref())
+        .arg(destination.as_ref())
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
 struct Sandbox {
     directory: tempfile::TempDir,
     binary: PathBuf,
@@ -45,11 +65,11 @@ impl Sandbox {
         let binary = directory
             .path()
             .join(if cfg!(windows) { "ghost.exe" } else { "ghost" });
-        fs::copy(env!("CARGO_BIN_EXE_ghost"), &binary).unwrap();
+        copy_executable(env!("CARGO_BIN_EXE_ghost"), &binary);
         Self { directory, binary }
     }
     fn helper(&self) {
-        fs::copy(fixture(), self.directory.path().join(helper_name())).unwrap();
+        copy_executable(fixture(), self.directory.path().join(helper_name()));
     }
     fn command(&self) -> Command {
         let mut command = Command::new(&self.binary);
@@ -213,7 +233,7 @@ fn ordinary_parser_still_handles_early_exits_and_root_errors() {
 fn sibling_precedes_path_and_path_fallback_is_explicit() {
     let sandbox = Sandbox::new();
     let elsewhere = tempfile::tempdir().unwrap();
-    fs::copy(fixture(), elsewhere.path().join(helper_name())).unwrap();
+    copy_executable(fixture(), elsewhere.path().join(helper_name()));
     let output = sandbox
         .command()
         .env("PATH", elsewhere.path())
@@ -271,11 +291,10 @@ fn streams_environment_and_exit_status_are_inherited() {
 #[test]
 fn recursion_is_rejected_for_self_and_copies_without_global_env_changes() {
     let sandbox = Sandbox::new();
-    fs::copy(
+    copy_executable(
         &sandbox.binary,
         sandbox.directory.path().join(helper_name()),
-    )
-    .unwrap();
+    );
     let output = sandbox.run(&["example", "example", "example"]);
     assert_eq!(output.status.code(), Some(126));
     assert!(
@@ -371,7 +390,7 @@ fn root_separators_follow_the_ordinary_parser() {
 fn empty_windows_path_does_not_implicitly_search_working_directory() {
     let sandbox = Sandbox::new();
     let working = tempfile::tempdir().unwrap();
-    fs::copy(fixture(), working.path().join(helper_name())).unwrap();
+    copy_executable(fixture(), working.path().join(helper_name()));
     for path in ["", ";;"] {
         let output = sandbox
             .command()
@@ -408,7 +427,7 @@ fn customer_commands_and_nested_aliases_cannot_be_shadowed() {
         } else {
             format!("ghost-{name}")
         };
-        fs::copy(fixture(), sandbox.directory.path().join(executable)).unwrap();
+        copy_executable(fixture(), sandbox.directory.path().join(executable));
     }
     for args in [
         vec!["catalog", "--help"],
