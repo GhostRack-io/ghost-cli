@@ -1170,14 +1170,19 @@ pub(crate) fn binary_size(bytes: u64) -> String {
 
 /// Whether a byte count named `key` is billed traffic: an instance's
 /// `network_ingress_bytes` and `network_egress_bytes`, the mesh's
-/// `sent_bytes` and `received_bytes` (also `wan_` and `lan_`), and a VPN's
-/// `in_bytes`, `out_bytes` and `traffic_month_bytes`.
+/// `sent_bytes` and `received_bytes` (also `wan_` and `lan_`), a gateway's
+/// `arrived_bytes`, `delivered_bytes` and `dropped_bytes` (`ghost instance
+/// gateway-traffic`), and a VPN's `in_bytes`, `out_bytes` and
+/// `traffic_month_bytes`.
 fn is_traffic_key(key: &str) -> bool {
     [
         "ingress_bytes",
         "egress_bytes",
         "sent_bytes",
         "received_bytes",
+        "arrived_bytes",
+        "delivered_bytes",
+        "dropped_bytes",
         "traffic_month_bytes",
     ]
     .iter()
@@ -1833,6 +1838,11 @@ mod tests {
         assert_eq!(number("sent_bytes", json!(1_500)), "1.5 kB");
         assert_eq!(number("wan_received_bytes", json!(999)), "999 B");
         assert_eq!(number("out_bytes", json!(2_000_000)), "2 MB");
+        // A gateway's counters of the same traffic (`ghost instance
+        // gateway-traffic`).
+        assert_eq!(number("arrived_bytes", json!(2_811_183_104_u64)), "2.8 GB");
+        assert_eq!(number("delivered_bytes", json!(1_u64 << 30)), "1.1 GB");
+        assert_eq!(number("dropped_bytes", json!(104_857_600)), "104.9 MB");
         assert_eq!(number("disk_read_bytes", json!(1_u64 << 40)), "1 TiB");
         assert_eq!(number("cpu_time_ns", json!(12_345_678_901_u64)), "12.35 s");
         assert_eq!(number("cpu_time_ns", json!(0)), "0.00 s");
