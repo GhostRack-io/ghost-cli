@@ -124,7 +124,7 @@ pub(crate) enum VpnCommand {
         /// Destination location key, from `ghost vpn catalog`.
         location: String,
         /// Exact gateway prices in USD, from the VPN catalog. Use `BASE/m,TRAFFIC/T`
-        /// for base per month and traffic per TiB. Append `,SPEEDM@TOTAL` for a paid
+        /// for base per month and traffic per TB. Append `,SPEEDM@TOTAL` for a paid
         /// speed in Mbit/s and its total charge in USD per month. With the base speed,
         /// optional `@TOTAL` after `TRAFFIC/T` must equal BASE.
         #[arg(long, value_parser = crate::parse_gateway_option)]
@@ -198,7 +198,7 @@ pub(crate) struct CreateArgs {
     #[arg(long, value_name = "CODE")]
     location: String,
     /// Exact gateway prices in USD, from the VPN catalog. Use `BASE/m,TRAFFIC/T`
-    /// for base per month and traffic per TiB. Append `,SPEEDM@TOTAL` for a paid
+    /// for base per month and traffic per TB. Append `,SPEEDM@TOTAL` for a paid
     /// speed in Mbit/s and its total charge in USD per month. With the base speed,
     /// optional `@TOTAL` after `TRAFFIC/T` must equal BASE.
     #[arg(long, value_parser = crate::parse_gateway_option)]
@@ -767,7 +767,7 @@ pub(crate) async fn execute(
                         paid.total_base_microusd_per_month
                     });
                 bail!(
-                    "Moving the gateway changes the address. The gateway costs {} per month and {} per TiB. Confirm with\n--yes{}",
+                    "Moving the gateway changes the address. The gateway costs {} per month and {} per TB. Confirm with\n--yes{}",
                     crate::pretty::dollars(base),
                     crate::pretty::dollars(option.traffic_microusd_per_tib),
                     crate::gateway_option_arg(Some(option)),
@@ -1327,7 +1327,7 @@ fn catalog_text(catalog: &VpnCatalogView, terminal: Terminal) -> String {
                     "tier": gateway_tier_words(offer.tier),
                     "room": if offer.room { "yes" } else { "at capacity" },
                     "a_month": offer.base_microusd_per_month.map(pretty::dollars),
-                    "a_tib": offer.traffic_microusd_per_tib.map(pretty::dollars),
+                    "a_tb": offer.traffic_microusd_per_tib.map(pretty::dollars),
                     "incoming_ports": offer.incoming_ports,
                 })
             })
@@ -1340,7 +1340,7 @@ fn catalog_text(catalog: &VpnCatalogView, terminal: Terminal) -> String {
             "tier",
             "room",
             "a_month",
-            "a_tib",
+            "a_tb",
             "incoming_ports",
         ],
         &rows,
@@ -1476,7 +1476,7 @@ fn record(view: &VpnConnectionView) -> Map<String, Value> {
         json!(view.base_microusd_per_month.map(pretty::dollars)),
     );
     put(
-        "a_tib",
+        "a_tb",
         json!(view.traffic_microusd_per_tib.map(pretty::dollars)),
     );
     put(
@@ -1524,7 +1524,7 @@ fn key_state(view: &VpnConnectionView) -> Option<String> {
 fn price_component_words(component: &str) -> String {
     match component {
         "gateway_base" => "a month".to_owned(),
-        "gateway_traffic" => "a TiB".to_owned(),
+        "gateway_traffic" => "a TB".to_owned(),
         "tracked" => "connections a month".to_owned(),
         other => escape_control(other).into_owned(),
     }

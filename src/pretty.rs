@@ -17,6 +17,7 @@ use std::{fmt::Write as _, io::IsTerminal};
 
 use chrono::{DateTime, Utc};
 use ghostrack_client_api::hypervisor::{CpuTier, drive_capacity_parts, size_cpu_text};
+use ghostrack_client_api::website::traffic_bytes_parts;
 use serde::Deserialize as _;
 use serde_json::{Map, Number, Value};
 
@@ -961,6 +962,11 @@ fn number_text(key: Option<&str>, number: &Number) -> String {
         if key.ends_with("_byte_seconds") {
             return format!("{}-hours", scaled(wide / 3_600, 1024, &BINARY_UNITS));
         }
+        // Billed traffic in decimal units, as it is priced per TB (item
+        // 461); sizes stay binary.
+        if is_traffic_key(key) {
+            return traffic_amount(value);
+        }
         if key.ends_with("_bytes") {
             return scaled(wide, 1024, &BINARY_UNITS);
         }
@@ -1162,6 +1168,29 @@ pub(crate) fn binary_size(bytes: u64) -> String {
     scaled(u128::from(bytes), 1024, &BINARY_UNITS)
 }
 
+/// Whether a byte count named `key` is billed traffic: an instance's
+/// `network_ingress_bytes` and `network_egress_bytes`, the mesh's
+/// `sent_bytes` and `received_bytes` (also `wan_` and `lan_`), and a VPN's
+/// `in_bytes`, `out_bytes` and `traffic_month_bytes`.
+fn is_traffic_key(key: &str) -> bool {
+    [
+        "ingress_bytes",
+        "egress_bytes",
+        "sent_bytes",
+        "received_bytes",
+        "traffic_month_bytes",
+    ]
+    .iter()
+    .any(|suffix| key.ends_with(suffix))
+        || matches!(key, "in_bytes" | "out_bytes")
+}
+
+/// An amount of traffic in the largest decimal unit it fills: `5.5 GB`.
+pub(crate) fn traffic_amount(bytes: u64) -> String {
+    let (number, unit) = traffic_bytes_parts(bytes);
+    format!("{number} {unit}")
+}
+
 /// A drive capacity in the units used on the drive's spec sheet.
 pub(crate) fn drive_capacity(bytes: u64) -> String {
     let (number, unit) = drive_capacity_parts(bytes);
@@ -1175,7 +1204,8 @@ fn unit_words(unit: &str) -> String {
             "kib" => "KiB",
             "mib" => "MiB",
             "gib" => "GiB",
-            "tib" => "TiB",
+            // The `_per_tib` price names mean per TB since item 461.
+            "tib" => "TB",
             "vcpu" => "vCPU",
             "mmx" => "MMX",
             other => other,
@@ -1269,7 +1299,7 @@ mod exact_dollars_tests {
         );
         assert_eq!(
             money("traffic_microusd_per_tib", 21_500).as_deref(),
-            Some("$0.02 per TiB")
+            Some("$0.02 per TB")
         );
         assert_eq!(
             money("microusd_per_month", 2_295_000).as_deref(),
@@ -1790,6 +1820,20 @@ mod tests {
             number("network_ingress_bytes_per_second", json!(17_116)),
             "136.9 kbit/s"
         );
+        // Billed traffic is decimal, as it is priced per TB (item 461);
+        // a size stays binary.
+        assert_eq!(
+            number("network_egress_bytes", json!(5_500_000_000_u64)),
+            "5.5 GB"
+        );
+        assert_eq!(
+            number("network_ingress_bytes", json!(1_u64 << 40)),
+            "1.1 TB"
+        );
+        assert_eq!(number("sent_bytes", json!(1_500)), "1.5 kB");
+        assert_eq!(number("wan_received_bytes", json!(999)), "999 B");
+        assert_eq!(number("out_bytes", json!(2_000_000)), "2 MB");
+        assert_eq!(number("disk_read_bytes", json!(1_u64 << 40)), "1 TiB");
         assert_eq!(number("cpu_time_ns", json!(12_345_678_901_u64)), "12.35 s");
         assert_eq!(number("cpu_time_ns", json!(0)), "0.00 s");
         assert_eq!(number("cpu_time_ns", json!(3_725_000_000_000_u64)), "1h 2m");
@@ -1822,7 +1866,7 @@ mod tests {
         assert_eq!(number("usage_microusd", json!(1)), "$0.00");
         assert_eq!(
             number("network_microusd_per_tib", json!(10_240_000)),
-            "$10.24 per TiB"
+            "$10.24 per TB"
         );
         assert_eq!(number("cpu_cores", json!(4)), "4");
         assert_eq!(number("load_average", json!(0.25)), "0.25");

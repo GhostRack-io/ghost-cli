@@ -1361,7 +1361,7 @@ pub struct OfferingFilters {
     /// Minimum bandwidth limit for the selected address, in Mbit/s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimum_bandwidth_mbit: Option<u64>,
-    /// Maximum traffic price for the selected address, in micro-USD per TiB.
+    /// Maximum traffic price for the selected address, in micro-USD per TB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maximum_traffic_microusd_per_tib: Option<u64>,
     /// Only offerings of this CPU model ([`OfferingView::cpu_model`]),
@@ -3179,7 +3179,7 @@ impl OfferingView {
         })
     }
 
-    /// The traffic price per TiB with the address `choice` names, as
+    /// The traffic price per TB with the address `choice` names, as
     /// [`Self::default_traffic_microusd_per_tib`] for the dedicated one
     /// (and for any); the shared IP's is its own entry's, and the shared
     /// reference's that entry's where the offering has one, else the
@@ -3286,7 +3286,7 @@ impl OfferingView {
             .saturating_add(self.address_microusd_per_month)
     }
 
-    /// The provider's own traffic rate per TiB of a home offering, which a
+    /// The provider's own traffic rate per TB of a home offering, which a
     /// shared gateway location's rate is added to: the Dedicated IPv4
     /// tier's combined rate less the rate of the location it was priced
     /// at (the preselected one, else the first with room for shared
@@ -3314,7 +3314,7 @@ impl OfferingView {
         }
     }
 
-    /// The traffic price per TiB a list shows: a cloud offering's own
+    /// The traffic price per TB a list shows: a cloud offering's own
     /// (its price without a gateway tier, else its first), a home
     /// offering's through the gateway it takes without a choice
     /// ([`Self::default_gateway`]), as its listed price does; none when it
@@ -3466,6 +3466,7 @@ pub struct CpuBenchmarkView {
 pub struct NetworkPriceView {
     pub gateway_tier: Option<GatewayTier>,
     pub gateway_base_charge_microusd_per_month: u64,
+    /// Per TB (10^12 bytes); the `_per_tib` name predates item 461.
     pub combined_microusd_per_tib: u64,
     /// The bandwidth limit of an instance of the offering's size with this
     /// choice. Absent from older backends.
@@ -4620,7 +4621,7 @@ pub struct InstanceAddressChangeView {
     pub setup_fee_microusd: u64,
     /// The monthly price of the Dedicated IP the instance would pay; 0 for a change down.
     pub address_microusd_per_month: u64,
-    /// The traffic rate per TiB the instance would pay after the change: the provider's rate
+    /// The traffic rate per TB the instance would pay after the change: the provider's rate
     /// times the new side's factor, rounded up.
     pub combined_microusd_per_tib: u64,
     /// For a change down, the incoming ports a slice of the host's Shared IP has.
@@ -6157,7 +6158,7 @@ pub struct HostPricingValues {
     /// rounded down to a micro-USD, so it grows with the host's capacity.
     /// Each rental earns its size's share.
     pub base_host_earnings_microusd_per_month: u64,
-    /// Earned per TiB of a rental's traffic, in and out; 0 on a home host,
+    /// Earned per TB of a rental's traffic, in and out; 0 on a home host,
     /// whose renters pay their gateway for traffic.
     pub network_earnings_microusd_per_tib: u64,
     pub sla_target_basis_points: u32,
@@ -6185,7 +6186,7 @@ pub struct HostPricingInput {
     pub compute_earnings: Option<ComputeEarningsInput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_host_earnings_microusd_per_month: Option<u64>,
-    /// Earned per TiB of a rental's traffic, in and out; 0 on a home host.
+    /// Earned per TB of a rental's traffic, in and out; 0 on a home host.
     pub network_earnings_microusd_per_tib: u64,
     pub sla_target_basis_points: u32,
     /// Earned per rental and 30-day month for a cloud rental's address of
@@ -6254,7 +6255,7 @@ const fn compute_form(
     }
 }
 
-/// A host's terms (item 257): what it earns per TiB of a rental's
+/// A host's terms (item 257): what it earns per TB of a rental's
 /// traffic (0 on a home host), its SLA target and, left out to keep
 /// them, its address earnings (0 on a home host). They reach every
 /// rental of the host.
@@ -6377,7 +6378,7 @@ pub struct RentalEarningsView {
     /// Earned per 30-day month at full CPU use; between the two in
     /// proportion to the CPU it uses.
     pub full_utilization_microusd_per_month: u64,
-    /// Earned per TiB of its traffic, in and out; 0 on a home host.
+    /// Earned per TB of its traffic, in and out; 0 on a home host.
     pub network_microusd_per_tib: u64,
     /// Earned per 30-day month for its address of its own (a cloud
     /// rental's). Absent from older backends.
@@ -9057,7 +9058,7 @@ pub struct PlatformPricingView {
     pub mesh: MeshPricesView,
 }
 
-/// What a home instance pays per TiB it sends over the host mesh, to the platform over an internet
+/// What a home instance pays per TB it sends over the host mesh, to the platform over an internet
 /// link (WAN mesh) and to its host's provider over a LAN link (LAN mesh); what it receives is free,
 /// and so is what a cloud instance sends it beyond its own traffic price.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -9218,7 +9219,7 @@ pub struct InstanceMeshView {
     pub day_started_at: DateTime<Utc>,
     #[serde(default)]
     pub quarter_started_at: Option<DateTime<Utc>>,
-    /// The prices of what it sends, per TiB: over an internet link and over
+    /// The prices of what it sends, per TB: over an internet link and over
     /// a LAN link (a home instance's; a cloud instance's is its own traffic
     /// price).
     pub prices: MeshPricesView,
@@ -9245,7 +9246,7 @@ pub struct LanMeshView {
     /// The location codes of those hosts, sorted.
     #[serde(default)]
     pub locations: Vec<String>,
-    /// What traffic between instances in it costs per TiB sent, now.
+    /// What traffic between instances in it costs per TB sent, now.
     #[serde(default)]
     pub lan_mesh_microusd_per_tib: u64,
 }
@@ -9396,6 +9397,49 @@ pub fn backup_byte_charge(bytes: u64, price_microusd_per_gib: u64) -> Option<(u6
     let mebibytes = bytes.div_ceil(BACKUP_BILLING_UNIT_BYTES);
     let numerator = mebibytes.checked_mul(price_microusd_per_gib)?;
     Some((mebibytes, numerator.div_ceil(1024)))
+}
+
+/// The bytes a traffic price is for: a TB of 10^12 bytes (item 461). The
+/// price fields keep their older `_per_tib` names, but every one of them is
+/// a price per TB.
+pub const TRAFFIC_PRICE_UNIT_BYTES: u64 = 1_000_000_000_000;
+
+/// What `bytes` of traffic cost at `price_microusd_per_tib` micro-USD per TB
+/// ([`TRAFFIC_PRICE_UNIT_BYTES`]), rounded down and capped at `u64::MAX`.
+#[must_use]
+pub fn traffic_charge(bytes: u64, price_microusd_per_tib: u64) -> u64 {
+    let charge = u128::from(bytes) * u128::from(price_microusd_per_tib)
+        / u128::from(TRAFFIC_PRICE_UNIT_BYTES);
+    u64::try_from(charge).unwrap_or(u64::MAX)
+}
+
+/// The decimal units of [`traffic_bytes_parts`], by their power of 1000.
+pub const TRAFFIC_BYTE_UNITS: [&str; 6] = ["B", "kB", "MB", "GB", "TB", "PB"];
+
+/// An amount of traffic in the largest decimal unit it fills, to at most a
+/// tenth, as billing screens show it: `("1.5", "TB")`, `("512", "B")`. As
+/// for binary sizes, the unit is chosen before rounding, so 999,999 bytes
+/// are `1000 kB`. Sizes of disks, memory and backups stay binary.
+#[must_use]
+pub fn traffic_bytes_parts(bytes: impl Into<u128>) -> (String, &'static str) {
+    let value: u128 = bytes.into();
+    let mut unit = 1_u128;
+    let mut index = 0;
+    while index + 1 < TRAFFIC_BYTE_UNITS.len() && value >= unit * 1000 {
+        unit *= 1000;
+        index += 1;
+    }
+    if index == 0 {
+        return (value.to_string(), TRAFFIC_BYTE_UNITS[0]);
+    }
+    // Whole units and the rounded tenths apart, so no count overflows.
+    let tenths = (value % unit * 10 + unit / 2) / unit;
+    let whole = value / unit + tenths / 10;
+    let number = match tenths % 10 {
+        0 => whole.to_string(),
+        tenth => format!("{whole}.{tenth}"),
+    };
+    (number, TRAFFIC_BYTE_UNITS[index])
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -10234,7 +10278,7 @@ pub struct VpnPortForwardChange {
 /// after its 90-day notice.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct VpnPriceChangeView {
-    /// `gateway_base` (a month), `gateway_traffic` (a TiB) or `tracked`
+    /// `gateway_base` (a month), `gateway_traffic` (a TB) or `tracked`
     /// (a month).
     pub component: String,
     pub microusd: u64,
@@ -10870,6 +10914,46 @@ pub struct ImageRefreshRunRecordedView {
 
 #[cfg(test)]
 mod tests {
+    use super::{TRAFFIC_PRICE_UNIT_BYTES, traffic_bytes_parts, traffic_charge};
+
+    #[test]
+    fn traffic_is_charged_per_tb_rounded_down() {
+        assert_eq!(traffic_charge(TRAFFIC_PRICE_UNIT_BYTES, 500_000), 500_000);
+        assert_eq!(traffic_charge(TRAFFIC_PRICE_UNIT_BYTES, 1), 1);
+        assert_eq!(traffic_charge(TRAFFIC_PRICE_UNIT_BYTES - 1, 1), 0);
+        assert_eq!(traffic_charge(1 << 40, 500_000), 549_755);
+        assert_eq!(traffic_charge(0, u64::MAX), 0);
+        assert_eq!(traffic_charge(u64::MAX, u64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn traffic_amounts_use_decimal_units() {
+        for (bytes, number, unit) in [
+            (0, "0", "B"),
+            (999, "999", "B"),
+            (1_000, "1", "kB"),
+            (1_500, "1.5", "kB"),
+            (999_949, "999.9", "kB"),
+            (999_999, "1000", "kB"),
+            (2_000_000, "2", "MB"),
+            (5_550_000_000, "5.6", "GB"),
+            (1 << 40, "1.1", "TB"),
+            (3_000_000_000_000_000, "3", "PB"),
+            (u64::MAX, "18446.7", "PB"),
+        ] {
+            let bytes: u64 = bytes;
+            assert_eq!(
+                traffic_bytes_parts(bytes),
+                (number.to_owned(), unit),
+                "{bytes}"
+            );
+            assert_eq!(
+                traffic_bytes_parts(u128::from(bytes)),
+                (number.to_owned(), unit)
+            );
+        }
+    }
+
     #[test]
     fn provider_website_patch_can_keep_clear_or_set_the_url() {
         use serde_json::json;

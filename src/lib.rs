@@ -2156,7 +2156,7 @@ struct CreateInstanceArgs {
     #[arg(long)]
     gateway_location: Option<String>,
     /// Exact gateway prices in USD, from the offering. Use `BASE/m,TRAFFIC/T`
-    /// for base per month and traffic per TiB. Append `,SPEEDM@TOTAL` for a paid
+    /// for base per month and traffic per TB. Append `,SPEEDM@TOTAL` for a paid
     /// speed in Mbit/s and its total charge in USD per month. With the base speed,
     /// optional `@TOTAL` after `TRAFFIC/T` must equal BASE.
     #[arg(long, value_parser = parse_gateway_option)]
@@ -3181,7 +3181,7 @@ struct GatewayArgs {
     #[arg(long)]
     location: Option<String>,
     /// Exact gateway prices in USD. Use `BASE/m,TRAFFIC/T` for base per month
-    /// and traffic per TiB. Append `,SPEEDM@TOTAL` for a paid speed in Mbit/s
+    /// and traffic per TB. Append `,SPEEDM@TOTAL` for a paid speed in Mbit/s
     /// and its total charge in USD per month. With the base speed, optional
     /// `@TOTAL` after `TRAFFIC/T` must equal BASE.
     #[arg(long, value_parser = parse_gateway_option)]
@@ -3202,7 +3202,7 @@ struct GatewayLocationArgs {
     /// The location, from the offering's `gateway_locations`.
     location: String,
     /// Exact gateway prices in USD. Use `BASE/m,TRAFFIC/T` for base per month
-    /// and traffic per TiB. Append `,SPEEDM@TOTAL` for a paid speed in Mbit/s
+    /// and traffic per TB. Append `,SPEEDM@TOTAL` for a paid speed in Mbit/s
     /// and its total charge in USD per month. With the base speed, optional
     /// `@TOTAL` after `TRAFFIC/T` must equal BASE.
     #[arg(long, value_parser = parse_gateway_option)]
@@ -5696,7 +5696,7 @@ impl Summary {
                         // through its default gateway, with no "from".
                         "network": offering
                             .traffic_for(ip)
-                            .map(|traffic| format!("{}/TiB", pretty::dollars(traffic))),
+                            .map(|traffic| format!("{}/TB", pretty::dollars(traffic))),
                         // The limit with that address, as the website shows
                         // it beside the traffic price.
                         "bandwidth": offering.bandwidth_for(ip).map(bandwidth_text),
@@ -5963,7 +5963,7 @@ impl Summary {
                     "ram": installed_memory(host),
                     "disk": installed_storage(host),
                     "sla": values.map(|values| sla_text(values.sla_target_basis_points)),
-                    "traffic_per_tib": values
+                    "traffic_per_tb": values
                         .map(|values| values.network_earnings_microusd_per_tib)
                         .filter(|&earnings| earnings > 0)
                         .map(pretty::dollars),
@@ -5985,7 +5985,7 @@ impl Summary {
                 "ram",
                 "disk",
                 "sla",
-                "traffic_per_tib",
+                "traffic_per_tb",
                 "host_per_month",
             ],
             rows,
@@ -6367,7 +6367,7 @@ fn network_prices_text(
     let rows = prices
         .iter()
         .map(|price| {
-            let traffic = format!("{}/TiB", pretty::dollars(price.combined_microusd_per_tib));
+            let traffic = format!("{}/TB", pretty::dollars(price.combined_microusd_per_tib));
             match price.gateway_tier {
                 Some(tier) => {
                     let name = tier.to_possible_value().map_or_else(
@@ -6421,12 +6421,12 @@ fn network_option_rows(options: &[NetworkOption<'_>], cloud: bool) -> pretty::Se
     };
     if options.iter().all(|option| option.tier.is_none()) {
         return pretty::Section::Rows(
-            columns(vec!["traffic_per_tib", "bandwidth"]),
+            columns(vec!["traffic_per_tb", "bandwidth"]),
             options
                 .iter()
                 .map(|option| {
                     json!({
-                        "traffic_per_tib": pretty::dollars(option.traffic_microusd_per_tib),
+                        "traffic_per_tb": pretty::dollars(option.traffic_microusd_per_tib),
                         "bandwidth": option.bandwidth.map(bandwidth_text),
                     })
                 })
@@ -6441,7 +6441,7 @@ fn network_option_rows(options: &[NetworkOption<'_>], cloud: bool) -> pretty::Se
             "distance",
             "bottleneck",
             "base_per_month",
-            "traffic_per_tib",
+            "traffic_per_tb",
             "bandwidth",
         ]),
         options
@@ -6475,7 +6475,7 @@ fn network_option_rows(options: &[NetworkOption<'_>], cloud: bool) -> pretty::Se
                     } else {
                         pretty::dollars(option.base_microusd_per_month)
                     },
-                    "traffic_per_tib": pretty::dollars(option.traffic_microusd_per_tib),
+                    "traffic_per_tb": pretty::dollars(option.traffic_microusd_per_tib),
                     "bandwidth": option.bandwidth.map(bandwidth_text),
                 })
             })
@@ -14757,7 +14757,7 @@ fn offering_quote(
         rows.push(QuoteRow::Money(
             "Traffic",
             pretty::dollars(network.combined_microusd_per_tib),
-            "per TiB".to_owned(),
+            "per TB".to_owned(),
         ));
     }
     rows.push(QuoteRow::Money(
@@ -15282,7 +15282,7 @@ fn address_change_quote(
                 current.map(|prices| prices.provider_network_microusd_per_tib),
                 change.combined_microusd_per_tib,
             ),
-            "per TiB".to_owned(),
+            "per TB".to_owned(),
         ),
         QuoteRow::Money(
             "Address",
@@ -15480,9 +15480,9 @@ fn gateway_change_quote(
                 prices
                     .provider_network_microusd_per_tib
                     .saturating_add(target_network),
-                "per TiB",
+                "per TB",
             ),
-            None => (target_network, "per TiB, gateway part"),
+            None => (target_network, "per TB, gateway part"),
         };
         rows.push(QuoteRow::Money(
             "Traffic",
@@ -15617,7 +15617,7 @@ fn high_bandwidth_quote(
                         .then_some(instance.network_microusd_per_tib),
                     price.combined_microusd_per_tib,
                 ),
-                format!("per TiB{listed}"),
+                format!("per TB{listed}"),
             ));
         }
         None if offering
@@ -17764,7 +17764,7 @@ mod tests {
         for text in [
             "3.00/mo,3.00/T",
             "3.00/m,3.00/GB",
-            "3.00/m,3.00/TiB",
+            "3.00/m,3.00/TB",
             "3.00/m",
             "3.00/m,3.00/T,",
             "3.00/m,3.00/T@",
@@ -18209,7 +18209,7 @@ mod tests {
         let host = Uuid::nil().to_string();
         let cli = Cli::try_parse_from(["ghost", "provider", "pricing", &host]).unwrap();
         let text = render_result(&cli, &output, Terminal::plain());
-        for shown in ["$2.30 per month", "$36.72 per month", "$8.70 per TiB"] {
+        for shown in ["$2.30 per month", "$36.72 per month", "$8.70 per TB"] {
             assert!(text.contains(shown), "{shown}: {text}");
         }
     }
@@ -18764,8 +18764,8 @@ mod tests {
             concat!(
                 "Error: offering of2_J7hnuv_uO8PmXACeyas4QY is on a home host, which a hosted gateway connects.\n",
                 "To choose its tier, give --gateway-tier:\n",
-                "  Dedicated IPv4 (--gateway-tier dedicated-ipv4)        $10.24/TiB + $5.00/month\n",
-                "  Dedicated gateway (--gateway-tier dedicated-gateway)  $5.24/TiB + $15.00/month"
+                "  Dedicated IPv4 (--gateway-tier dedicated-ipv4)        $10.24/TB + $5.00/month\n",
+                "  Dedicated gateway (--gateway-tier dedicated-gateway)  $5.24/TB + $15.00/month"
             )
         );
 
@@ -23024,7 +23024,7 @@ mod tests {
       measured_at  2026-10-01 16:50:40 UTC
 
   ==> network_prices
-      GATEWAY_TIER       GATEWAY_LOCATION  LOCATION_NAME        DISTANCE  BOTTLENECK  BASE_PER_MONTH  TRAFFIC_PER_TIB
+      GATEWAY_TIER       GATEWAY_LOCATION  LOCATION_NAME        DISTANCE  BOTTLENECK  BASE_PER_MONTH  TRAFFIC_PER_TB
       Dedicated IPv4     sg-singapore      Singapore (default)  1427 km   no          $5.00           $10.24
       Dedicated IPv4     pl-warsaw         Warsaw, Poland       8090 km   yes         $2.50           $3.24
       Dedicated gateway  nearest region    -                    -         -           $15.00          $5.24"
@@ -23034,7 +23034,7 @@ mod tests {
         let cloud = serde_json::to_value(listed_offering(HostMode::CloudRouted)).unwrap();
         let text = render_result(&cli, &cloud, Terminal::plain());
         assert!(
-            text.ends_with("  ==> network_prices\n      TRAFFIC_PER_TIB\n      $0.24"),
+            text.ends_with("  ==> network_prices\n      TRAFFIC_PER_TB\n      $0.24"),
             "{text}"
         );
         assert!(text.contains("\n  network     "), "unmeasured: {text}");
@@ -23299,7 +23299,7 @@ mod tests {
                     "RAM",
                     "DISK",
                     "SLA",
-                    "TRAFFIC_PER_TIB",
+                    "TRAFFIC_PER_TB",
                     "HOST_PER_MONTH"
                 ],
                 vec![
@@ -24297,7 +24297,7 @@ mod tests {
         // An offering's CPU names its model and its memory the hosts'
         // technology. A home offering's price holds its default gateway's
         // base, Singapore's $5.00, and its traffic is that gateway's too,
-        // the provider's $0.24 and Singapore's $10.00 a TiB, with no
+        // the provider's $0.24 and Singapore's $10.00 a TB, with no
         // "from"; `catalog offering` shows each option. The disk names its
         // RAID level. The table fits 175 columns, and a narrower terminal
         // gets a block per row. The list carries no hardware profiles: the
@@ -24344,7 +24344,7 @@ mod tests {
                 "raid",
                 "1",
                 "$8.24",
-                "$10.24/TiB",
+                "$10.24/TB",
                 "12",
                 "1"
             ]
@@ -24352,17 +24352,7 @@ mod tests {
         assert_eq!(
             lines[2][5..],
             [
-                "1",
-                "vCPU",
-                "Test",
-                "5.5",
-                "GiB",
-                "48",
-                "GiB",
-                "$3.24",
-                "$0.24/TiB",
-                "12",
-                "1"
+                "1", "vCPU", "Test", "5.5", "GiB", "48", "GiB", "$3.24", "$0.24/TB", "12", "1"
             ]
         );
         let at = |width| {
@@ -24539,7 +24529,7 @@ mod tests {
         assert!(rows[4].ends_with(&["no", "limit"]), "{prices}");
         let quote = offering_quote(&cloud, None, None, None, false).join("\n");
         assert!(quote.contains("  Network    50 Mbit/s\n"), "{quote}");
-        assert!(quote.contains("  Traffic    $0.24  per TiB\n"), "{quote}");
+        assert!(quote.contains("  Traffic    $0.24  per TB\n"), "{quote}");
     }
 
     #[test]
@@ -24628,7 +24618,7 @@ mod tests {
                 "\n",
                 "  Now        $0.13  creation fee\n",
                 "  Monthly    $3.24  base, up to $4.86 at full CPU\n",
-                "  Traffic    $0.24  per TiB\n",
+                "  Traffic    $0.24  per TB\n",
                 "  Held       $7.00  of your balance while the instance exists"
             )
         );
@@ -24648,7 +24638,7 @@ mod tests {
                 "  Now         $0.13  creation fee\n",
                 "  Monthly     $3.24  base, up to $4.86 at full CPU\n",
                 "             $15.00  Dedicated gateway\n",
-                "  Traffic     $5.24  per TiB\n",
+                "  Traffic     $5.24  per TB\n",
                 "  Held       $22.00  of your balance while the instance exists"
             )
         );
@@ -24667,7 +24657,7 @@ mod tests {
                 "  Now         $0.13  creation fee\n",
                 "  Monthly     $3.24  base, up to $4.86 at full CPU\n",
                 "              $3.00  address\n",
-                "  Traffic     $0.24  per TiB\n",
+                "  Traffic     $0.24  per TB\n",
                 "  Held       $10.00  of your balance while the instance exists"
             )
         );
@@ -24695,7 +24685,7 @@ mod tests {
                 "\n",
                 "  Now        $0.13  creation fee\n",
                 "  Monthly    $3.24  base, up to $4.86 at full CPU\n",
-                "  Traffic    $0.24  per TiB\n",
+                "  Traffic    $0.24  per TB\n",
                 "  Held       $7.00  of your balance while the instance exists"
             )
         );
@@ -24710,7 +24700,7 @@ mod tests {
             .to_string();
         assert!(
             refused.contains(
-                "To rent it, give --gateway-tier shared-ip:\n  Shared IPv4 (--gateway-tier shared-ip)  $0.24/TiB, included"
+                "To rent it, give --gateway-tier shared-ip:\n  Shared IPv4 (--gateway-tier shared-ip)  $0.24/TB, included"
             ),
             "{refused}"
         );
@@ -24775,7 +24765,7 @@ mod tests {
                 "             $0.0062  backup restore\n",
                 "  Monthly      $2.35  base, up to $7.06 at full CPU\n",
                 "               $0.50  Shared IPv4\n",
-                "  Traffic     $10.00  per TiB\n",
+                "  Traffic     $10.00  per TB\n",
                 "  Held         $1.50  of your balance while the instance exists",
             )
         );
@@ -25613,7 +25603,7 @@ mod tests {
         let error = create(&key).await.unwrap_err().to_string();
         assert!(
             error.starts_with(&format!(
-                "offering {offering_id} is on a home host, which a hosted gateway connects.\nTo choose its tier, give --gateway-tier:\n  Dedicated IPv4 (--gateway-tier dedicated-ipv4)        $10.24/TiB + $5.00/month\n  Dedicated gateway (--gateway-tier dedicated-gateway)"
+                "offering {offering_id} is on a home host, which a hosted gateway connects.\nTo choose its tier, give --gateway-tier:\n  Dedicated IPv4 (--gateway-tier dedicated-ipv4)        $10.24/TB + $5.00/month\n  Dedicated gateway (--gateway-tier dedicated-gateway)"
             )),
             "{error}"
         );
@@ -31718,7 +31708,7 @@ mod tests {
         );
         assert!(
             text.contains(
-                "Dedicated IPv4 (--gateway-tier dedicated-ipv4)        $10.24/TiB + $5.00/month"
+                "Dedicated IPv4 (--gateway-tier dedicated-ipv4)        $10.24/TB + $5.00/month"
             ),
             "{text}"
         );
@@ -32050,7 +32040,7 @@ mod tests {
                 ),
                 "  Distance   840 km from the host, crosses a bottleneck".to_owned(),
                 "  Gateway      $0.50 → $0.70  per month".to_owned(),
-                "  Traffic    $10.00 → $10.25  per TiB".to_owned(),
+                "  Traffic    $10.00 → $10.25  per TB".to_owned(),
                 "  Charge               $0.80  per change, the instance creation charge".to_owned(),
                 "  From now on: the new prices apply at once.".to_owned(),
                 "  The VM gets a new public address and is unreachable for the seconds the change takes."
@@ -32084,7 +32074,7 @@ mod tests {
         .unwrap()
         .join("\n");
         assert!(
-            bare.contains("per TiB, gateway part") && !bare.contains("→"),
+            bare.contains("per TB, gateway part") && !bare.contains("→"),
             "{bare}"
         );
         let old = change(quoted_instance(true), quoted_offering(), None, Some("old"))
@@ -32322,7 +32312,7 @@ mod tests {
                 "  Takes     a few minutes: Vultr creates the gateway; the VM stays on its gateway until then"
                     .to_owned(),
                 "  Gateway    $0.50 → $6.00  per month".to_owned(),
-                "  Traffic   $10.00 → $8.00  per TiB".to_owned(),
+                "  Traffic   $10.00 → $8.00  per TB".to_owned(),
                 "  Charge             $0.80  per change, the instance creation charge".to_owned(),
                 "  From now on: the new prices apply at once.".to_owned(),
                 "  The VM gets a new public address and is unreachable for the seconds the change takes."
@@ -33316,7 +33306,7 @@ mod tests {
         for words in [
             "Traffic",
             "$1.00 → $1.00",
-            "per TiB",
+            "per TB",
             "$0.00 → $2.00",
             "per month",
             "200 Mbit/s",
