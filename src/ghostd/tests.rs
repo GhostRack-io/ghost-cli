@@ -390,6 +390,7 @@ fn instance_fixture() -> InstanceView {
         rescue: None,
         console_host_key: None,
         connection_limits: None,
+        public_ipv6: None,
     }
 }
 

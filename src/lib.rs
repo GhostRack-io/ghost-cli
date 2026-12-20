@@ -21953,6 +21953,7 @@ mod tests {
             rescue: None,
             console_host_key: None,
             connection_limits: None,
+            public_ipv6: None,
         };
         let pricing = BackupPricingView {
             pricing_revision: 7,

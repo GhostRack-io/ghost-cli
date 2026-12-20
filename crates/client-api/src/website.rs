@@ -2801,6 +2801,7 @@ pub struct OfferingHostStorage {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[allow(clippy::struct_excessive_bools)] // A wire format of flags.
 pub struct OfferingView {
     /// `of2_` and 22 base64url characters, naming this offering's exact
     /// terms. Capacity is checked again when an instance is created.
