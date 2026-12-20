@@ -363,6 +363,7 @@ fn instance_fixture() -> InstanceView {
         balance_reservation_microusd: 0,
         provider_termination: None,
         pricing: None,
+        monthly_estimate_microusd: None,
         image: None,
         provider_id: None,
         provider_name: String::new(),

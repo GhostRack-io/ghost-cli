@@ -1748,7 +1748,9 @@ enum InstanceCommand {
         /// month the instance pays now (its base price with the price
         /// changes in effect, a home instance's gateway and a cloud
         /// instance's address; for an account of at most 10,000 current
-        /// instances), the size (vCPUs, then RAM, then disk) or the name.
+        /// instances), the monthly estimate (its projected 30 days,
+        /// refreshed daily; as the price's), the size (vCPUs, then RAM,
+        /// then disk) or the name.
         #[arg(long, value_name = "KEY", value_enum)]
         sort: Option<InstanceSort>,
         /// Oldest, cheapest, smallest or first name first.
@@ -21926,6 +21928,7 @@ mod tests {
             balance_reservation_microusd: 0,
             provider_termination: None,
             pricing: None,
+            monthly_estimate_microusd: None,
             image: None,
             provider_id: None,
             provider_name: String::new(),

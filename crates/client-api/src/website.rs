@@ -2120,6 +2120,12 @@ impl HostModeFilter {
 /// the renter calls the instance, its hostname unless renamed), in any case, by its bytes. Ties
 /// follow the sort's direction by the creation time, then the ID. Older releases sorted by the
 /// base price the instance was rented at.
+///
+/// `estimate` orders by the monthly estimate ([`InstanceView::monthly_estimate_microusd`]): the
+/// instance's projected 30 days, as its usage projection totals it, refreshed once a day; an
+/// instance without one yet, and a deleted or failed one, by its price a month as `price` works it
+/// out. It is refused past [`MAXIMUM_PRICE_SORTED_INSTANCES`] as `price` is. Older backends do not
+/// know it.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
@@ -2129,6 +2135,7 @@ pub enum InstanceSort {
     Price,
     Size,
     Name,
+    Estimate,
 }
 
 /// The most current (not deleted) instances an account may have for
@@ -2144,7 +2151,16 @@ impl InstanceSort {
             Self::Price => "price",
             Self::Size => "size",
             Self::Name => "name",
+            Self::Estimate => "estimate",
         }
+    }
+
+    /// Whether the sort works out a figure for every instance the list keeps at each read
+    /// (`price` and `estimate`), which an account of more than
+    /// [`MAXIMUM_PRICE_SORTED_INSTANCES`] instances is refused.
+    #[must_use]
+    pub const fn priced(self) -> bool {
+        matches!(self, Self::Price | Self::Estimate)
     }
 }
 
@@ -5305,6 +5321,13 @@ pub struct InstanceView {
     pub provider_termination: Option<InstanceProviderTerminationView>,
     #[serde(default)]
     pub pricing: Option<InstancePricingView>,
+    /// The instance's monthly estimate: its projected 30 days, the total of its usage's
+    /// projection ([`InstanceProjectionView::total_microusd`]: its base, its traffic and its kept
+    /// backups, from the average of what it was charged over the past 30 days), refreshed once a
+    /// day. None for a deleted or failed instance, one not estimated yet, and from older
+    /// backends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monthly_estimate_microusd: Option<u64>,
     /// The newest pending or running job of the instance or its backups,
     /// such as a restore, while one runs; a backup's deletion, which runs
     /// beside the instance's other jobs, only when no other job runs.
