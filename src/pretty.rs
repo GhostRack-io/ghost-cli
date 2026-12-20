@@ -1835,7 +1835,7 @@ mod tests {
             number("network_ingress_bytes", json!(1_u64 << 40)),
             "1.1 TB"
         );
-        assert_eq!(number("sent_bytes", json!(1_500)), "1.5 kB");
+        assert_eq!(number("sent_bytes", json!(1_500)), "1.5 KB");
         assert_eq!(number("wan_received_bytes", json!(999)), "999 B");
         assert_eq!(number("out_bytes", json!(2_000_000)), "2 MB");
         // A gateway's counters of the same traffic (`ghost instance

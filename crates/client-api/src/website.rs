@@ -9414,12 +9414,12 @@ pub fn traffic_charge(bytes: u64, price_microusd_per_tib: u64) -> u64 {
 }
 
 /// The decimal units of [`traffic_bytes_parts`], by their power of 1000.
-pub const TRAFFIC_BYTE_UNITS: [&str; 6] = ["B", "kB", "MB", "GB", "TB", "PB"];
+pub const TRAFFIC_BYTE_UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
 
 /// An amount of traffic in the largest decimal unit it fills, to at most a
 /// tenth, as billing screens show it: `("1.5", "TB")`, `("512", "B")`. As
 /// for binary sizes, the unit is chosen before rounding, so 999,999 bytes
-/// are `1000 kB`. Sizes of disks, memory and backups stay binary.
+/// are `1000 KB`. Sizes of disks, memory and backups stay binary.
 #[must_use]
 pub fn traffic_bytes_parts(bytes: impl Into<u128>) -> (String, &'static str) {
     let value: u128 = bytes.into();
@@ -10931,10 +10931,10 @@ mod tests {
         for (bytes, number, unit) in [
             (0, "0", "B"),
             (999, "999", "B"),
-            (1_000, "1", "kB"),
-            (1_500, "1.5", "kB"),
-            (999_949, "999.9", "kB"),
-            (999_999, "1000", "kB"),
+            (1_000, "1", "KB"),
+            (1_500, "1.5", "KB"),
+            (999_949, "999.9", "KB"),
+            (999_999, "1000", "KB"),
             (2_000_000, "2", "MB"),
             (5_550_000_000, "5.6", "GB"),
             (1 << 40, "1.1", "TB"),
