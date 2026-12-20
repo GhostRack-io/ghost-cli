@@ -1425,6 +1425,21 @@ pub struct OfferingFilters {
     /// (`ListBackupMeshHosts`); every host for a hosted backup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_of: Option<Uuid>,
+    /// The monthly traffic, in decimal gigabytes, an offering is priced
+    /// for: 1, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000,
+    /// 50000 or 100000. With this or `cpu_load_percent` the list prices
+    /// each offering at that usage (its monthly total for the address
+    /// asked for, a home offering's at the best gateway that carries the
+    /// traffic without a bottleneck), leaves out those that cannot carry
+    /// it, and orders by that total; the cursor `after` is that total.
+    /// The one left out counts as 0. Without either the order is the
+    /// listed price's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monthly_traffic_gb: Option<u64>,
+    /// The average CPU load, in percent of the offering's vCPUs, priced
+    /// with `monthly_traffic_gb`: 1, 5, 10, 20, 30, 50, 70 or 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_load_percent: Option<u32>,
 }
 
 /// Which memory a catalog list holds ([`OfferingFilters::memory`]).

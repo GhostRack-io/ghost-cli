@@ -480,6 +480,28 @@ mod tests {
         assert_eq!(MemoryChoice::Ecc.technology(), None);
     }
 
+    /// The usage a list is priced for (item 468a) is two optional query
+    /// values, left out when absent, so older clients send none.
+    #[test]
+    fn the_usage_a_list_is_priced_for_round_trips_through_a_query() {
+        use crate::website::OfferingFilters;
+        let filters = OfferingFilters {
+            monthly_traffic_gb: Some(1000),
+            cpu_load_percent: Some(20),
+            ..OfferingFilters::default()
+        };
+        let query = serde_urlencoded::to_string(&filters).unwrap();
+        assert_eq!(query, "monthly_traffic_gb=1000&cpu_load_percent=20");
+        assert_eq!(
+            serde_urlencoded::from_str::<OfferingFilters>(&query).unwrap(),
+            filters
+        );
+        assert_eq!(
+            serde_urlencoded::to_string(OfferingFilters::default()).unwrap(),
+            ""
+        );
+    }
+
     /// A VPN tier's setup fee is additive (item 280): an offer from an
     /// older backend decodes without it, as none, and with it as given.
     #[test]
