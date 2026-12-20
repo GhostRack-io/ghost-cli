@@ -853,6 +853,14 @@ endpoints! {
     SetHostPrivate { host_id: Uuid } = user POST
         "/api/mut/v1/provider/hosts/{host_id}/private" (SetHostPrivateRequest)
         => HostPrivacyView;
+    /// The IPv6 prefixes the host reports (item 463), at most 64.
+    ListHostIpv6Prefixes { host_id: Uuid } = user GET
+        "/v1/provider/hosts/{host_id}/ipv6-prefixes" => Vec<crate::website::Ipv6PrefixView>;
+    /// `activate` a reported prefix for the host's guests, `disable` it for new guests, or
+    /// `check` whether its provider routes it.
+    ChangeHostIpv6Prefix { host_id: Uuid, prefix_id: Uuid, action: String } = user POST
+        "/api/mut/v1/provider/hosts/{host_id}/ipv6-prefixes/{prefix_id}/{action}"
+        => crate::website::Ipv6PrefixView;
     /// Set the host's upload speed, the provider's known figure in Mbit/s, or clear it: renters
     /// are shown no more bandwidth than it on the host.
     SetHostUplink { host_id: Uuid } = user POST

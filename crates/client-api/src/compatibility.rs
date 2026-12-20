@@ -435,12 +435,13 @@ mod tests {
             memory: Some(MemoryChoice::Ecc),
             disk: Some(DiskChoice::Nvme),
             redundant_disks: Some(true),
+            ipv6: Some(true),
             ..OfferingFilters::default()
         };
         let query = serde_urlencoded::to_string(&filters).unwrap();
         assert_eq!(
             query,
-            "minimum_vcpus=2&cpu_model=AMD+EPYC+7543+32-Core+Processor&minimum_x86_64_level=3&memory=ecc&disk=nvme&redundant_disks=true"
+            "minimum_vcpus=2&cpu_model=AMD+EPYC+7543+32-Core+Processor&minimum_x86_64_level=3&memory=ecc&disk=nvme&redundant_disks=true&ipv6=true"
         );
         let read: OfferingFilters = serde_urlencoded::from_str(&query).unwrap();
         assert_eq!(read, filters);

@@ -1396,6 +1396,10 @@ pub struct OfferingFilters {
     /// `raid`. `false` or absent: no filter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redundant_disks: Option<bool>,
+    /// `true`: only offerings whose instances get a public IPv6
+    /// ([`OfferingView::ipv6`]). `false` or absent: no filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv6: Option<bool>,
     /// `true`: only offerings whose eligible charges trial credit can pay.
     /// All sizes on operator-owned hosts and up to two vCPUs from approved
     /// external providers qualify. An authenticated caller's own external
@@ -3002,6 +3006,12 @@ pub struct OfferingView {
     /// Absent (false) on every other offering, and from older backends.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub private: bool,
+    /// Whether a new instance of this offering gets a public IPv6 beside
+    /// its IPv4, whichever address it takes: every host behind it, or its
+    /// gateway location for a home offering, has an active IPv6 prefix.
+    /// Absent (false) from older backends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ipv6: bool,
 }
 
 /// The memory modules of one hardware profile, identical ones grouped.
@@ -5194,6 +5204,11 @@ pub struct InstanceView {
     /// reinstall, and a failed creation only until its cleanup frees it.
     pub holds_capacity: bool,
     pub public_ipv4: Option<String>,
+    /// The instance's public IPv6, a /128 address or a /80 network, once
+    /// its guest is configured with it. Absent without one, and from older
+    /// backends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_ipv6: Option<String>,
     pub gateway_tier: Option<GatewayTier>,
     /// The location of the gateway a home instance is reached through,
     /// once it is placed.
@@ -8060,6 +8075,39 @@ pub struct HostPrivacyView {
     pub kept_instances: u32,
     /// The local backups stored on the host, not deleted, of such accounts.
     pub kept_local_backups: u32,
+}
+
+/// A global IPv6 prefix a gateway or a cloud host reports (item 463), and whether its guests take
+/// their addresses from it: `ListGatewayIpv6Prefixes` and `ListHostIpv6Prefixes` list them, and
+/// `ChangeGatewayIpv6Prefix` and `ChangeHostIpv6Prefix` activate, disable or check one.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Ipv6PrefixView {
+    pub id: Uuid,
+    /// The prefix with its length, such as `2001:db8:1:2::/64`.
+    pub prefix: String,
+    /// The interface the machine reports it on.
+    pub interface: String,
+    /// `on_link`: guests get a /128 each; `routed`, once a delivery check passed: a /80 each.
+    pub delivery: String,
+    /// `reported`, `active` (guests take addresses from it) or `disabled`.
+    pub status: String,
+    /// The delivery check: `pending`, `answered`, `unanswered` or `expired`; none before the first.
+    #[serde(default)]
+    pub check_state: Option<String>,
+    #[serde(default)]
+    pub delivery_checked_at: Option<DateTime<Utc>>,
+    /// Since when the machine's reports no longer name it.
+    #[serde(default)]
+    pub missing_since: Option<DateTime<Utc>>,
+    /// When a check found the routed prefix on-link while guests hold /80s of it.
+    #[serde(default)]
+    pub delivery_conflict_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub activated_at: Option<DateTime<Utc>>,
+    /// The guests holding an address of it now.
+    #[serde(default)]
+    pub held_addresses: u32,
+    pub reported_at: DateTime<Utc>,
 }
 
 /// An account a provider allows on its private hosts, as the provider added it, and what of it is
