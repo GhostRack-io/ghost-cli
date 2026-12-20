@@ -1,6 +1,7 @@
 /target/
 /artifacts/
 /dist/
+/.amp/portals/*
 .env*
 credentials*
 *.pem
