@@ -18,31 +18,32 @@ use crate::website::{
     HostPrivacyView, ImageBuildCandidateView, ImageView, InstanceAddressChangeView,
     InstanceConsoleLogView, InstanceConsoleSessionsView, InstanceHardwareView,
     InstanceLocationView, InstanceProviderTerminationView, InstanceProviderView,
-    InstanceSystemView, InstanceTagView, InstanceUpgradeView, InstanceView, JobAccepted, JobPage,
-    JobView, LocationView, LoginGrant, MigrateAccountSeedRequest, NotificationsReadView,
-    OfferingView, PasswordChallenge, PasswordChallengeRequest, PasswordLoginRequest,
-    PendingAccountActionView, PlatformChecksRecordedView, PrivateRenterView, ProtectedBalanceView,
-    ProviderAgentsView, ProviderBalanceView, ProviderDisplayNameView, ProviderHostDetailView,
-    ProviderHostView, ProviderIncidentView, ProviderOutageDetailView, ProviderOutagePage,
-    ProviderPayoutAddressView, ProviderPayoutView, ProviderReliabilityView, ProviderRentalView,
-    ProviderSecurityDepositView, ProviderUptimeView, RecordPlatformChecksRequest,
-    RecoverHostBackupRequest, RecoverHostBackupView, RedeemCreditLinkRequest,
-    RedeemLoginGrantRequest, RedeemLoginGrantResponse, RedeployInstanceRequest,
-    ReinstallInstanceRequest, ReleaseChannelsView, RemoveAccountSshKeyRequest,
-    RenameInstanceRequest, RequestAccountCloseRequest, RequestProviderDisplayNameRequest,
-    ReserveCreditLinkRequest, RestoreBackupRequest, RotateGatewayKeysRequest,
-    ScheduleHostRetirementRequest, ScheduleInstanceRetirementRequest, SessionCodeRequest,
-    SessionCodeView, SessionPoolView, SessionRevocationView, SetAgentUpdatePolicyRequest,
-    SetBackupScheduleRequest, SetHostPrivateRequest, SetHostRentalPauseRequest,
-    SetHostUplinkRequest, SetInstanceBandwidthLimitRequest, SetNotificationReadRequest,
-    SetPortForwardsRequest, SetPowerStateRequest, SetProtectedBalanceRequest,
-    SetProviderIncidentStateRequest, SetProviderPayoutAddressRequest, SetSupportTicketStateRequest,
-    SetTagRedundantRequest, SetWebsitePasswordRequest, StageContainerCandidatesRequest,
-    StageImageBuildCandidateRequest, StartAgentUpdateSequenceRequest, SupportTicketSummaryView,
-    SupportTicketView, TagInstanceRequest, TotpDisabled, TotpView, TrialClaimStatusView,
-    TrialClaimView, UpdateHostPricingRequest, UpdateInstanceRequest, UpgradeInstanceRequest,
-    UserNotificationView, WebsitePasswordRemoved, WebsitePasswordView,
-    WithdrawProviderSecurityDepositRequest, WriteProviderReviewRequest,
+    InstanceSystemView, InstanceTagView, InstanceUpgradeView, InstanceView,
+    Ipv6PrefixChangeRequest, JobAccepted, JobPage, JobView, LocationView, LoginGrant,
+    MigrateAccountSeedRequest, NotificationsReadView, OfferingView, PasswordChallenge,
+    PasswordChallengeRequest, PasswordLoginRequest, PendingAccountActionView,
+    PlatformChecksRecordedView, PrivateRenterView, ProtectedBalanceView, ProviderAgentsView,
+    ProviderBalanceView, ProviderDisplayNameView, ProviderHostDetailView, ProviderHostView,
+    ProviderIncidentView, ProviderOutageDetailView, ProviderOutagePage, ProviderPayoutAddressView,
+    ProviderPayoutView, ProviderReliabilityView, ProviderRentalView, ProviderSecurityDepositView,
+    ProviderUptimeView, RecordPlatformChecksRequest, RecoverHostBackupRequest,
+    RecoverHostBackupView, RedeemCreditLinkRequest, RedeemLoginGrantRequest,
+    RedeemLoginGrantResponse, RedeployInstanceRequest, ReinstallInstanceRequest,
+    ReleaseChannelsView, RemoveAccountSshKeyRequest, RenameInstanceRequest,
+    RequestAccountCloseRequest, RequestProviderDisplayNameRequest, ReserveCreditLinkRequest,
+    RestoreBackupRequest, RotateGatewayKeysRequest, ScheduleHostRetirementRequest,
+    ScheduleInstanceRetirementRequest, SessionCodeRequest, SessionCodeView, SessionPoolView,
+    SessionRevocationView, SetAgentUpdatePolicyRequest, SetBackupScheduleRequest,
+    SetHostPrivateRequest, SetHostRentalPauseRequest, SetHostUplinkRequest,
+    SetInstanceBandwidthLimitRequest, SetNotificationReadRequest, SetPortForwardsRequest,
+    SetPowerStateRequest, SetProtectedBalanceRequest, SetProviderIncidentStateRequest,
+    SetProviderPayoutAddressRequest, SetSupportTicketStateRequest, SetTagRedundantRequest,
+    SetWebsitePasswordRequest, StageContainerCandidatesRequest, StageImageBuildCandidateRequest,
+    StartAgentUpdateSequenceRequest, SupportTicketSummaryView, SupportTicketView,
+    TagInstanceRequest, TotpDisabled, TotpView, TrialClaimStatusView, TrialClaimView,
+    UpdateHostPricingRequest, UpdateInstanceRequest, UpgradeInstanceRequest, UserNotificationView,
+    WebsitePasswordRemoved, WebsitePasswordView, WithdrawProviderSecurityDepositRequest,
+    WriteProviderReviewRequest,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -856,11 +857,11 @@ endpoints! {
     /// The IPv6 prefixes the host reports (item 463), at most 64.
     ListHostIpv6Prefixes { host_id: Uuid } = user GET
         "/v1/provider/hosts/{host_id}/ipv6-prefixes" => Vec<crate::website::Ipv6PrefixView>;
-    /// `activate` a reported prefix for the host's guests, `disable` it for new guests, or
-    /// `check` whether its provider routes it.
+    /// `activate` a reported prefix for the host's guests with the delivery the request names,
+    /// or `disable` it for new guests.
     ChangeHostIpv6Prefix { host_id: Uuid, prefix_id: Uuid, action: String } = user POST
         "/api/mut/v1/provider/hosts/{host_id}/ipv6-prefixes/{prefix_id}/{action}"
-        => crate::website::Ipv6PrefixView;
+        (Ipv6PrefixChangeRequest) => crate::website::Ipv6PrefixView;
     /// Set the host's upload speed, the provider's known figure in Mbit/s, or clear it: renters
     /// are shown no more bandwidth than it on the host.
     SetHostUplink { host_id: Uuid } = user POST

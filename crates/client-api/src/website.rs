@@ -8095,7 +8095,7 @@ pub struct HostPrivacyView {
 
 /// A global IPv6 prefix a gateway or a cloud host reports (item 463), and whether its guests take
 /// their addresses from it: `ListGatewayIpv6Prefixes` and `ListHostIpv6Prefixes` list them, and
-/// `ChangeGatewayIpv6Prefix` and `ChangeHostIpv6Prefix` activate, disable or check one.
+/// `ChangeGatewayIpv6Prefix` and `ChangeHostIpv6Prefix` activate or disable one.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Ipv6PrefixView {
     pub id: Uuid,
@@ -8103,27 +8103,29 @@ pub struct Ipv6PrefixView {
     pub prefix: String,
     /// The interface the machine reports it on.
     pub interface: String,
-    /// `on_link`: guests get a /128 each; `routed`, once a delivery check passed: a /80 each.
+    /// How its provider delivers it, as its activation named it: `on_link` (guests get a /128
+    /// each) or `routed` (a /80 each); `on_link` before its first activation.
     pub delivery: String,
     /// `reported`, `active` (guests take addresses from it) or `disabled`.
     pub status: String,
-    /// The delivery check: `pending`, `answered`, `unanswered` or `expired`; none before the first.
-    #[serde(default)]
-    pub check_state: Option<String>,
-    #[serde(default)]
-    pub delivery_checked_at: Option<DateTime<Utc>>,
     /// Since when the machine's reports no longer name it.
     #[serde(default)]
     pub missing_since: Option<DateTime<Utc>>,
-    /// When a check found the routed prefix on-link while guests hold /80s of it.
-    #[serde(default)]
-    pub delivery_conflict_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub activated_at: Option<DateTime<Utc>>,
     /// The guests holding an address of it now.
     #[serde(default)]
     pub held_addresses: u32,
     pub reported_at: DateTime<Utc>,
+}
+
+/// What `ChangeHostIpv6Prefix` does with a prefix (item 463): `activate` names how the host's
+/// provider delivers it, `on_link` or `routed`; `disable` names none and may send no body.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Ipv6PrefixChangeRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<String>,
 }
 
 /// An account a provider allows on its private hosts, as the provider added it, and what of it is
