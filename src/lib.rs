@@ -220,7 +220,7 @@ enum Command {
         /// Local path beginning with /, optionally including a query.
         path: String,
         /// JSON body for a mutation.
-        #[arg(long)]
+        #[arg(long, value_parser = parse_json_body)]
         body: Option<Value>,
         /// Key for repeating this exact app mutation within the app's retry window.
         /// Generated when omitted.
@@ -17390,6 +17390,12 @@ fn parse_idempotency_key(value: &str) -> Result<String, String> {
     }
 }
 
+/// `--body` as the JSON it spells: clap would otherwise take any text as a
+/// JSON string.
+fn parse_json_body(value: &str) -> Result<Value, String> {
+    serde_json::from_str(value).map_err(|error| format!("is not JSON: {error}"))
+}
+
 fn fresh_idempotency_key() -> String {
     Uuid::now_v7().to_string()
 }
@@ -19121,6 +19127,28 @@ mod tests {
             }
         });
         (url, received, heads)
+    }
+
+    #[test]
+    fn app_body_is_parsed_as_json() {
+        let cli = Cli::try_parse_from([
+            "ghost",
+            "app",
+            "fixture",
+            "PATCH",
+            "/settings",
+            "--body",
+            r#"{"version":3,"limit":10}"#,
+        ])
+        .unwrap();
+        let Command::App { body, .. } = cli.command else {
+            panic!("not the app command");
+        };
+        assert_eq!(body, Some(serde_json::json!({"version": 3, "limit": 10})));
+        assert!(
+            Cli::try_parse_from(["ghost", "app", "fixture", "POST", "/x", "--body", "{oops"])
+                .is_err()
+        );
     }
 
     #[tokio::test]
