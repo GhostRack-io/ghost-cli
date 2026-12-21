@@ -22,7 +22,7 @@ rustPlatform.buildRustPackage {
   cargoLock = {
     lockFile = ../Cargo.lock;
     # Use Nix's build-time Git fetcher for the shared ghostd source.
-    outputHashes."ghostd-client-0.2.0" = "sha256-g2WNfxrW6q09mgToUCDgduNgtzxVbtHb7JW7ZoGT/q4=";
+    outputHashes."ghostd-client-2.0.0" = "sha256-fIGb3m/V2KJnEa1pnIV5sIWcpNR1duVbtPREAD2kqEc=";
   };
   cargoBuildFlags = [
     "--bin"
