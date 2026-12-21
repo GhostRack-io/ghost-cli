@@ -25,8 +25,8 @@ use super::{
     mcp::{self, GhostServer},
     ops,
     target::{
-        self, Endpoint, HostKeys, NOT_INSTALLED, REMOTE_COMMAND, Resolver, Target,
-        instance_address, instance_alias, known_hosts_file_in, parse_target, remove_known_host,
+        self, Endpoint, HostKeys, NOT_INSTALLED, Resolver, Target, instance_address,
+        instance_alias, known_hosts_file_in, parse_target, remote_command, remove_known_host,
     },
     x,
 };
@@ -148,7 +148,7 @@ fn hostile_targets_are_refused() {
 #[test]
 fn the_remote_command_is_fixed() {
     assert_eq!(
-        REMOTE_COMMAND,
+        remote_command(),
         concat!(
             "sh -c 'for g in /run/current-system/sw/bin/ghostd ",
             r#""$HOME/.local/bin/ghostd" /usr/local/bin/ghostd "#,
@@ -159,9 +159,9 @@ fn the_remote_command_is_fixed() {
     );
     // Single quotes only, around the script, and no backslashes, so any
     // login shell passes it to sh unchanged.
-    assert_eq!(REMOTE_COMMAND.matches('\'').count(), 2);
-    assert!(!REMOTE_COMMAND.contains('\\'));
-    assert!(REMOTE_COMMAND.contains(NOT_INSTALLED));
+    assert_eq!(remote_command().matches('\'').count(), 2);
+    assert!(!remote_command().contains('\\'));
+    assert!(remote_command().contains(NOT_INSTALLED));
     let endpoint = Endpoint::Ssh {
         host: "203.0.113.7".to_owned(),
         port: Some(2222),
@@ -193,7 +193,7 @@ fn the_remote_command_is_fixed() {
             "root",
             "--",
             "203.0.113.7",
-            REMOTE_COMMAND,
+            &remote_command(),
         ]
     );
     let multiplexed = Endpoint::Ssh {
@@ -220,7 +220,10 @@ fn the_remote_command_is_fixed() {
         argv.windows(2)
             .any(|pair| pair == ["-o", "ControlPath=/run/user/1000/ghost/ssh-%C"])
     );
-    assert_eq!(argv.last().map(String::as_str), Some(REMOTE_COMMAND));
+    assert_eq!(
+        argv.last().map(String::as_str),
+        Some(remote_command().as_str())
+    );
 }
 
 /// Whatever a target names, the remote command stays the same string.
@@ -239,7 +242,7 @@ fn no_user_data_reaches_the_remote_command() {
             host_keys: None,
         };
         let argv = endpoint.argv();
-        assert_eq!(argv.last().unwrap(), &OsString::from(REMOTE_COMMAND));
+        assert_eq!(argv.last().unwrap(), &OsString::from(remote_command()));
         // The host is its own argument, after `--`.
         let dashes = argv.iter().position(|arg| arg == "--").unwrap();
         assert_eq!(argv[dashes + 1], OsString::from(host));

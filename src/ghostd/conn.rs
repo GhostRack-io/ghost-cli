@@ -366,7 +366,7 @@ fn lost_change(label: &str, request: &v2::Request, reason: &str) -> anyhow::Erro
 /// Spawns `endpoint`'s command and opens a ghostd connection over it.
 async fn open(label: &str, endpoint: &Endpoint) -> Result<Link> {
     let (mut command, known_hosts) = if let Some((command, known_hosts)) = endpoint
-        .builder_command(super::target::REMOTE_COMMAND)
+        .builder_command(&super::target::remote_command())
         .await?
     {
         (command, Some(known_hosts))

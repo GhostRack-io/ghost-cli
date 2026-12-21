@@ -2,7 +2,7 @@
 //! and the command that reaches its `ghostd stdio`.
 //!
 //! Nothing a user, an agent or an API answer supplies ever reaches a shell
-//! string: the command run on the far side is [`REMOTE_COMMAND`], a
+//! string: the command run on the far side is [`remote_command`], a
 //! constant, and the host, user and port only become separate `ssh`
 //! arguments after they are validated.
 
@@ -27,24 +27,14 @@ use uuid::Uuid;
 
 use crate::{InstanceReference, InstanceUse, api::ApiClient};
 
-/// The one command run on the far side of an SSH connection: it starts the
-/// installed daemon by its full path because non-login SSH sessions may
-/// omit installation directories from PATH. The fixed command checks the
-/// active NixOS generation first, then the installer and Nix profile paths.
-/// Single quotes pass the script to sh unchanged through fish and csh.
-pub(crate) const REMOTE_COMMAND: &str = concat!(
-    "sh -c 'for g in /run/current-system/sw/bin/ghostd ",
-    r#""$HOME/.local/bin/ghostd" /usr/local/bin/ghostd "#,
-    r#""$HOME/.nix-profile/bin/ghostd" "${XDG_STATE_HOME:-$HOME/.local/state}/nix/profile/bin/ghostd"; "#,
-    r#"do [ -x "$g" ] && exec "$g" stdio --client ghost; done; "#,
-    r#"echo "ghostd is not installed" >&2; exit 127'"#,
-);
+/// The one command run on the far side of an SSH connection: ghostd's
+/// shared candidate list ([`ghostd_client::remote_command`]) under the
+/// client label `ghost`.
+pub(crate) fn remote_command() -> String {
+    ghostd_client::remote_command("ghost")
+}
 
-/// What [`REMOTE_COMMAND`] says when no candidate is executable.
-pub(crate) const NOT_INSTALLED: &str = "ghostd is not installed";
-
-/// The exit status of [`REMOTE_COMMAND`] when ghostd is not installed.
-pub(crate) const NOT_INSTALLED_STATUS: i32 = 127;
+pub(crate) use ghostd_client::{NOT_INSTALLED, NOT_INSTALLED_STATUS};
 
 /// How long a name's instance ID and an instance's address are used from
 /// the cache without asking the API.
@@ -289,7 +279,7 @@ impl Endpoint {
             Self::Builder { .. } => unreachable!("builder SSH needs its authenticated endpoint"),
             Self::Ssh { .. } => {
                 let mut argv = self.ssh_prefix();
-                argv.push(REMOTE_COMMAND.into());
+                argv.push(remote_command().into());
                 argv
             }
             Self::Local { program, .. } => vec![

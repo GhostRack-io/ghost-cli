@@ -942,8 +942,8 @@ dependencies = [
 
 [[package]]
 name = "ghostd-client"
-version = "0.2.0"
-source = "git+https://github.com/ghostrack-io/ghostd?rev=74bd8368c0b9ab746990929aaeb3ec3af765b110#74bd8368c0b9ab746990929aaeb3ec3af765b110"
+version = "2.0.0"
+source = "git+https://github.com/ghostrack-io/ghostd?rev=2e0450ebc136f1c9e53552150655ea53e3ceb3d8#2e0450ebc136f1c9e53552150655ea53e3ceb3d8"
 dependencies = [
  "ghostd-protocol",
  "thiserror",
@@ -952,8 +952,8 @@ dependencies = [
 
 [[package]]
 name = "ghostd-protocol"
-version = "0.2.0"
-source = "git+https://github.com/ghostrack-io/ghostd?rev=74bd8368c0b9ab746990929aaeb3ec3af765b110#74bd8368c0b9ab746990929aaeb3ec3af765b110"
+version = "2.0.0"
+source = "git+https://github.com/ghostrack-io/ghostd?rev=2e0450ebc136f1c9e53552150655ea53e3ceb3d8#2e0450ebc136f1c9e53552150655ea53e3ceb3d8"
 dependencies = [
  "postcard",
  "serde",
