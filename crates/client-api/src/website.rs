@@ -512,6 +512,11 @@ pub enum LedgerKind {
     /// A platform app's recurring charge, such as its storage, paid by the
     /// balance or a live trial's credit (item 323d24 of the platform).
     AppRecurringCharge,
+    /// What users paid a platform app for work done on that app's rentals,
+    /// credited to the app's account. A row of the totals by period only,
+    /// never a transaction of the account history.
+    #[cfg_attr(feature = "clap", value(skip))]
+    AppIncome,
     /// A variant of a newer release, which this one does not know.
     #[serde(other)]
     #[cfg_attr(feature = "clap", value(skip))]
