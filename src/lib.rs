@@ -2567,6 +2567,9 @@ struct UpgradeArgs {
     /// Authorize a smaller CPU or memory shape with the same disk.
     #[arg(long)]
     downgrade: bool,
+    /// Maximum quoted trial hold to move to cash, in microdollars.
+    #[arg(long, value_name = "MICROUSD")]
+    max_trial_hold_transfer_microusd: Option<u64>,
     /// Confirm the resize. A running instance restarts.
     #[arg(long)]
     yes: bool,
@@ -11220,37 +11223,45 @@ async fn execute_instance(
         }
         InstanceCommand::Upgrade(args) => {
             let instance_id = resolve_instance(api, &args.instance_id, InstanceUse::Change).await?;
-            if !cli.globals.compact {
-                quote_upgrade(api, instance_id, &args.offering, args.downgrade).await;
-            }
+            let quoted = if !args.yes || !cli.globals.compact {
+                quote_upgrade(
+                    api,
+                    instance_id,
+                    &args.offering,
+                    args.downgrade,
+                    !cli.globals.compact,
+                )
+                .await
+            } else {
+                None
+            };
             if !args.yes {
-                // A larger disk drops the instance's snapshots (item 298).
-                let instance: Option<InstanceView> =
-                    api.read(&GetInstance { instance_id }, "").await.ok();
-                let dropped = if let Some(instance) = instance
-                    .as_ref()
-                    .filter(|instance| instance.snapshots_supported)
-                    && let Ok(upgrades) = api
-                        .read(&ListInstanceUpgrades { instance_id }, RESIZE_SIZES_QUERY)
-                        .await
-                    && upgrades.iter().any(|upgrade: &InstanceUpgradeView| {
-                        upgrade.offering_id == args.offering
-                            && upgrade.root_disk_bytes > instance.root_disk_bytes
-                    }) {
-                    snapshots_dropped_line(api, Some(instance)).await
+                let (transfer, dropped) = if let Some((instance, upgrade)) = &quoted {
+                    let dropped = if instance.snapshots_supported
+                        && upgrade.root_disk_bytes > instance.root_disk_bytes
+                    {
+                        snapshots_dropped_line(api, Some(instance)).await
+                    } else {
+                        None
+                    };
+                    (upgrade.trial_hold_transfer_microusd, dropped)
                 } else {
-                    None
+                    (None, None)
                 };
+                let authorization = transfer.map_or_else(String::new, |amount| {
+                    format!(" --max-trial-hold-transfer-microusd {amount}")
+                });
                 return Err(Preview::new(
                     instance_preview_title("Resize", &args.instance_id, Some(instance_id), None),
                     format!(
-                        "a running instance restarts with the new size.\nTo resize: ghost instance upgrade {} --offering {}{} --yes",
+                        "a running instance restarts with the new size.\nTo resize: ghost instance upgrade {} --offering {}{}{authorization} --yes",
                         escape_control(&instance_reference_text(&args.instance_id)),
                         escape_control(&args.offering),
                         if args.downgrade { " --downgrade" } else { "" },
                     ),
                 )
                 .row("Offering", Some(args.offering.clone()))
+                .row("Moves to cash reserve", transfer.map(pretty::exact_dollars))
                 .effect("a running instance restarts with the new size")
                 .effect(dropped.as_deref().unwrap_or_default())
                 .refusal());
@@ -11261,6 +11272,7 @@ async fn execute_instance(
                     &UpgradeInstanceRequest {
                         offering_id: args.offering.clone(),
                         downgrade: args.downgrade,
+                        max_trial_hold_transfer_microusd: args.max_trial_hold_transfer_microusd,
                     },
                     &retried_by_id(args.mutation.key(), &args.instance_id, instance_id),
                 )
@@ -14767,7 +14779,7 @@ fn offering_quote(
     rows.push(QuoteRow::Money(
         "Held",
         pretty::dollars(hold),
-        "of your balance while the instance exists".to_owned(),
+        "while the instance exists".to_owned(),
     ));
     quote_block(&rows, colors)
 }
@@ -14867,7 +14879,7 @@ fn upgrade_quote(
                 "+{}",
                 pretty::dollars(upgrade.balance_reservation_increase_microusd)
             ),
-            "more of your balance, reserved now".to_owned(),
+            "more, reserved now".to_owned(),
         ));
     }
     if upgrade.balance_reservation_decrease_microusd > 0 {
@@ -14877,12 +14889,24 @@ fn upgrade_quote(
             "back to your balance on success".to_owned(),
         ));
     }
+    if let Some(amount) = upgrade.trial_hold_transfer_microusd {
+        rows.push(QuoteRow::Money(
+            "Moves to cash reserve",
+            pretty::exact_dollars(amount),
+            "when the resize is queued".to_owned(),
+        ));
+    }
     let mut lines = vec![format!(
         "Resizing {} ({}):",
         escape_control(instance.display_name()),
         instance.instance_id
     )];
     lines.extend(quote_block(&rows, colors));
+    if let Some(amount) = upgrade.trial_hold_transfer_microusd {
+        lines.push(format!(
+            "  To authorize the move to cash, pass --max-trial-hold-transfer-microusd {amount} with --yes."
+        ));
+    }
     if instance.state == InstanceState::Running {
         lines.push("  The instance restarts with the new size.".to_owned());
     }
@@ -15071,7 +15095,13 @@ async fn quote_move(
 const RESIZE_SIZES_QUERY: &str = "include_downgrades=true";
 
 /// Print the resize quote if the size is listed and available.
-async fn quote_upgrade(api: &ApiClient, instance_id: Uuid, offering_id: &str, downgrade: bool) {
+async fn quote_upgrade(
+    api: &ApiClient,
+    instance_id: Uuid,
+    offering_id: &str,
+    downgrade: bool,
+    print: bool,
+) -> Option<(InstanceView, InstanceUpgradeView)> {
     let colors = Terminal::stderr().colors;
     let read = async {
         let instance: InstanceView = api.read(&GetInstance { instance_id }, "").await?;
@@ -15080,30 +15110,40 @@ async fn quote_upgrade(api: &ApiClient, instance_id: Uuid, offering_id: &str, do
             .await?;
         Ok::<_, anyhow::Error>((instance, upgrades))
     };
-    match read.await {
-        Ok((instance, upgrades)) => {
-            if upgrades
-                .iter()
-                .any(|size| size.offering_id == offering_id && size.downgrade != downgrade)
-            {
-                notice(if downgrade {
-                    "This size is an upgrade. Remove --downgrade to select it."
-                } else {
-                    "This size is a downgrade. Add --downgrade to select it."
-                });
+    let (instance, mut upgrades) = match read.await {
+        Ok(quoted) => quoted,
+        Err(error) => {
+            if print {
+                notice(&prices_unread_notice(&error));
             }
-            match upgrade_quote(&instance, &upgrades, offering_id, colors) {
-                Ok(lines) => {
-                    for line in lines {
-                        notice(&line);
-                    }
-                    notice("");
-                }
-                Err(text) => notice(&text),
-            }
+            return None;
         }
-        Err(error) => notice(&prices_unread_notice(&error)),
+    };
+    if print {
+        if upgrades
+            .iter()
+            .any(|size| size.offering_id == offering_id && size.downgrade != downgrade)
+        {
+            notice(if downgrade {
+                "This size is an upgrade. Remove --downgrade to select it."
+            } else {
+                "This size is a downgrade. Add --downgrade to select it."
+            });
+        }
+        match upgrade_quote(&instance, &upgrades, offering_id, colors) {
+            Ok(lines) => {
+                for line in lines {
+                    notice(&line);
+                }
+                notice("");
+            }
+            Err(text) => notice(&text),
+        }
     }
+    let index = upgrades.iter().position(|size| {
+        size.offering_id == offering_id && size.downgrade == downgrade && size.available
+    })?;
+    Some((instance, upgrades.swap_remove(index)))
 }
 
 /// A gateway location as a quote names it: "Frankfurt, Germany (de-fra)",
@@ -24477,6 +24517,7 @@ mod tests {
             full_utilization_price_microusd_per_month: 6_000_000,
             balance_reservation_increase_microusd: 1_000_000,
             balance_reservation_decrease_microusd: 0,
+            trial_hold_transfer_microusd: None,
             downgrade: false,
             available: true,
         };
@@ -24600,7 +24641,10 @@ mod tests {
             quote.contains("$7.24  base, up to $8.86 at full CPU"),
             "{quote}"
         );
-        assert!(quote.contains("$9.00  of your balance"), "{quote}");
+        assert!(
+            quote.contains("$9.00  while the instance exists"),
+            "{quote}"
+        );
     }
 
     #[test]
@@ -24653,7 +24697,7 @@ mod tests {
                 "  Now        $0.13  creation fee\n",
                 "  Monthly    $3.24  base, up to $4.86 at full CPU\n",
                 "  Traffic    $0.24  per TB\n",
-                "  Held       $7.00  of your balance while the instance exists"
+                "  Held       $7.00  while the instance exists"
             )
         );
         assert_eq!(
@@ -24673,7 +24717,7 @@ mod tests {
                 "  Monthly     $3.24  base, up to $4.86 at full CPU\n",
                 "             $15.00  Dedicated gateway\n",
                 "  Traffic     $5.24  per TB\n",
-                "  Held       $22.00  of your balance while the instance exists"
+                "  Held       $22.00  while the instance exists"
             )
         );
         // A cloud offering's address, an older backend's absent.
@@ -24692,7 +24736,7 @@ mod tests {
                 "  Monthly     $3.24  base, up to $4.86 at full CPU\n",
                 "              $3.00  address\n",
                 "  Traffic     $0.24  per TB\n",
-                "  Held       $10.00  of your balance while the instance exists"
+                "  Held       $10.00  while the instance exists"
             )
         );
         assert_eq!(addressed.listed_price_microusd_per_month(), 6_240_000);
@@ -24720,7 +24764,7 @@ mod tests {
                 "  Now        $0.13  creation fee\n",
                 "  Monthly    $3.24  base, up to $4.86 at full CPU\n",
                 "  Traffic    $0.24  per TB\n",
-                "  Held       $7.00  of your balance while the instance exists"
+                "  Held       $7.00  while the instance exists"
             )
         );
         assert!(check_rental(&addressed, Some(GatewayTier::SharedIp), None).is_ok());
@@ -24800,7 +24844,7 @@ mod tests {
                 "  Monthly      $2.35  base, up to $7.06 at full CPU\n",
                 "               $0.50  Shared IPv4\n",
                 "  Traffic     $10.00  per TB\n",
-                "  Held         $1.50  of your balance while the instance exists",
+                "  Held         $1.50  while the instance exists",
             )
         );
         // Colors only where the stream shows them, and no wire names.
@@ -31970,9 +32014,23 @@ mod tests {
             full_utilization_price_microusd_per_month: 14_120_000,
             balance_reservation_increase_microusd: 1_200_000,
             balance_reservation_decrease_microusd: 0,
+            trial_hold_transfer_microusd: None,
             downgrade: false,
             available,
         }
+    }
+
+    #[test]
+    fn the_resize_quote_shows_the_exact_cash_transfer_and_both_reserve_changes() {
+        let mut quote = quoted_upgrade(true);
+        quote.trial_hold_transfer_microusd = Some(9_007_199_254_740_995);
+        quote.balance_reservation_decrease_microusd = 900_000;
+        let lines = upgrade_quote(&quoted_instance(true), &[quote], "of2_up", false)
+            .unwrap()
+            .join("\n");
+        assert!(lines.contains("$9007199254.740995"));
+        assert!(lines.contains("--max-trial-hold-transfer-microusd 9007199254740995 with --yes"));
+        assert!(lines.contains("+$1.20") && lines.contains("$0.90"));
     }
 
     /// The upgrade quote names the size and the prices before and after, and
@@ -31996,7 +32054,7 @@ mod tests {
                     .to_owned(),
                 "  Monthly    $2.35 → $4.70  base".to_owned(),
                 "            $7.06 → $14.12  at full CPU".to_owned(),
-                "  Held              +$1.20  more of your balance, reserved now".to_owned(),
+                "  Held              +$1.20  more, reserved now".to_owned(),
                 "  The instance restarts with the new size.".to_owned(),
             ],
             "{quote:#?}"

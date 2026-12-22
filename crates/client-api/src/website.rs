@@ -4530,6 +4530,9 @@ pub struct UpgradeInstanceRequest {
     /// Whether the target must be a same-disk downgrade.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub downgrade: bool,
+    /// The most of the existing trial hold that may move to cash at enqueue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_trial_hold_transfer_microusd: Option<u64>,
 }
 
 /// Move an instance to another host of its LAN mesh (item 295b): it is
@@ -4654,12 +4657,14 @@ pub struct InstanceUpgradeView {
     pub root_disk_bytes: u64,
     pub base_price_microusd_per_month: u64,
     pub full_utilization_price_microusd_per_month: u64,
-    /// What the upgrade adds to the balance the instance holds; the
-    /// balance must cover it.
+    /// What the resize adds to the instance's hold.
     pub balance_reservation_increase_microusd: u64,
     /// What a successful downgrade gives back from the instance's hold.
     #[serde(default)]
     pub balance_reservation_decrease_microusd: u64,
+    /// The existing trial hold that would move to cash at enqueue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial_hold_transfer_microusd: Option<u64>,
     /// Whether the resize is a same-disk compute downgrade.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub downgrade: bool,
