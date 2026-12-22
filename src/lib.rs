@@ -9268,6 +9268,7 @@ async fn execute_account(cli: &Cli, api: &ApiClient, command: &AccountCommand) -
             let summary = keys::key_summary(&seed)?;
             notice(&signup_terms_line("signing up"));
             let request = ActivateAccountRequest {
+                initial_website_login: None,
                 authentication_public_key: summary.authentication_public_key,
                 billing_public_key: summary.billing_verifying_key,
                 recovery_public_key: summary.recovery_public_key,
@@ -9378,6 +9379,7 @@ async fn execute_account(cli: &Cli, api: &ApiClient, command: &AccountCommand) -
             let seed = load_account_seed(cli)?;
             let summary = keys::key_summary(&seed)?;
             let request = ActivateAccountRequest {
+                initial_website_login: None,
                 authentication_public_key: summary.authentication_public_key,
                 billing_public_key: summary.billing_verifying_key,
                 recovery_public_key: summary.recovery_public_key,

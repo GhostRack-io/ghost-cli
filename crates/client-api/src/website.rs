@@ -13,6 +13,16 @@ pub struct ActivateAccountRequest {
     pub authentication_public_key: String,
     pub billing_public_key: String,
     pub recovery_public_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_website_login: Option<InitialWebsiteLoginRequest>,
+}
+
+/// The browser-generated website login requested for a new account.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct InitialWebsiteLoginRequest {
+    pub account_alias: String,
+    pub public_key: String,
 }
 
 /// A trial claim, made (`CreateTrialClaim`): the browser opens
@@ -177,6 +187,8 @@ pub struct ActivateWithCreditLinkRequest {
     pub authentication_public_key: String,
     pub billing_public_key: String,
     pub recovery_public_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_website_login: Option<InitialWebsiteLoginRequest>,
 }
 
 /// Redeems a credit link for the account (`RedeemCreditLink`): the link
@@ -833,6 +845,8 @@ pub struct ActivateWithEvmDepositRequest {
     pub maximum_activation_fee_microusd: u64,
     #[serde(default)]
     pub lookup: EvmDepositLookup,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_website_login: Option<InitialWebsiteLoginRequest>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
