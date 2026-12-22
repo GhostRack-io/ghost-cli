@@ -5893,11 +5893,25 @@ impl Summary {
                 "full_cpu_per_month",
                 "resize",
                 "hold_change",
+                "moves_to_cash_reserve",
                 "available",
             ],
             rows: upgrades
                 .into_iter()
                 .map(|upgrade| {
+                    let mut hold_changes = Vec::new();
+                    if upgrade.balance_reservation_increase_microusd > 0 {
+                        hold_changes.push(format!(
+                            "+{}",
+                            pretty::dollars(upgrade.balance_reservation_increase_microusd)
+                        ));
+                    }
+                    if upgrade.balance_reservation_decrease_microusd > 0 {
+                        hold_changes.push(format!(
+                            "-{}",
+                            pretty::dollars(upgrade.balance_reservation_decrease_microusd)
+                        ));
+                    }
                     json!({
                         "offering_id": upgrade.offering_id,
                         "cpu": ghostrack_client_api::hypervisor::size_cpu_text(upgrade.vcpu_count),
@@ -5908,13 +5922,9 @@ impl Summary {
                             upgrade.full_utilization_price_microusd_per_month
                         ),
                         "resize": if upgrade.downgrade { "downgrade" } else { "upgrade" },
-                        "hold_change": if upgrade.balance_reservation_decrease_microusd > 0 {
-                            format!("-{}", pretty::dollars(upgrade.balance_reservation_decrease_microusd))
-                        } else if upgrade.balance_reservation_increase_microusd > 0 {
-                            format!("+{}", pretty::dollars(upgrade.balance_reservation_increase_microusd))
-                        } else {
-                            String::new()
-                        },
+                        "hold_change": hold_changes.join(" / "),
+                        "moves_to_cash_reserve": upgrade.trial_hold_transfer_microusd
+                            .map(pretty::exact_dollars).unwrap_or_default(),
                         "available": upgrade.available,
                     })
                 })
@@ -14886,7 +14896,12 @@ fn upgrade_quote(
         rows.push(QuoteRow::Money(
             "Released",
             pretty::dollars(upgrade.balance_reservation_decrease_microusd),
-            "back to your balance on success".to_owned(),
+            if upgrade.downgrade {
+                "back to your balance on success"
+            } else {
+                "on success"
+            }
+            .to_owned(),
         ));
     }
     if let Some(amount) = upgrade.trial_hold_transfer_microusd {
@@ -32025,12 +32040,27 @@ mod tests {
         let mut quote = quoted_upgrade(true);
         quote.trial_hold_transfer_microusd = Some(9_007_199_254_740_995);
         quote.balance_reservation_decrease_microusd = 900_000;
-        let lines = upgrade_quote(&quoted_instance(true), &[quote], "of2_up", false)
+        let instance = quoted_instance(true);
+        let lines = upgrade_quote(&instance, std::slice::from_ref(&quote), "of2_up", false)
             .unwrap()
             .join("\n");
         assert!(lines.contains("$9007199254.740995"));
         assert!(lines.contains("--max-trial-hold-transfer-microusd 9007199254740995 with --yes"));
         assert!(lines.contains("+$1.20") && lines.contains("$0.90"));
+        assert!(!lines.contains("back to your balance"), "{lines}");
+
+        quote.downgrade = true;
+        let lines = upgrade_quote(&instance, std::slice::from_ref(&quote), "of2_up", false)
+            .unwrap()
+            .join("\n");
+        assert!(lines.contains("back to your balance on success"), "{lines}");
+
+        let table = Summary::upgrades(vec![quote, quoted_upgrade(true)]);
+        assert!(table.columns.contains(&"moves_to_cash_reserve"));
+        assert_eq!(table.rows[0]["hold_change"], "+$1.20 / -$0.90");
+        assert_eq!(table.rows[0]["moves_to_cash_reserve"], "$9007199254.740995");
+        assert_eq!(table.rows[1]["hold_change"], "+$1.20");
+        assert_eq!(table.rows[1]["moves_to_cash_reserve"], "");
     }
 
     /// The upgrade quote names the size and the prices before and after, and
