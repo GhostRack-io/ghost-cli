@@ -213,6 +213,7 @@ fn a_collections_tar_is_what_tar_reads_and_as_long_as_computed() {
     )
     .unwrap();
     let artifact = ToPublish {
+        authorization: "Grant token.sig".into(),
         name: "dist".into(),
         path: "dist".into(),
         cid: scanned[0].cid.clone().unwrap(),
@@ -280,6 +281,11 @@ struct FakeNode {
     too_large: Option<String>,
 }
 
+/// The authorization [`source`] gives the artifact of `cid`.
+fn authorization(cid: &str) -> String {
+    format!("Grant {cid}.sig")
+}
+
 /// Each upload's CID and body.
 type Received = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
@@ -332,10 +338,12 @@ async fn serve(node: FakeNode) -> String {
                     .strip_prefix("PUT /v1/uploads/")
                     .and_then(|rest| rest.split(' ').next())
                 {
-                    assert!(
-                        head.to_ascii_lowercase()
-                            .contains("authorization: grant token.sig")
-                    );
+                    // Each upload carries its own artifact's authorization.
+                    let sent = head.lines().find_map(|line| {
+                        let (name, value) = line.split_once(": ")?;
+                        name.eq_ignore_ascii_case("authorization").then_some(value)
+                    });
+                    assert_eq!(sent, Some(authorization(cid).as_str()));
                     node.received.lock().unwrap().push((cid.to_owned(), body));
                     let (status, code) = if node.too_large.as_deref() == Some(cid) {
                         (413, "too_large")
@@ -401,13 +409,13 @@ fn source(dir: &Path) -> GrantFile {
     )
     .unwrap();
     GrantFile {
-        authorization: "Grant token.sig".into(),
         root,
         artifacts: scanned
             .into_iter()
             .map(|scanned| ToPublish {
                 name: scanned.name,
                 path: scanned.path,
+                authorization: authorization(scanned.cid.as_deref().unwrap()),
                 cid: scanned.cid.unwrap(),
                 kind: scanned.kind,
                 bytes: scanned.bytes,
@@ -560,6 +568,38 @@ async fn publish_fails_when_no_node_takes_an_artifact_or_it_changed() {
         .await
         .unwrap_err();
     assert!(error.to_string().starts_with("invalid node origin"));
+}
+
+#[tokio::test]
+async fn a_grant_file_with_a_bad_authorization_uploads_nothing() {
+    let dir = tempdir();
+    let grant = source(dir.path());
+    let node = fake("node", 0, 201, "");
+    let origins = vec![serve(node.clone()).await];
+    let longest = format!("Grant {}", "a".repeat(4096 - "Grant ".len()));
+    for bad in [
+        format!("{longest}a"),
+        "Grant a\rb".into(),
+        "Grant a\nb".into(),
+        "Bearer token".into(),
+        String::new(),
+    ] {
+        // The last one's, so that the first could have been uploaded.
+        let mut grant = grant.clone();
+        grant.artifacts.last_mut().unwrap().authorization = bad.clone();
+        let error = publish(&client(false).unwrap(), &grant, &origins, true)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "invalid grant file", "{bad:?}");
+    }
+    assert!(node.received.lock().unwrap().is_empty());
+    // A file with one authorization for all is not read.
+    let mut old = serde_json::to_value(&grant).unwrap();
+    old["authorization"] = "Grant token.sig".into();
+    for artifact in old["artifacts"].as_array_mut().unwrap() {
+        artifact.as_object_mut().unwrap().remove("authorization");
+    }
+    assert!(serde_json::from_value::<GrantFile>(old).is_err());
 }
 
 #[derive(clap::Parser)]

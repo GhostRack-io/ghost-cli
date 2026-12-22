@@ -110,13 +110,18 @@ pub(crate) struct ToPublish {
     pub cid: String,
     pub kind: Kind,
     pub bytes: u64,
+    /// `Grant <token>`, the `Authorization` value of its upload.
+    pub authorization: String,
 }
+
+/// The most bytes of an `Authorization` value: the proxy before the nodes
+/// passes on no longer header value.
+#[cfg(unix)]
+const MAX_AUTHORIZATION_BYTES: usize = 4096;
 
 /// The grant file the app writes for `publish`, root-only.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct GrantFile {
-    /// `Grant <token>`, the `Authorization` value.
-    pub authorization: String,
     /// The directory the artifacts' paths are relative to.
     pub root: PathBuf,
     pub artifacts: Vec<ToPublish>,
@@ -823,7 +828,6 @@ enum Sent {
 async fn send(
     client: &reqwest::Client,
     origin: &str,
-    authorization: &str,
     root: &Arc<anchored::Entry>,
     artifact: &ToPublish,
     members: &[(String, u64)],
@@ -835,7 +839,7 @@ async fn send(
     let progress = Arc::new(Progress::default());
     let request = client
         .put(format!("{origin}/v1/uploads/{}", artifact.cid))
-        .header(reqwest::header::AUTHORIZATION, authorization)
+        .header(reqwest::header::AUTHORIZATION, &artifact.authorization)
         .header(reqwest::header::CONTENT_LENGTH, length)
         .body(reqwest::Body::wrap_stream(body(
             Arc::clone(root),
@@ -930,7 +934,11 @@ pub(crate) async fn publish(
     allow_http: bool,
 ) -> Result<Vec<Published>> {
     anyhow::ensure!(
-        grant.authorization.starts_with("Grant ") && !grant.authorization.contains(['\r', '\n']),
+        grant.artifacts.iter().all(|artifact| {
+            artifact.authorization.starts_with("Grant ")
+                && !artifact.authorization.contains(['\r', '\n'])
+                && artifact.authorization.len() <= MAX_AUTHORIZATION_BYTES
+        }),
         "invalid grant file"
     );
     for origin in origins {
@@ -1003,16 +1011,7 @@ pub(crate) async fn publish(
                 if refused.contains(&origin) {
                     continue;
                 }
-                match send(
-                    client,
-                    &origin,
-                    &grant.authorization,
-                    &root,
-                    artifact,
-                    &members,
-                )
-                .await
-                {
+                match send(client, &origin, &root, artifact, &members).await {
                     Sent::Taken(answer) => break 'tried answer,
                     Sent::Changed(why) => anyhow::bail!(why),
                     Sent::Refused(why) => {
