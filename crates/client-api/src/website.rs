@@ -5719,6 +5719,8 @@ pub enum StockImageInit {
     Systemd,
     /// `OpenRC`, under busybox init.
     Openrc,
+    /// FreeBSD rc, used for staged canary candidates.
+    Rc,
     /// An init system of a newer backend, which this release does not know.
     #[serde(other)]
     Unknown,
@@ -10976,6 +10978,24 @@ pub struct ImageRefreshVerdict {
     pub passed: bool,
     #[serde(default)]
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freebsd: Option<FreeBsdImageRefreshEvidence>,
+}
+
+/// The runner's evidence from the standing FreeBSD container canary.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct FreeBsdImageRefreshEvidence {
+    pub run_id: Uuid,
+    pub release: String,
+    pub slug: String,
+    /// The full canonical OCI reference, pinned by digest.
+    pub digest: String,
+    pub instance_id: Uuid,
+    pub redeploy_job_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_job_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_job_id: Option<Uuid>,
 }
 
 /// How a recorded refresh run ended ([`ImageRefreshRunRecordedView`]).
@@ -11027,7 +11047,40 @@ pub struct ImageRefreshRunRecordedView {
 
 #[cfg(test)]
 mod tests {
-    use super::{TRAFFIC_PRICE_UNIT_BYTES, traffic_bytes_parts, traffic_charge};
+    use super::{
+        RecordImageRefreshRunRequest, TRAFFIC_PRICE_UNIT_BYTES, traffic_bytes_parts, traffic_charge,
+    };
+
+    #[test]
+    fn image_refresh_records_round_trip_freebsd_evidence() {
+        use serde_json::json;
+
+        let run_id = "0193a000-0000-7000-8000-000000000001";
+        let release = "images-20261224-1";
+        let slug = "freebsd-15.2";
+        let old = json!({
+            "run_id": run_id, "kind": "container", "outcome": "tested", "message": "",
+            "container_release": release, "changed": [slug],
+            "started_at": "2026-12-24T01:00:00Z", "finished_at": "2026-12-24T01:10:00Z",
+            "canary": {"images": {(slug): {"passed": true, "message": "passed"}}},
+        });
+        let mut prior = old.clone();
+        prior["canary"]["images"][slug]["freebsd"] = json!({
+            "run_id": run_id, "release": release, "slug": slug,
+            "digest": format!("ghcr.io/ghostrack-io/freebsd@sha256:{}", "b".repeat(64)),
+            "instance_id": "0193a000-0000-7000-8000-000000000002",
+            "redeploy_job_id": "0193a000-0000-7000-8000-000000000003",
+        });
+        let mut restarted = prior.clone();
+        let evidence = &mut restarted["canary"]["images"][slug]["freebsd"];
+        evidence["stop_job_id"] = json!("0193a000-0000-7000-8000-000000000004");
+        evidence["start_job_id"] = json!("0193a000-0000-7000-8000-000000000005");
+        for value in [old, prior, restarted] {
+            let decoded: RecordImageRefreshRunRequest =
+                serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), value);
+        }
+    }
 
     #[test]
     fn traffic_is_charged_per_tb_rounded_down() {
