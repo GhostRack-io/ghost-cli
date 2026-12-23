@@ -1172,8 +1172,10 @@ pub(crate) fn binary_size(bytes: u64) -> String {
 /// `network_ingress_bytes` and `network_egress_bytes`, the mesh's
 /// `sent_bytes` and `received_bytes` (also `wan_` and `lan_`), a gateway's
 /// `arrived_bytes`, `delivered_bytes` and `dropped_bytes` (`ghost instance
-/// gateway-traffic`), and a VPN's `in_bytes`, `out_bytes` and
-/// `traffic_month_bytes`.
+/// gateway-traffic`), a VPN's `in_bytes`, `out_bytes` and
+/// `traffic_month_bytes`, and the traffic allowances: a gateway's
+/// `monthly_traffic_bytes`, `vultr_included_traffic_bytes` and
+/// `gateway_minimum_traffic_bytes`, and `traffic_since_created_bytes`.
 fn is_traffic_key(key: &str) -> bool {
     [
         "ingress_bytes",
@@ -1184,6 +1186,8 @@ fn is_traffic_key(key: &str) -> bool {
         "delivered_bytes",
         "dropped_bytes",
         "traffic_month_bytes",
+        "traffic_bytes",
+        "traffic_since_created_bytes",
     ]
     .iter()
     .any(|suffix| key.ends_with(suffix))
@@ -1843,6 +1847,19 @@ mod tests {
         assert_eq!(number("arrived_bytes", json!(2_811_183_104_u64)), "2.8 GB");
         assert_eq!(number("delivered_bytes", json!(1_u64 << 30)), "1.1 GB");
         assert_eq!(number("dropped_bytes", json!(104_857_600)), "104.9 MB");
+        // A gateway's monthly allowance is set in GB and shown in TB
+        // (`ghost admin gateways set-limits --monthly-traffic-gb 14999`).
+        assert_eq!(
+            number("monthly_traffic_bytes", json!(14_999_099_539_456_u64)),
+            "15 TB"
+        );
+        assert_eq!(
+            number(
+                "gateway_minimum_traffic_bytes",
+                json!(2_000_000_000_000_u64)
+            ),
+            "2 TB"
+        );
         assert_eq!(number("disk_read_bytes", json!(1_u64 << 40)), "1 TiB");
         assert_eq!(number("cpu_time_ns", json!(12_345_678_901_u64)), "12.35 s");
         assert_eq!(number("cpu_time_ns", json!(0)), "0.00 s");
