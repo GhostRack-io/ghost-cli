@@ -15,6 +15,7 @@ pub use dispatch::dispatch;
 mod console;
 #[cfg(unix)]
 mod ghostd;
+mod ipv6;
 mod keys;
 mod nixos;
 mod pretty;
@@ -26,6 +27,7 @@ mod vpn;
 pub use console::run_console;
 #[cfg(unix)]
 pub use ghostd::run_direct;
+pub use ipv6::ipv6_prefix_id;
 pub use pretty::Terminal;
 
 use std::{
@@ -51,35 +53,35 @@ use ghostrack_client_api::{
         AccountDeposits, AccountHistory, AccountSlaCredits, ActivateAccount, AddIpAddresses,
         AddPrivateRenter, AddTicketMessage, ApproveHostAgentUpdate, AuthorizeBackupRestore,
         CancelBackup, CancelHostAgentUpdate, CancelInstanceDelete, ChangeGateway,
-        CheckHostPublicPath, CheckIpAddress, CompleteOperationIntent, CreateBackup,
-        CreateGithubLink, CreateGithubSignup, CreateHostEnrollmentToken, CreateInstance,
-        CreateInstanceSnapshot, CreateIpPool, CreateLoginGrant, CreatePayout, CreateTicket,
-        DeclareHostEmergency, DeleteBackup, DeleteInstance, DeleteInstanceSnapshot, DeleteIpPool,
-        DownloadBackup, EndInstanceRescue, GetAccount, GetAccountBalance, GetActivationTerms,
-        GetBackup, GetBackupPricing, GetBackupSchedule, GetDepositLookup, GetGithubClaim,
-        GetHostAgentUpdate, GetHostNetworkTests, GetHostPricing, GetHostPrivacy, GetHttpProxy,
-        GetIncident, GetInstance, GetInstanceConsoleLog, GetInstanceGatewayTraffic,
+        ChangeHostIpv6Prefix, CheckHostPublicPath, CheckIpAddress, CompleteOperationIntent,
+        CreateBackup, CreateGithubLink, CreateGithubSignup, CreateHostEnrollmentToken,
+        CreateInstance, CreateInstanceSnapshot, CreateIpPool, CreateLoginGrant, CreatePayout,
+        CreateTicket, DeclareHostEmergency, DeleteBackup, DeleteInstance, DeleteInstanceSnapshot,
+        DeleteIpPool, DownloadBackup, EndInstanceRescue, GetAccount, GetAccountBalance,
+        GetActivationTerms, GetBackup, GetBackupPricing, GetBackupSchedule, GetDepositLookup,
+        GetGithubClaim, GetHostAgentUpdate, GetHostNetworkTests, GetHostPricing, GetHostPrivacy,
+        GetHttpProxy, GetIncident, GetInstance, GetInstanceConsoleLog, GetInstanceGatewayTraffic,
         GetInstanceLogs, GetInstanceMesh, GetInstanceMeshUsage, GetInstanceMovePreview,
         GetInstanceUsage, GetJob, GetOffering, GetOperationIntent, GetProviderAgents,
         GetProviderBalance, GetProviderDisplayName, GetProviderHost, GetProviderHostInstanceUsage,
         GetProviderHostMetrics, GetProviderOutage, GetProviderReliability, GetProviderUptime,
         GetTicket, HandOverIpPool, KeepBackup, ListAuthKeys, ListBackupMeshHosts, ListBackups,
-        ListContainerImages, ListImages, ListIncidents, ListInstanceAddressChanges,
-        ListInstanceBackups, ListInstanceMeshHosts, ListInstanceSnapshots, ListInstanceTags,
-        ListInstanceUpgrades, ListInstances, ListIpPools, ListJobs, ListLocations,
-        ListNotifications, ListOfferings, ListPayouts, ListPrivateRenters, ListProviderConversions,
-        ListProviderHosts, ListProviderOutages, ListProviderReviews, ListSessions, ListTickets,
-        MigrateAccountSeed, MoveGatewayLocation, MoveInstance, ProviderHostBackupRecovery,
-        RecoverHostBackup, RedeployInstance, ReinstallInstance, RemoveHttpProxyEntry,
-        RemoveIpAddress, RemovePrivateRenter, RemoveWebsitePassword, RenameInstance,
-        RequestProviderDisplayName, RescueInstance, ResetInstanceAccess, ResetInstanceSnapshot,
-        RestoreBackup, RetireHost, RetryHostAgentUpdate, RevokeSession, RevokeSessions,
-        RotateGatewayKeys, SaveHttpProxyEntry, ScheduleHostRetirement, ScheduleInstanceRetirement,
-        SetBackupSchedule, SetHostAgentUpdatePolicy, SetHostPrivate, SetHostRentalAdmission,
-        SetHostUplink, SetIncidentState, SetInstanceBandwidthLimit, SetInstanceFirewall,
-        SetInstancePower, SetPayoutAddress, SetPortForwards, SetTagRedundant, SetTicketState,
-        SetWebsitePassword, StartAgentUpdateSequence, StopAgentUpdateSequence, TagInstance,
-        UnlinkGithub, UpdateHostPricing, UpdateInstance, UpgradeInstance,
+        ListContainerImages, ListHostIpv6Prefixes, ListImages, ListIncidents,
+        ListInstanceAddressChanges, ListInstanceBackups, ListInstanceMeshHosts,
+        ListInstanceSnapshots, ListInstanceTags, ListInstanceUpgrades, ListInstances, ListIpPools,
+        ListJobs, ListLocations, ListNotifications, ListOfferings, ListPayouts, ListPrivateRenters,
+        ListProviderConversions, ListProviderHosts, ListProviderOutages, ListProviderReviews,
+        ListSessions, ListTickets, MigrateAccountSeed, MoveGatewayLocation, MoveInstance,
+        ProviderHostBackupRecovery, RecoverHostBackup, RedeployInstance, ReinstallInstance,
+        RemoveHttpProxyEntry, RemoveIpAddress, RemovePrivateRenter, RemoveWebsitePassword,
+        RenameInstance, RequestProviderDisplayName, RescueInstance, ResetInstanceAccess,
+        ResetInstanceSnapshot, RestoreBackup, RetireHost, RetryHostAgentUpdate, RevokeSession,
+        RevokeSessions, RotateGatewayKeys, SaveHttpProxyEntry, ScheduleHostRetirement,
+        ScheduleInstanceRetirement, SetBackupSchedule, SetHostAgentUpdatePolicy, SetHostPrivate,
+        SetHostRentalAdmission, SetHostUplink, SetIncidentState, SetInstanceBandwidthLimit,
+        SetInstanceFirewall, SetInstancePower, SetPayoutAddress, SetPortForwards, SetTagRedundant,
+        SetTicketState, SetWebsitePassword, StartAgentUpdateSequence, StopAgentUpdateSequence,
+        TagInstance, UnlinkGithub, UpdateHostPricing, UpdateInstance, UpgradeInstance,
         WithdrawProviderDisplayName, WriteProviderReview,
     },
     hypervisor::{GuestInitializationStatus, HostMode, PowerState, RestartPolicy},
@@ -106,31 +108,32 @@ use ghostrack_client_api::{
         InstanceKind, InstanceListQuery, InstanceMeshView, InstanceMovePreview,
         InstanceProjectionView, InstanceSnapshotView, InstanceSnapshotsView, InstanceSort,
         InstanceSource, InstanceState, InstanceStateFilter, InstanceTagView, InstanceUpgradeView,
-        InstanceView, IpChoice, JobAccepted, JobEventView, JobKind, JobPage, JobState,
-        JobStateFilter, JobStepState, JobView, KindChoice, LedgerKind, LocationView, LoginGrant,
-        MAX_SSH_PUBLIC_KEYS, MemoryChoice, MeshHostsView, MigrateAccountSeedRequest,
-        MoveGatewayLocationRequest, MoveInstanceAccepted, MoveInstanceRequest, OfferingView,
-        PortForwardChange, PrivateRenterView, ProviderAgentsView, ProviderBalanceView,
-        ProviderConversionView, ProviderDisplayNameView, ProviderHostDetailView, ProviderHostView,
-        ProviderIncidentSeverity, ProviderIncidentState, ProviderIncidentView,
-        ProviderOutageDetailView, ProviderOutagePage, ProviderPayoutAddressView,
-        ProviderPayoutView, ProviderReliabilityView, ProviderUptimeView, RecoverHostBackupRequest,
-        RecoverHostBackupView, RedeployInstanceRequest, RedeploySetting, ReinstallInstanceRequest,
-        RenameInstanceRequest, RequestProviderDisplayNameRequest, RescueInstanceRequest,
-        ResetInstanceAccessRequest, RestoreBackupRequest, RotateGatewayKeysRequest,
-        SSH_PUBLIC_KEY_TYPES, SaveHttpProxyEntryRequest, ScheduleHostRetirementRequest,
-        ScheduleInstanceRetirementRequest, SessionRevocationView, SetAgentUpdatePolicyRequest,
-        SetBackupScheduleRequest, SetHostPrivateRequest, SetHostRentalPauseRequest,
-        SetHostUplinkRequest, SetInstanceBandwidthLimitRequest, SetInstanceFirewallRequest,
-        SetPortForwardsRequest, SetPowerStateRequest, SetProviderIncidentStateRequest,
-        SetProviderPayoutAddressRequest, SetSupportTicketStateRequest, SetTagRedundantRequest,
-        SetWebsitePasswordRequest, SortOrder, StartAgentUpdateSequenceRequest,
-        SupportTicketCategory, SupportTicketPriority, SupportTicketResourceInput,
-        SupportTicketState, SupportTicketSummaryView, SupportTicketView, SupportWaitingOn,
-        TAG_RULE, TagInstanceRequest, TrialClaimStatus, TrialClaimStatusView, TrialClaimView,
-        UpdateInstanceRequest, UpgradeInstanceRequest, UserNotificationView,
-        WebsitePasswordRemoved, WebsitePasswordView, backup_byte_charge, readable_console_log,
-        readable_console_output, valid_hostname, valid_ssh_public_key, valid_tag,
+        InstanceView, IpChoice, Ipv6PrefixChangeRequest, Ipv6PrefixView, JobAccepted, JobEventView,
+        JobKind, JobPage, JobState, JobStateFilter, JobStepState, JobView, KindChoice, LedgerKind,
+        LocationView, LoginGrant, MAX_SSH_PUBLIC_KEYS, MemoryChoice, MeshHostsView,
+        MigrateAccountSeedRequest, MoveGatewayLocationRequest, MoveInstanceAccepted,
+        MoveInstanceRequest, OfferingView, PortForwardChange, PrivateRenterView,
+        ProviderAgentsView, ProviderBalanceView, ProviderConversionView, ProviderDisplayNameView,
+        ProviderHostDetailView, ProviderHostView, ProviderIncidentSeverity, ProviderIncidentState,
+        ProviderIncidentView, ProviderOutageDetailView, ProviderOutagePage,
+        ProviderPayoutAddressView, ProviderPayoutView, ProviderReliabilityView, ProviderUptimeView,
+        RecoverHostBackupRequest, RecoverHostBackupView, RedeployInstanceRequest, RedeploySetting,
+        ReinstallInstanceRequest, RenameInstanceRequest, RequestProviderDisplayNameRequest,
+        RescueInstanceRequest, ResetInstanceAccessRequest, RestoreBackupRequest,
+        RotateGatewayKeysRequest, SSH_PUBLIC_KEY_TYPES, SaveHttpProxyEntryRequest,
+        ScheduleHostRetirementRequest, ScheduleInstanceRetirementRequest, SessionRevocationView,
+        SetAgentUpdatePolicyRequest, SetBackupScheduleRequest, SetHostPrivateRequest,
+        SetHostRentalPauseRequest, SetHostUplinkRequest, SetInstanceBandwidthLimitRequest,
+        SetInstanceFirewallRequest, SetPortForwardsRequest, SetPowerStateRequest,
+        SetProviderIncidentStateRequest, SetProviderPayoutAddressRequest,
+        SetSupportTicketStateRequest, SetTagRedundantRequest, SetWebsitePasswordRequest, SortOrder,
+        StartAgentUpdateSequenceRequest, SupportTicketCategory, SupportTicketPriority,
+        SupportTicketResourceInput, SupportTicketState, SupportTicketSummaryView,
+        SupportTicketView, SupportWaitingOn, TAG_RULE, TagInstanceRequest, TrialClaimStatus,
+        TrialClaimStatusView, TrialClaimView, UpdateInstanceRequest, UpgradeInstanceRequest,
+        UserNotificationView, WebsitePasswordRemoved, WebsitePasswordView, backup_byte_charge,
+        readable_console_log, readable_console_output, valid_hostname, valid_ssh_public_key,
+        valid_tag,
     },
     website_password,
 };
@@ -1507,6 +1510,12 @@ enum ProviderHostCommand {
         #[arg(long)]
         dry_run: bool,
     },
+    /// The IPv6 prefixes a cloud host reports: list them, give its guests
+    /// addresses from one, or stop.
+    Ipv6 {
+        #[command(subcommand)]
+        command: ProviderHostIpv6Command,
+    },
     /// Permanently retire an empty host enrollment while preserving history.
     Delete {
         /// Host ID, from `ghost provider hosts`.
@@ -1517,6 +1526,44 @@ enum ProviderHostCommand {
         #[command(flatten)]
         mutation: IdempotencyArgs,
     },
+}
+
+#[derive(Subcommand)]
+enum ProviderHostIpv6Command {
+    /// List the IPv6 prefixes the host reports, the active one first.
+    List {
+        /// Host ID, from `ghost provider hosts`.
+        host_id: Uuid,
+    },
+    /// Give the host's guests IPv6 from a prefix it reports: a /128 each
+    /// from an on-link prefix, a /80 each from a routed one.
+    ///
+    /// Activate only a prefix the server's provider assigned to this host
+    /// alone: an on-link /64 may be shared with other servers. A host has
+    /// one active prefix; disable it first to activate another.
+    Activate {
+        #[command(flatten)]
+        change: ProviderHostIpv6Change,
+        /// How the server's provider delivers the prefix: `on-link`, where
+        /// its router asks for each address, or `routed` to the host.
+        #[arg(long, value_parser = ["on-link", "routed"])]
+        delivery: String,
+    },
+    /// Give new guests no IPv6 from the prefix; the guests keep theirs.
+    Disable {
+        #[command(flatten)]
+        change: ProviderHostIpv6Change,
+    },
+}
+
+#[derive(Args)]
+struct ProviderHostIpv6Change {
+    /// Host ID, from `ghost provider hosts`.
+    host_id: Uuid,
+    /// The prefix as `ghost provider host ipv6 list` lists it, or its ID.
+    prefix: String,
+    #[command(flatten)]
+    mutation: IdempotencyArgs,
 }
 
 #[derive(Subcommand)]
@@ -8644,6 +8691,44 @@ async fn execute_provider(api: &ApiClient, command: &ProviderCommand) -> Result<
                     .await?;
                 to_value(host)
             }
+            ProviderHostCommand::Ipv6 { command } => match command {
+                ProviderHostIpv6Command::List { host_id } => {
+                    let prefixes: Vec<Ipv6PrefixView> = api
+                        .read(&ListHostIpv6Prefixes { host_id: *host_id }, "")
+                        .await?;
+                    to_value(prefixes)
+                }
+                ProviderHostIpv6Command::Activate { change, .. }
+                | ProviderHostIpv6Command::Disable { change } => {
+                    let (action, delivery) = match command {
+                        ProviderHostIpv6Command::Activate { delivery, .. } => {
+                            ("activate", Some(delivery.replace('-', "_")))
+                        }
+                        _ => ("disable", None),
+                    };
+                    let prefix_id = ipv6_prefix_id(
+                        api,
+                        &ListHostIpv6Prefixes {
+                            host_id: change.host_id,
+                        },
+                        &change.prefix,
+                        "host",
+                    )
+                    .await?;
+                    let prefix: Ipv6PrefixView = api
+                        .write_retryable(
+                            &ChangeHostIpv6Prefix {
+                                host_id: change.host_id,
+                                prefix_id,
+                                action: action.to_owned(),
+                            },
+                            &Ipv6PrefixChangeRequest { delivery },
+                            &change.mutation.key(),
+                        )
+                        .await?;
+                    to_value(prefix)
+                }
+            },
             ProviderHostCommand::Delete {
                 host_id,
                 yes,
@@ -23461,6 +23546,129 @@ mod tests {
         assert_eq!(all.rows[3]["host_per_month"], Value::Null);
         assert!(all.note.is_none());
         assert!(Cli::try_parse_from(["ghost", "provider", "hosts", "--retired"]).is_ok());
+    }
+
+    /// `ghost provider host ipv6` lists a host's prefixes, and changes one
+    /// by the prefix as listed, in any spelling, or by its ID; an
+    /// activation names the delivery, a disable none.
+    #[tokio::test]
+    async fn a_hosts_ipv6_prefixes_are_listed_and_changed() {
+        let host = "01900000-0000-7000-8000-000000000601".to_owned();
+        let prefix_id = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0a01);
+        let prefix = |status: &str| {
+            json!({
+                "id": prefix_id, "prefix": "2001:db8:1:2::/64", "interface": "enp1s0",
+                "delivery": "on_link", "status": status, "missing_since": null,
+                "activated_at": null, "held_addresses": 0,
+                "reported_at": "2026-12-20T09:00:00Z",
+            })
+        };
+        let listed = json!([prefix("reported")]);
+        for (args, valid) in [
+            (vec!["list", &host], true),
+            (vec!["activate", &host, "p", "--delivery", "routed"], true),
+            (vec!["activate", &host, "p"], false),
+            (vec!["activate", &host, "p", "--delivery", "on_link"], false),
+            (vec!["disable", &host, "p"], true),
+            (vec!["disable", &host], false),
+        ] {
+            let mut line = vec!["ghost", "provider", "host", "ipv6"];
+            line.extend(&args);
+            assert_eq!(Cli::try_parse_from(&line).is_ok(), valid, "{args:?}");
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let seed = directory.path().join("account.seed");
+        keys::generate_seed(&seed).unwrap();
+
+        let (url, received) = canned_server(vec![(200, listed.to_string())]).await;
+        let result = execute(&account_command(
+            &url,
+            &seed,
+            &["provider", "host", "ipv6", "list", &host],
+        ))
+        .await
+        .unwrap();
+        assert_eq!(result[0]["prefix"], "2001:db8:1:2::/64");
+        assert_eq!(
+            request_lines(&received),
+            [format!("GET /v1/provider/hosts/{host}/ipv6-prefixes")]
+        );
+
+        // By the prefix: the host's list names its ID.
+        let (url, received) = canned_server(vec![
+            (200, listed.to_string()),
+            (200, prefix("active").to_string()),
+        ])
+        .await;
+        let result = execute(&account_command(
+            &url,
+            &seed,
+            &[
+                "provider",
+                "host",
+                "ipv6",
+                "activate",
+                &host,
+                "2001:0DB8:1:2:0::/64",
+                "--delivery",
+                "on-link",
+            ],
+        ))
+        .await
+        .unwrap();
+        assert_eq!(result["status"], "active");
+        assert_eq!(
+            request_lines(&received)[1],
+            format!("POST /api/mut/v1/provider/hosts/{host}/ipv6-prefixes/{prefix_id}/activate")
+        );
+        let body: Value = serde_json::from_slice(&received.lock().unwrap()[1].1).unwrap();
+        assert_eq!(body, json!({"delivery": "on_link"}));
+
+        // By its ID, without a listing.
+        let (url, received) = canned_server(vec![(200, prefix("disabled").to_string())]).await;
+        execute(&account_command(
+            &url,
+            &seed,
+            &[
+                "provider",
+                "host",
+                "ipv6",
+                "disable",
+                &host,
+                &prefix_id.to_string(),
+            ],
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            request_lines(&received),
+            [format!(
+                "POST /api/mut/v1/provider/hosts/{host}/ipv6-prefixes/{prefix_id}/disable"
+            )]
+        );
+        let body: Value = serde_json::from_slice(&received.lock().unwrap()[0].1).unwrap();
+        assert_eq!(body, json!({}));
+
+        // A prefix the host does not report.
+        let (url, _) = canned_server(vec![(200, listed.to_string())]).await;
+        let error = execute(&account_command(
+            &url,
+            &seed,
+            &[
+                "provider",
+                "host",
+                "ipv6",
+                "disable",
+                &host,
+                "2001:db8:9::/64",
+            ],
+        ))
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("the host reports no prefix 2001:db8:9::/64"),
+            "{error:#}"
+        );
     }
 
     /// `ghost provider host <HOST_ID>` shows the host; `get` still does,
