@@ -84,6 +84,7 @@ use ghostrack_client_api::{
         TagInstance, UnlinkGithub, UpdateHostPricing, UpdateInstance, UpgradeInstance,
         WithdrawProviderDisplayName, WriteProviderReview,
     },
+    flake_ref::{RefKind, exact_ref},
     hypervisor::{GuestInitializationStatus, HostMode, PowerState, RestartPolicy},
     website::{
         AcceptedCharge, AccessResetState, AccountActivationTerms, AccountAuthKeyView,
@@ -413,11 +414,18 @@ enum ImageRefreshCommand {
 
 #[derive(Subcommand)]
 enum RadicleCiCommand {
-    /// Pay for one CI run of the repository's default branch.
+    /// Pay for one CI run of a repository's branch or tag (its default
+    /// branch by default).
     Run {
         /// Repository ID, with or without the rad: prefix.
         #[arg(value_parser = parse_radicle_rid)]
         repo: String,
+        /// Run this branch.
+        #[arg(long, value_name = "NAME", conflicts_with = "tag")]
+        branch: Option<String>,
+        /// Run this tag.
+        #[arg(long, value_name = "NAME")]
+        tag: Option<String>,
         /// Builder tier.
         #[arg(long, default_value = "4k", value_parser = ["2k", "4k", "8k", "16k", "32k"])]
         tier: String,
@@ -4300,16 +4308,25 @@ async fn execute_command(cli: &Cli) -> Result<Value> {
             command:
                 RadicleCiCommand::Run {
                     repo,
+                    branch,
+                    tag,
                     tier,
                     idempotency_key,
                 },
         } => {
+            let mut body = json!({"rid": repo, "tier": tier});
+            let named = [(RefKind::Branch, branch), (RefKind::Tag, tag)];
+            for (kind, name) in named {
+                if let Some(name) = name {
+                    body["ref"] = exact_ref(kind, name)?.into();
+                }
+            }
             api_client(cli)?
                 .app(
                     "radicle_ci",
                     "POST",
                     "/runs",
-                    Some(&json!({"rid": repo, "tier": tier})),
+                    Some(&body),
                     idempotency_key.as_deref(),
                 )
                 .await
@@ -19417,6 +19434,51 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("within this app's retry window, repeat the exact request with --idempotency-key a-stable-app-key"));
+    }
+
+    #[tokio::test]
+    async fn radicle_ci_run_names_a_branch_or_a_tag() {
+        let rid = "rad:z3PWbzRz9HsiXdhELm9rydBY4cYeK";
+        let (url, received) = canned_server(vec![(202, "{}".to_owned()); 2]).await;
+        let directory = tempfile::tempdir().unwrap();
+        let seed = directory.path().join("account.seed");
+        fixture_seed(&seed);
+        let run = |flags: &[&str]| {
+            let arguments = [&["radicle-ci", "run", rid], flags].concat();
+            account_command(&url, &seed, &arguments)
+        };
+        for flags in [["--branch", "release/1.0"], ["--tag", "v1.0.0"]] {
+            execute(&run(&flags)).await.unwrap();
+        }
+        // Refused before a request is sent.
+        assert!(execute(&run(&["--tag", "a..b"])).await.is_err());
+        let sent: Vec<Value> = received
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, body)| serde_json::from_slice(body).unwrap())
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                json!({"rid": rid, "tier": "4k", "ref": "refs/heads/release/1.0"}),
+                json!({"rid": rid, "tier": "4k", "ref": "refs/tags/v1.0.0"}),
+            ]
+        );
+        let both = Cli::try_parse_from([
+            "ghost",
+            "radicle-ci",
+            "run",
+            rid,
+            "--branch",
+            "main",
+            "--tag",
+            "v1",
+        ]);
+        assert_eq!(
+            both.err().unwrap().kind(),
+            clap::error::ErrorKind::ArgumentConflict
+        );
     }
 
     #[tokio::test]
