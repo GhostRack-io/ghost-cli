@@ -18273,6 +18273,63 @@ mod tests {
         );
     }
 
+    /// The balance running out names what its cleanup deletes and, while the
+    /// trial credit pays the rest, when the balance alone is gone.
+    #[test]
+    fn account_balance_shows_what_runs_out() {
+        let output = json!({
+            "available_microusd": 1_000_000,
+            "reserved_microusd": 0,
+            "total_microusd": 1_000_000,
+            "provider_earnings_microusd": 0,
+            "available_payout_microusd": 0,
+            "funding_status": {
+                "state": "warning", "scope": "cash_only",
+                "warning_started_at": "2026-11-10T09:00:00Z",
+                "projected_exhaustion_at": "2026-12-17T09:00:00Z",
+                "projected_cash_only_exhaustion_at": "2026-11-17T09:00:00Z",
+                "projected_daily_burn_microusd": 300_000,
+                "exhausted_at": null, "cleanup_started_at": null, "last_error": null,
+            },
+            "provider_credits": [],
+            "trial": null,
+        });
+        let cli = Cli::try_parse_from(["ghost", "account", "balance"]).unwrap();
+        let text = render_result(&cli, &output, Terminal::plain());
+        for (label, value) in [
+            ("scope", "cash_only"),
+            (
+                "projected_cash_only_exhaustion_at",
+                "2026-11-17 09:00:00 UTC",
+            ),
+        ] {
+            assert!(
+                text.lines()
+                    .any(|line| line.trim_start().starts_with(label) && line.contains(value)),
+                "{text}"
+            );
+        }
+    }
+
+    /// An older backend names no scope: its cleanups are of the whole
+    /// account. A newer one's is unknown rather than an error.
+    #[test]
+    fn a_funding_status_without_a_scope_is_of_the_account() {
+        use ghostrack_client_api::website::{AccountFundingScope, AccountFundingView};
+        let mut status = json!({
+            "state": "stopping", "warning_started_at": "2026-11-10T09:00:00Z",
+            "projected_exhaustion_at": null, "projected_daily_burn_microusd": 0,
+            "exhausted_at": "2026-11-10T09:00:00Z", "cleanup_started_at": "2026-11-10T09:00:00Z",
+            "last_error": null,
+        });
+        let view: AccountFundingView = serde_json::from_value(status.clone()).unwrap();
+        assert_eq!(view.scope, AccountFundingScope::Account);
+        assert_eq!(view.projected_cash_only_exhaustion_at, None);
+        status["scope"] = "something_newer".into();
+        let view: AccountFundingView = serde_json::from_value(status).unwrap();
+        assert_eq!(view.scope, AccountFundingScope::Unknown);
+    }
+
     /// `deposit lookup` needs no account, prints one line per output with
     /// its return where it has one, and `--json` the view; `account
     /// activation-terms` closes with what becomes of a deposit without its

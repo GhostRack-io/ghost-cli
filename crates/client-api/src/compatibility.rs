@@ -16,6 +16,7 @@ use serde::{
 /// This registry names the enums used by the crate's views and messages.
 pub const CLIENT_DECODED_ENUMS: &[&str] = &[
     "AccessResetState",
+    "AccountFundingScope",
     "AccountFundingState",
     "AgentUpdatePolicy",
     "AgentUpdateSequenceHostPhase",
@@ -120,6 +121,7 @@ fallback!(
     crate::website::AgentUpdateSequenceState,
     crate::website::ProviderAgentState,
     crate::website::ProviderSort,
+    crate::website::AccountFundingScope,
     crate::website::AccountFundingState,
     crate::website::BackupDestinationKind,
     crate::website::BackupPurpose,

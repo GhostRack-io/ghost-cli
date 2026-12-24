@@ -6967,11 +6967,34 @@ pub enum AccountFundingState {
     Unknown,
 }
 
+/// What a funding cleanup deletes.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountFundingScope {
+    /// The account's instances, VPN connections and backups.
+    #[default]
+    Account,
+    /// Only those the account's trial credit does not pay for.
+    CashOnly,
+    /// A variant of a newer release, which this one does not know.
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct AccountFundingView {
     pub state: AccountFundingState,
+    /// What the cleanup deletes. Absent from older backends, whose cleanups
+    /// are of the whole account.
+    #[serde(default)]
+    pub scope: AccountFundingScope,
     pub warning_started_at: DateTime<Utc>,
     pub projected_exhaustion_at: Option<DateTime<Utc>>,
+    /// When the available balance runs out for what the trial credit does
+    /// not pay for, while there is credit left for the rest. Absent from
+    /// older backends.
+    #[serde(default)]
+    pub projected_cash_only_exhaustion_at: Option<DateTime<Utc>>,
     pub projected_daily_burn_microusd: u64,
     pub exhausted_at: Option<DateTime<Utc>>,
     pub cleanup_started_at: Option<DateTime<Utc>>,
