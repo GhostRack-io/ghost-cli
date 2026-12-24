@@ -89,17 +89,17 @@ use ghostrack_client_api::{
     website::{
         AcceptedCharge, AccessResetState, AccountActivationTerms, AccountAuthKeyView,
         AccountBackupListQuery, AccountBalanceView, AccountGithubView, AccountProjectionView,
-        AccountView, ActivateAccountRequest, ActiveSessionView, AddCloudIpAddressesRequest,
-        AddPrivateRenterRequest, AddSupportTicketMessageRequest, AgentUpdateAttemptRequest,
-        AgentUpdateAttemptView, AgentUpdatePolicy, AgentUpdateSequenceHostPhase,
-        AgentUpdateSequenceView, AgentUpdateState, AgentUpdateWindow, ApproveAgentUpdateRequest,
-        AuthorizeBackupRestoreRequest, BACKUP_DOWNLOAD_RENEWAL, BackupDestinationFilter,
-        BackupDestinationKind, BackupDownloadView, BackupPricingView, BackupScheduleFrequency,
-        BackupScheduleRuleInput, BackupScheduleRuleView, BackupScheduleView, BackupSort,
-        BackupStateFilter, BackupView, ChangeGatewayRequest, CloneHost, CloudBandwidthOffer,
-        CloudBandwidthQuote, CloudIpAddressInput, CloudIpAddressView, CloudIpPoolScope,
-        CloudIpPoolView, ContainerEnvVar, ContainerImageView, ContainerLogView,
-        CreateBackupRequest, CreateCloudIpPoolRequest, CreateContainerRequest,
+        AccountTrialView, AccountView, ActivateAccountRequest, ActiveSessionView,
+        AddCloudIpAddressesRequest, AddPrivateRenterRequest, AddSupportTicketMessageRequest,
+        AgentUpdateAttemptRequest, AgentUpdateAttemptView, AgentUpdatePolicy,
+        AgentUpdateSequenceHostPhase, AgentUpdateSequenceView, AgentUpdateState, AgentUpdateWindow,
+        ApproveAgentUpdateRequest, AuthorizeBackupRestoreRequest, BACKUP_DOWNLOAD_RENEWAL,
+        BackupDestinationFilter, BackupDestinationKind, BackupDownloadView, BackupPricingView,
+        BackupScheduleFrequency, BackupScheduleRuleInput, BackupScheduleRuleView,
+        BackupScheduleView, BackupSort, BackupStateFilter, BackupView, ChangeGatewayRequest,
+        CloneHost, CloudBandwidthOffer, CloudBandwidthQuote, CloudIpAddressInput,
+        CloudIpAddressView, CloudIpPoolScope, CloudIpPoolView, ContainerEnvVar, ContainerImageView,
+        ContainerLogView, CreateBackupRequest, CreateCloudIpPoolRequest, CreateContainerRequest,
         CreateHostEnrollmentTokenRequest, CreateInstanceRequest, CreateInstanceSnapshotRequest,
         CreateProviderPayoutRequest, CreateSupportTicketRequest, DeclareHostEmergencyRequest,
         DepositLookupView, DiskChoice, DownloadBackupRequest, GatewayTier, GatewayTrafficView,
@@ -7649,7 +7649,8 @@ fn github_credit_notice(status: &TrialClaimStatusView) {
 }
 
 /// What a sign-up that made the account without the trial credit says:
-/// why, and that a deposit to `deposit_memo` adds funds.
+/// why, that a deposit to `deposit_memo` adds funds, and the trial's limits
+/// that hold until then.
 fn signup_without_credit(status: &TrialClaimStatusView, deposit_memo: &str) -> String {
     let reason = status
         .trial_credit_refusal
@@ -7658,9 +7659,27 @@ fn signup_without_credit(status: &TrialClaimStatusView, deposit_memo: &str) -> S
             format!(": {}", escape_control(reason.trim_end_matches('.')))
         });
     format!(
-        "No trial credit{reason}.\nThe account starts with a $0 balance.\nTo add funds: make an MMX deposit with the deposit memo {}.\nTo see the deposit address: ghost account activation-terms",
-        escape_control(deposit_memo)
+        "No trial credit{reason}.\nThe account starts with a $0 balance.\nTo add funds: make an MMX deposit with the deposit memo {}.\nTo see the deposit address: ghost account activation-terms\n{}",
+        escape_control(deposit_memo),
+        trial_limit_lines()
     )
+}
+
+/// Whether the trial still has credit to spend, as the website shows it.
+fn live_trial(trial: &AccountTrialView) -> bool {
+    trial.ended_at.is_none() && trial.credit_left_microusd > 0 && trial.expires_at > Utc::now()
+}
+
+/// The account's trial in the result `fields`: the credit while it is live,
+/// and the limits while they hold.
+fn show_trial(fields: &mut serde_json::Map<String, Value>, trial: &AccountTrialView) -> Result<()> {
+    if live_trial(trial) {
+        fields.insert("trial".to_owned(), to_value(trial)?);
+    }
+    if trial.limited {
+        fields.insert("trial_note".to_owned(), json!(TRIAL_LIMITS));
+    }
+    Ok(())
 }
 
 /// What a trial may rent, as the lines of a notice: a short list, then
@@ -9364,17 +9383,15 @@ async fn execute_account(cli: &Cli, api: &ApiClient, command: &AccountCommand) -
             // `linked_at`); only the readable form turns it into one line
             // ([`readable_sections`]).
             let mut shown = to_value(account)?;
-            // A trial shows its credit and limits; the balance is only
-            // read for them, so a failure to read it hides nothing else.
+            // A trial shows its credit while it is live, and its limits;
+            // the balance is only read for them, so a failure to read it
+            // hides nothing else.
             if let Ok(AccountBalanceView {
                 trial: Some(trial), ..
             }) = api.read::<GetAccountBalance>(&GetAccountBalance, "").await
                 && let Some(fields) = shown.as_object_mut()
             {
-                fields.insert("trial".to_owned(), to_value(&trial)?);
-                if trial.limited {
-                    fields.insert("trial_note".to_owned(), json!(TRIAL_LIMITS));
-                }
+                show_trial(fields, &trial)?;
             }
             Ok(shown)
         }
@@ -9402,7 +9419,7 @@ async fn execute_account(cli: &Cli, api: &ApiClient, command: &AccountCommand) -
             }
             let status = follow_github_claim(cli, api, &claim, GithubClaimUse::Signup).await?;
             let trial = match api.read(&GetAccountBalance, "").await {
-                Ok(AccountBalanceView { trial, .. }) => trial,
+                Ok(AccountBalanceView { trial, .. }) => trial.filter(live_trial),
                 Err(_) => None,
             };
             notice(&format!(
@@ -9509,8 +9526,13 @@ async fn execute_account(cli: &Cli, api: &ApiClient, command: &AccountCommand) -
             to_value(account)
         }
         AccountCommand::Balance => {
-            let balance: AccountBalanceView = api.read(&GetAccountBalance, "").await?;
-            to_value(balance)
+            let mut balance: AccountBalanceView = api.read(&GetAccountBalance, "").await?;
+            let trial = balance.trial.take();
+            let mut shown = to_value(balance)?;
+            if let (Some(trial), Some(fields)) = (trial, shown.as_object_mut()) {
+                show_trial(fields, &trial)?;
+            }
+            Ok(shown)
         }
         AccountCommand::Notifications { command: None } => {
             let notifications: Vec<UserNotificationView> = api.read(&ListNotifications, "").await?;
@@ -30579,7 +30601,8 @@ mod tests {
         assert_eq!(
             signup_without_credit(&status, &memo),
             format!(
-                "No trial credit: trials are closed at the moment.\nThe account starts with a $0 balance.\nTo add funds: make an MMX deposit with the deposit memo {memo}.\nTo see the deposit address: ghost account activation-terms"
+                "No trial credit: trials are closed at the moment.\nThe account starts with a $0 balance.\nTo add funds: make an MMX deposit with the deposit memo {memo}.\nTo see the deposit address: ghost account activation-terms\n{}",
+                trial_limit_lines()
             )
         );
     }
@@ -30869,7 +30892,7 @@ mod tests {
             "funding_status": null, "provider_credits": [],
             "trial": {
                 "credit_left_microusd": 4_500_000,
-                "expires_at": "2026-11-01T10:00:00Z",
+                "expires_at": "2099-11-01T10:00:00Z",
                 "limited": true,
                 "lift_needs_microusd": 6_000_000,
             },
@@ -30914,6 +30937,37 @@ mod tests {
                     && line.trim_end().ends_with(" -")),
             "{text}"
         );
+
+        // A limited trial without live credit (a sign-up without credit, or
+        // one that ended) shows its limits alone, in both results.
+        let not_live = [
+            ("credit_left_microusd", json!(0)),
+            ("ended_at", json!("2026-10-20T10:00:00Z")),
+            ("expires_at", json!("2026-10-20T10:00:00Z")),
+        ];
+        for (name, value) in not_live {
+            let mut balance = balance.clone();
+            balance["trial"][name] = value;
+            let (url, _) =
+                canned_server(vec![(200, account.to_string()), (200, balance.to_string())]).await;
+            let cli = account_command(&url, &seed, &["account", "show"]);
+            let shown = execute(&cli).await.unwrap();
+            assert!(shown.get("trial").is_none(), "{name}: {shown}");
+            assert_eq!(shown["trial_note"], TRIAL_LIMITS, "{name}");
+            let (url, _) = canned_server(vec![(200, balance.to_string())]).await;
+            let cli = account_command(&url, &seed, &["account", "balance"]);
+            let shown = execute(&cli).await.unwrap();
+            assert!(shown["trial"].is_null(), "{name}: {shown}");
+            assert_eq!(shown["trial_note"], TRIAL_LIMITS, "{name}");
+            let text = render_result(&cli, &shown, Terminal::plain());
+            assert!(!text.contains("credit_left"), "{text}");
+            assert!(text.contains(TRIAL_LIMITS), "{text}");
+        }
+        let (url, _) = canned_server(vec![(200, balance.to_string())]).await;
+        let cli = account_command(&url, &seed, &["account", "balance"]);
+        let shown = execute(&cli).await.unwrap();
+        assert_eq!(shown["trial"]["credit_left_microusd"], 4_500_000);
+        assert_eq!(shown["trial_note"], TRIAL_LIMITS);
 
         let refusal = json!({"code": "trial_limit", "message": "a trial account has at most 2 instances at once"});
         let api = canned_api(vec![(403, refusal.to_string())]).await;
