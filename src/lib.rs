@@ -7433,7 +7433,15 @@ fn provider_terms_line() -> String {
 }
 
 /// What a trial may rent, said once the trial is made and in `account show`.
-const TRIAL_LIMITS: &str = "A trial rents with a shared IP at any size on GhostRack's own hosts and up to 2 vCPUs from approved providers. It sends no outgoing mail and cannot offer hosts. A deposit lifts these limits. The trial credit still ends on its date.";
+macro_rules! trial_limits {
+    () => {
+        "A trial rents with a shared IP at any size on GhostRack's own hosts and up to 2 vCPUs from approved providers. It sends no outgoing mail and cannot offer hosts. A deposit lifts these limits."
+    };
+}
+const TRIAL_LIMITS: &str = concat!(trial_limits!(), " The trial credit still ends on its date.");
+/// [`TRIAL_LIMITS`] for a trial without credit left, which has no date to
+/// end on (the owner, 2026-12-25).
+const TRIAL_LIMITS_WITHOUT_CREDIT: &str = trial_limits!();
 
 /// How long a GitHub claim lives, as the notice says: the longest the
 /// backend lets a link wait for its GitHub sign-in.
@@ -7661,7 +7669,7 @@ fn signup_without_credit(status: &TrialClaimStatusView, deposit_memo: &str) -> S
     format!(
         "No trial credit{reason}.\nThe account starts with a $0 balance.\nTo add funds: make an MMX deposit with the deposit memo {}.\nTo see the deposit address: ghost account activation-terms\n{}",
         escape_control(deposit_memo),
-        trial_limit_lines()
+        trial_limit_lines(false)
     )
 }
 
@@ -7677,24 +7685,31 @@ fn show_trial(fields: &mut serde_json::Map<String, Value>, trial: &AccountTrialV
         fields.insert("trial".to_owned(), to_value(trial)?);
     }
     if trial.limited {
-        fields.insert("trial_note".to_owned(), json!(TRIAL_LIMITS));
+        let limits = if live_trial(trial) {
+            TRIAL_LIMITS
+        } else {
+            TRIAL_LIMITS_WITHOUT_CREDIT
+        };
+        fields.insert("trial_note".to_owned(), json!(limits));
     }
     Ok(())
 }
 
 /// What a trial may rent, as the lines of a notice: a short list, then
-/// what a deposit does. [`TRIAL_LIMITS`] says the same in one sentence for
-/// the JSON result.
-fn trial_limit_lines() -> String {
-    [
+/// what a deposit does, and with `credit` that the credit still ends.
+/// [`TRIAL_LIMITS`] says the same in one sentence for the JSON result.
+fn trial_limit_lines(credit: bool) -> String {
+    let mut lines = vec![
         "A trial account:",
         "  rents with a shared IP at any size on GhostRack's own hosts and up to 2 vCPUs from approved providers",
         "  sends no outgoing mail",
         "  cannot offer hosts",
         "A deposit lifts these limits.",
-        "The trial credit still ends on its date.",
-    ]
-    .join("\n")
+    ];
+    if credit {
+        lines.push("The trial credit still ends on its date.");
+    }
+    lines.join("\n")
 }
 
 /// The GitHub login a finished claim names, as `@login`.
@@ -9428,7 +9443,7 @@ async fn execute_account(cli: &Cli, api: &ApiClient, command: &AccountCommand) -
             ));
             if status.trial_credit {
                 github_credit_notice(&status);
-                notice(&trial_limit_lines());
+                notice(&trial_limit_lines(true));
                 notice("To see what a trial can rent: ghost catalog offerings --ip shared");
             } else {
                 notice(&signup_without_credit(&status, &summary.deposit_memo));
@@ -30602,7 +30617,7 @@ mod tests {
             signup_without_credit(&status, &memo),
             format!(
                 "No trial credit: trials are closed at the moment.\nThe account starts with a $0 balance.\nTo add funds: make an MMX deposit with the deposit memo {memo}.\nTo see the deposit address: ghost account activation-terms\n{}",
-                trial_limit_lines()
+                trial_limit_lines(false)
             )
         );
     }
@@ -30953,15 +30968,16 @@ mod tests {
             let cli = account_command(&url, &seed, &["account", "show"]);
             let shown = execute(&cli).await.unwrap();
             assert!(shown.get("trial").is_none(), "{name}: {shown}");
-            assert_eq!(shown["trial_note"], TRIAL_LIMITS, "{name}");
+            assert_eq!(shown["trial_note"], TRIAL_LIMITS_WITHOUT_CREDIT, "{name}");
             let (url, _) = canned_server(vec![(200, balance.to_string())]).await;
             let cli = account_command(&url, &seed, &["account", "balance"]);
             let shown = execute(&cli).await.unwrap();
             assert!(shown["trial"].is_null(), "{name}: {shown}");
-            assert_eq!(shown["trial_note"], TRIAL_LIMITS, "{name}");
+            assert_eq!(shown["trial_note"], TRIAL_LIMITS_WITHOUT_CREDIT, "{name}");
             let text = render_result(&cli, &shown, Terminal::plain());
             assert!(!text.contains("credit_left"), "{text}");
-            assert!(text.contains(TRIAL_LIMITS), "{text}");
+            assert!(text.contains(TRIAL_LIMITS_WITHOUT_CREDIT), "{text}");
+            assert!(!text.contains("still ends on its date"), "{text}");
         }
         let (url, _) = canned_server(vec![(200, balance.to_string())]).await;
         let cli = account_command(&url, &seed, &["account", "balance"]);
@@ -32236,7 +32252,8 @@ mod tests {
             text.contains("trials are closed") && text.contains("memo1"),
             "{text}"
         );
-        let limits = trial_limit_lines();
+        assert!(trial_limit_lines(false).ends_with("A deposit lifts these limits."));
+        let limits = trial_limit_lines(true);
         assert!(limits.starts_with(
             "A trial account:\n  rents with a shared IP at any size on GhostRack's own hosts and up to 2 vCPUs from approved providers\n"
         ));
