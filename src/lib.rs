@@ -2871,8 +2871,7 @@ struct ProxyAddArgs {
     /// `https`.
     #[arg(long)]
     no_redirect: bool,
-    /// Send a PROXY protocol v2 header with the visitor's address;
-    /// `passthrough` only.
+    /// Send a PROXY protocol v2 header with the visitor's address.
     #[arg(long)]
     proxy_protocol: bool,
     #[command(flatten)]
@@ -2913,10 +2912,10 @@ struct ProxySetArgs {
     /// Serve plain HTTP too, without redirecting it; `http` and `https`.
     #[arg(long)]
     no_redirect: bool,
-    /// Send a PROXY protocol v2 header; `passthrough` only.
+    /// Send a PROXY protocol v2 header with the visitor's address.
     #[arg(long, conflicts_with = "no_proxy_protocol")]
     proxy_protocol: bool,
-    /// Stop sending the PROXY protocol v2 header; `passthrough` only.
+    /// Stop sending the PROXY protocol v2 header.
     #[arg(long)]
     no_proxy_protocol: bool,
     #[command(flatten)]
@@ -2933,12 +2932,7 @@ struct ProxyRemoveArgs {
 }
 
 /// Refuse the flags that do not fit `protocol`, with the reason.
-fn proxy_fit(
-    protocol: HttpProxyProtocol,
-    origin_host: bool,
-    redirect: bool,
-    proxy_protocol: bool,
-) -> Result<()> {
+fn proxy_fit(protocol: HttpProxyProtocol, origin_host: bool, redirect: bool) -> Result<()> {
     let passthrough = protocol == HttpProxyProtocol::Https;
     if passthrough && origin_host {
         bail!(
@@ -2950,21 +2944,13 @@ fn proxy_fit(
             "passthrough always redirects plain HTTP to HTTPS: --redirect and --no-redirect apply to http and https"
         );
     }
-    if !passthrough && proxy_protocol {
-        bail!("the PROXY protocol header applies to passthrough only");
-    }
     Ok(())
 }
 
 /// The route `ghost instance proxy INSTANCE add` asks for.
 fn proxy_add_entry(args: &ProxyAddArgs) -> Result<HttpProxyEntry> {
     let protocol = args.protocol.wire();
-    proxy_fit(
-        protocol,
-        args.origin_host.is_some(),
-        args.no_redirect,
-        args.proxy_protocol,
-    )?;
+    proxy_fit(protocol, args.origin_host.is_some(), args.no_redirect)?;
     let passthrough = protocol == HttpProxyProtocol::Https;
     let hostname = args.hostname.clone().map(Some);
     Ok(HttpProxyEntry {
@@ -3033,7 +3019,6 @@ fn proxy_set_entry(saved: &HttpProxyView, args: &ProxySetArgs) -> Result<HttpPro
         protocol,
         args.origin_host.is_some() || args.no_origin_host,
         args.redirect || args.no_redirect,
-        args.proxy_protocol || args.no_proxy_protocol,
     )?;
     let named = args.rename.is_some()
         || args.port.is_some()
@@ -19981,16 +19966,19 @@ mod tests {
         );
         assert_eq!(passthrough.routing_hostname, None);
         assert_eq!(passthrough.send_proxy_protocol, Some(true));
-        for refused in [
-            &["app", "--port", "80", "--proxy-protocol"][..],
-            &[
+        for word in ["http", "https"] {
+            let entry = proxy_add(&[
                 "app",
                 "--port",
                 "80",
                 "--protocol",
-                "https",
+                word,
                 "--proxy-protocol",
-            ],
+            ])
+            .unwrap();
+            assert_eq!(entry.send_proxy_protocol, Some(true), "{word}");
+        }
+        for refused in [
             &[
                 "app",
                 "--port",
@@ -19999,7 +19987,7 @@ mod tests {
                 "passthrough",
                 "--origin-host",
                 "x.test",
-            ],
+            ][..],
             &[
                 "app",
                 "--port",
@@ -20068,7 +20056,12 @@ mod tests {
         assert!(error.contains("nothing to change"), "{error}");
         let error = set(&["nope", "--port", "80"]).unwrap_err().to_string();
         assert!(error.contains("app, secure, pass"), "{error}");
-        assert!(set(&["app", "--proxy-protocol"]).is_err());
+        for route in ["app", "secure"] {
+            for (flag, sent) in [("--proxy-protocol", true), ("--no-proxy-protocol", false)] {
+                let entry = set(&[route, flag]).unwrap();
+                assert_eq!(entry.send_proxy_protocol, Some(sent), "{route} {flag}");
+            }
+        }
         assert!(set(&["pass", "--origin-host", "x.test"]).is_err());
         assert!(set(&["pass", "--no-redirect"]).is_err());
     }
