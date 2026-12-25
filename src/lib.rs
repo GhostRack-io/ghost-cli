@@ -11913,7 +11913,7 @@ fn forced_backup_line(
 ) -> Option<String> {
     let safety = instance.deletion_safety?;
     // A failed instance is reinstalled without one: a failed reinstall
-    // left it so, which took one first if it was old enough.
+    // left it so, which took one first if one was due.
     if safety.backup_first_skipped || instance.state == InstanceState::Failed {
         return None;
     }
