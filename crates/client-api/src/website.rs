@@ -2060,6 +2060,7 @@ impl<'de> Deserialize<'de> for InstanceListQuery {
 pub enum InstanceStateFilter {
     Running,
     Stopped,
+    Paused,
     Provisioning,
     PendingPayment,
     Deleting,
@@ -2069,9 +2070,10 @@ pub enum InstanceStateFilter {
 
 impl InstanceStateFilter {
     /// Every filter, in the order a list offers them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Running,
         Self::Stopped,
+        Self::Paused,
         Self::Provisioning,
         Self::PendingPayment,
         Self::Deleting,
@@ -2086,6 +2088,7 @@ impl InstanceStateFilter {
         match state {
             InstanceState::Running => Some(Self::Running),
             InstanceState::Stopped => Some(Self::Stopped),
+            InstanceState::Paused => Some(Self::Paused),
             InstanceState::Provisioning => Some(Self::Provisioning),
             InstanceState::PendingPayment => Some(Self::PendingPayment),
             InstanceState::Deleting => Some(Self::Deleting),
@@ -2101,6 +2104,7 @@ impl InstanceStateFilter {
         match self {
             Self::Running => "running",
             Self::Stopped => "stopped",
+            Self::Paused => "paused",
             Self::Provisioning => "provisioning",
             Self::PendingPayment => "pending_payment",
             Self::Deleting => "deleting",
@@ -5255,6 +5259,11 @@ pub struct InstanceView {
     /// restore has finished and started the guest again if it ran.
     pub state: InstanceState,
     pub desired_power_state: PowerState,
+    /// Whether the instance can be paused ([`PowerState::Paused`]): its
+    /// host's agent pauses, and the instance is of a kind that can. False
+    /// from older backends.
+    #[serde(default)]
+    pub pause_supported: bool,
     /// Whether the instance still holds its host capacity, which deleting and
     /// reinstalling it need. A failed instance keeps it after a failed
     /// reinstall, and a failed creation only until its cleanup frees it.
@@ -6798,6 +6807,8 @@ pub enum InstanceState {
     Provisioning,
     Running,
     Stopped,
+    /// Halted with its memory kept on its host; a start resumes it.
+    Paused,
     Deleting,
     Deleted,
     Failed,

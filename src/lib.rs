@@ -22185,6 +22185,7 @@ mod tests {
             delete_at: None,
             deletion_safety: None,
             bandwidth_limits: None,
+            pause_supported: false,
             snapshots_supported: false,
             snapshot_reserve_percent: None,
             snapshot_reserve_fixed_bytes: None,
@@ -29402,7 +29403,7 @@ mod tests {
             &["ghost", "instance", "list", "--sort", "cost"],
             &["ghost", "instance", "list", "--sort", "hostname"],
             &["ghost", "instance", "list", "--hostname", "web"],
-            &["ghost", "instance", "list", "--state", "paused"],
+            &["ghost", "instance", "list", "--state", "halted"],
             &["ghost", "instance", "list", "--tag", "Prod"],
         ] {
             assert!(Cli::try_parse_from(conflicting).is_err(), "{conflicting:?}");

@@ -841,6 +841,9 @@ pub enum PowerState {
     /// Force the guest off without asking it and start it again at once,
     /// as a reset button does: for a guest that hangs.
     Reset,
+    /// Halt the guest with its memory kept on its host, to resume it with
+    /// a start. Refused where `InstanceView::pause_supported` is false.
+    Paused,
     /// A variant of a newer release, which this one does not know.
     #[serde(other)]
     #[cfg_attr(feature = "clap", value(skip))]
