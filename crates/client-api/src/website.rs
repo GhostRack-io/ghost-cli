@@ -4772,6 +4772,10 @@ pub struct InstanceUpgradeView {
     /// [`InstanceUpgradeQuery::include_disk`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standard_root_disk_bytes: Option<u64>,
+    /// What the base price holds for the disk above the standard one; only
+    /// with [`InstanceUpgradeQuery::include_disk`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_disk_extra_microusd_per_month: Option<u64>,
     pub base_price_microusd_per_month: u64,
     pub full_utilization_price_microusd_per_month: u64,
     /// What the resize adds to the instance's hold.

@@ -25081,6 +25081,7 @@ mod tests {
             memory_bytes,
             root_disk_bytes: memory_bytes * 16,
             standard_root_disk_bytes: None,
+            root_disk_extra_microusd_per_month: None,
             base_price_microusd_per_month: 3_000_000,
             full_utilization_price_microusd_per_month: 6_000_000,
             balance_reservation_increase_microusd: 1_000_000,
@@ -32729,6 +32730,7 @@ mod tests {
             memory_bytes: 8 << 30,
             root_disk_bytes: 40 << 30,
             standard_root_disk_bytes: None,
+            root_disk_extra_microusd_per_month: None,
             base_price_microusd_per_month: 4_700_000,
             full_utilization_price_microusd_per_month: 14_120_000,
             balance_reservation_increase_microusd: 1_200_000,
@@ -32774,6 +32776,7 @@ mod tests {
         let row = |disk: u64| InstanceUpgradeView {
             root_disk_bytes: disk << 30,
             standard_root_disk_bytes: Some(40 << 30),
+            root_disk_extra_microusd_per_month: None,
             ..quoted_upgrade(true)
         };
         let rows = [row(40), row(50), row(80)];
