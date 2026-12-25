@@ -14237,6 +14237,7 @@ fn job_step_words(key: &str) -> String {
         "move_gateway_lease" => "moving the gateway",
         "change_cloud_address" => "changing the address",
         "switch_cloud_address" => "switching to the new address",
+        "reapply_guest_network" | "reapply_guest_ipv6" => "updating the IPv6",
         "configure_router_gateway" => "configuring the router gateway",
         "unconfigure_router_gateway" => "removing the router gateway",
         "attach_router_address" => "attaching the address",
@@ -14717,6 +14718,7 @@ fn job_kind_words(kind: JobKind) -> String {
         JobKind::RescueInstance => "booting into rescue",
         JobKind::EndInstanceRescue => "ending the rescue",
         JobKind::ChangeCloudAddress => "changing its address",
+        JobKind::ReapplyGuestIpv6 => "updating its IPv6",
         JobKind::MoveInstance => "moving to another host",
         JobKind::UpgradeInstance => "upgrading",
         JobKind::RotateGatewayKeys => "rotating gateway keys",
@@ -22254,6 +22256,7 @@ mod tests {
             console_host_key: None,
             connection_limits: None,
             public_ipv6: None,
+            ipv6_available: false,
         };
         let pricing = BackupPricingView {
             pricing_revision: 7,

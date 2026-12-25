@@ -5265,6 +5265,10 @@ pub struct InstanceView {
     /// backends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_ipv6: Option<String>,
+    /// Whether the instance, which has no IPv6, can be given one now
+    /// (`AddInstanceIpv6`). False from older backends.
+    #[serde(default)]
+    pub ipv6_available: bool,
     pub gateway_tier: Option<GatewayTier>,
     /// The location of the gateway a home instance is reached through,
     /// once it is placed.
@@ -6669,6 +6673,9 @@ pub enum JobKind {
     /// The renter changed a cloud instance between its Shared IP and a Dedicated IP. Older
     /// releases read it as [`Self::Unknown`].
     ChangeCloudAddress,
+    /// An instance's guest was given its public IPv6, another one or none: the renter added IPv6,
+    /// or the platform followed a change of it. Older releases read it as [`Self::Unknown`].
+    ReapplyGuestIpv6,
     /// The renter moved an instance to another host of its LAN mesh (item
     /// 295b): the job of the new instance that takes over its address.
     /// Older releases read it as [`Self::Unknown`].

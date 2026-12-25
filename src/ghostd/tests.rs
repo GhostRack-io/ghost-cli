@@ -395,6 +395,7 @@ fn instance_fixture() -> InstanceView {
         console_host_key: None,
         connection_limits: None,
         public_ipv6: None,
+        ipv6_available: false,
     }
 }
 
