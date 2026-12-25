@@ -3,6 +3,7 @@ use crate::hypervisor::{
     CpuTier, DriveKind, GuestFirmware, GuestInitializationStatus, HostMode, ImageCacheState,
     PowerState, RestartPolicy, StorageBackend, StorageDeviceInventory,
 };
+use crate::root_disk::{RootDiskOption, RootDiskRate, instance_balance_reservation_microusd};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -568,6 +569,11 @@ pub enum BrowserOperation {
         lan_mesh_id: Option<Uuid>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cloud_bandwidth: Option<CloudBandwidthQuote>,
+        /// The new instance's root disk
+        /// ([`CreateInstanceRequest::root_disk_bytes`]); the size's standard
+        /// one when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        root_disk_bytes: Option<u64>,
     },
     /// Reinstall an instance with exactly this request (item 296).
     ReinstallInstance {
@@ -628,6 +634,11 @@ pub enum BrowserOperationInput {
         lan_mesh_id: Option<Uuid>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cloud_bandwidth: Option<CloudBandwidthQuote>,
+        /// The new instance's root disk
+        /// ([`CreateInstanceRequest::root_disk_bytes`]); the size's standard
+        /// one when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        root_disk_bytes: Option<u64>,
     },
     ReinstallInstance {
         instance_id: Uuid,
@@ -674,6 +685,7 @@ impl From<BrowserOperationInput> for BrowserOperation {
                 tags,
                 lan_mesh_id,
                 cloud_bandwidth,
+                root_disk_bytes,
             } => Self::CreateFromBackup {
                 offering_id,
                 backup_id,
@@ -683,6 +695,7 @@ impl From<BrowserOperationInput> for BrowserOperation {
                 tags,
                 lan_mesh_id,
                 cloud_bandwidth,
+                root_disk_bytes,
             },
             BrowserOperationInput::ReinstallInstance {
                 instance_id,
@@ -2848,6 +2861,11 @@ pub struct OfferingHostStorage {
     /// Largest paid factor available for Dedicated IP and Shared IPv4, respectively.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud_bandwidth_factors: Option<[u8; 2]>,
+    /// The largest root disk, in whole GiB, a new instance of the offering
+    /// can have on this pool now; absent when only the standard disk, and
+    /// from older backends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_disk_max_bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -3063,6 +3081,24 @@ pub struct OfferingView {
     /// Absent (false) from older backends.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ipv6: bool,
+    /// The larger root disks offered by default that a host of the offering
+    /// has room for now ([`crate::root_disk::root_disk_choices`]). Only
+    /// `GET /v1/catalog/offerings/{offering_id}` carries them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub root_disk_options: Vec<RootDiskOption>,
+    /// The exact price of a byte of root disk above standard, for a size
+    /// not among `root_disk_options`; carried as they are, where a host has
+    /// room above standard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_disk_rate: Option<RootDiskRate>,
+    /// The least an instance holds of the balance, and the days of its base
+    /// price it holds otherwise
+    /// ([`crate::root_disk::instance_balance_reservation_microusd`]);
+    /// carried as `root_disk_options` are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_instance_reservation_microusd: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_reservation_days: Option<u32>,
 }
 
 /// The memory modules of one hardware profile, identical ones grouped.
@@ -3145,6 +3181,48 @@ impl OfferingView {
                     && Some(offer.limit_mbit) == quote.limit_mbit
                     && Some(offer.extra_microusd_per_month) == quote.extra_microusd_per_month
             })
+    }
+
+    /// The largest root disk a new instance can have now on `host_id`, or
+    /// on any host of the offering: its standard one where none has room
+    /// above it.
+    #[must_use]
+    pub fn largest_root_disk(&self, host_id: Option<Uuid>) -> u64 {
+        self.host_storage_devices
+            .iter()
+            .filter(|host| host_id.is_none_or(|asked| asked == host.host_id))
+            .filter_map(|host| host.root_disk_max_bytes)
+            .max()
+            .unwrap_or(0)
+            .max(self.root_disk_bytes)
+    }
+
+    /// What the root disk `root_disk_bytes` adds a month to the base price
+    /// and to the price at full CPU, as the backend charges it; `None`
+    /// without the rate or for a disk below the standard one.
+    #[must_use]
+    pub fn root_disk_extra(&self, root_disk_bytes: u64) -> Option<u64> {
+        match root_disk_bytes.checked_sub(self.root_disk_bytes)? {
+            0 => Some(0),
+            extra => self.root_disk_rate?.price(extra),
+        }
+    }
+
+    /// What an instance holds of the balance beyond the offering's
+    /// `balance_reservation_microusd` when its base price is
+    /// `extra_microusd_per_month` more, as admission holds it; `None`
+    /// without the platform's reservation values.
+    #[must_use]
+    pub fn extra_reservation(&self, extra_microusd_per_month: u64) -> Option<u64> {
+        let held = |base| {
+            Some(instance_balance_reservation_microusd(
+                self.minimum_instance_reservation_microusd?,
+                self.instance_reservation_days?,
+                base,
+            ))
+        };
+        let base = self.base_price_microusd_per_month;
+        held(base.saturating_add(extra_microusd_per_month))?.checked_sub(held(base)?)
     }
 
     /// The memory of each hardware profile: `memory_profiles`, or when
@@ -3779,6 +3857,12 @@ pub struct CreateInstanceRequest {
     pub gateway_option: Option<GatewayOfferSelection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud_bandwidth: Option<CloudBandwidthQuote>,
+    /// The root disk: the offering's standard `root_disk_bytes`, or a whole
+    /// number of GiB above it, at most
+    /// [`crate::root_disk::MAX_ROOT_DISK_MULTIPLE`] times it. Absent, the
+    /// standard one. A backend before it refuses the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_disk_bytes: Option<u64>,
     /// Start with the firewall enabled ([`InstanceView::firewall`]): every
     /// public port but the one to SSH is closed from the first forward
     /// written. Shared IP alone. Sent only when true, since a backend
@@ -4533,6 +4617,13 @@ pub struct UpgradeInstanceRequest {
     /// The most of the existing trial hold that may move to cash at enqueue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_trial_hold_transfer_microusd: Option<u64>,
+    /// The root disk the instance has afterwards, never smaller than now:
+    /// its present one, the target size's standard one, or a whole number
+    /// of GiB, at most [`crate::root_disk::MAX_ROOT_DISK_MULTIPLE`] times
+    /// the standard one. Absent, the larger of the first two. A backend
+    /// before it refuses the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_disk_bytes: Option<u64>,
 }
 
 /// Move an instance to another host of its LAN mesh (item 295b): it is
@@ -4565,6 +4656,10 @@ pub struct MoveInstanceRequest {
     /// Omitting both reserve fields keeps the existing setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_reserve_bytes: Option<u64>,
+    /// The new instance's root disk, as
+    /// [`CreateInstanceRequest::root_disk_bytes`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_disk_bytes: Option<u64>,
 }
 
 /// The answer to a move (item 295b): its job, whose resource is the new
@@ -4636,6 +4731,10 @@ pub struct MovePreviewQuery {
     /// Omitting both reserve fields keeps the existing setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_reserve_bytes: Option<u64>,
+    /// The root disk the move would name
+    /// ([`MoveInstanceRequest::root_disk_bytes`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_disk_bytes: Option<u64>,
 }
 
 /// Which sizes to include in the resize options for an instance.
@@ -4645,6 +4744,11 @@ pub struct InstanceUpgradeQuery {
     /// Include eligible same-disk downgrades.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_downgrades: bool,
+    /// Include each size's larger root disks, one entry for each, and the
+    /// present size's. Without it a size has one entry, at the disk a
+    /// resize that names none gives.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_disk: bool,
 }
 
 /// A size available for resize on the instance's host.
@@ -4654,7 +4758,12 @@ pub struct InstanceUpgradeView {
     pub cpu_tier: CpuTier,
     pub vcpu_count: u32,
     pub memory_bytes: u64,
+    /// The root disk the instance has afterwards, which the prices include.
     pub root_disk_bytes: u64,
+    /// The size's standard root disk; only with
+    /// [`InstanceUpgradeQuery::include_disk`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard_root_disk_bytes: Option<u64>,
     pub base_price_microusd_per_month: u64,
     pub full_utilization_price_microusd_per_month: u64,
     /// What the resize adds to the instance's hold.
