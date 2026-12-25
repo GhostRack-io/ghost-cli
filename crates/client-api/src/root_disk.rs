@@ -103,6 +103,9 @@ pub struct RootDiskOption {
     pub extra_microusd_per_month: u64,
     /// What it adds to the offering's `balance_reservation_microusd`.
     pub extra_reservation_microusd: u64,
+    /// Whether a local backup of it fits on every host of the offering.
+    #[serde(default)]
+    pub local_backups: bool,
 }
 
 /// The days of the billing month a base price is stated for.
