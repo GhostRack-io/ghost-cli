@@ -21,8 +21,9 @@ use rustix::io::Errno;
 use super::{MAX_ARTIFACT_BYTES, MAX_ARTIFACTS, MAX_FILES, plain_relative, valid_name};
 
 /// The most directory entries visited in all: bounds a fan-out of linked
-/// directories.
-pub(crate) const MAX_ENTRIES: u64 = MAX_FILES * 4;
+/// directories. Four times the files a run's artifacts may hold, so that
+/// no run within the documented limits meets it.
+pub(crate) const MAX_ENTRIES: u64 = MAX_ARTIFACTS as u64 * MAX_FILES * 4;
 /// The most directories nested in one artifact.
 pub(crate) const MAX_DEPTH: usize = 64;
 
@@ -87,10 +88,17 @@ struct Artifact<'a> {
     files: u64,
 }
 
+/// Whether `error` says that a path leads to nothing: it is gone, or its
+/// link dangles, runs through a file or loops.
+fn leads_nowhere(error: Errno) -> bool {
+    matches!(error, Errno::NOENT | Errno::NOTDIR | Errno::LOOP)
+}
+
 fn describe(path: &str, error: Errno) -> String {
-    match error {
-        Errno::NOENT | Errno::LOOP | Errno::NOTDIR => format!("{path} does not exist"),
-        _ => format!("{path} cannot be read ({})", io::Error::from(error)),
+    if leads_nowhere(error) {
+        format!("{path} does not exist")
+    } else {
+        format!("{path} cannot be read ({})", io::Error::from(error))
     }
 }
 
@@ -222,14 +230,14 @@ impl Stager {
             let stat = match statat(dir, name.as_str(), AtFlags::empty()) {
                 Ok(stat) => stat,
                 // A dangling link, or one gone meanwhile: skipped.
-                Err(Errno::NOENT | Errno::LOOP) => continue,
+                Err(error) if leads_nowhere(error) => continue,
                 Err(error) => return Err(describe(&joined, error)),
             };
             match FileType::from_raw_mode(stat.st_mode) {
                 FileType::RegularFile => {
                     let file = match openat(dir, name.as_str(), ENTRY, Mode::empty()) {
                         Ok(file) => file,
-                        Err(Errno::NOENT | Errno::LOOP) => continue,
+                        Err(error) if leads_nowhere(error) => continue,
                         Err(error) => return Err(describe(&joined, error)),
                     };
                     let stat = fstat(&file).map_err(|error| describe(&joined, error))?;
@@ -241,7 +249,7 @@ impl Stager {
                 FileType::Directory => {
                     let inner = match openat(dir, name.as_str(), DIRECTORY, Mode::empty()) {
                         Ok(inner) => inner,
-                        Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR) => continue,
+                        Err(error) if leads_nowhere(error) => continue,
                         Err(error) => return Err(describe(&joined, error)),
                     };
                     let stat = fstat(&inner).map_err(|error| describe(&joined, error))?;

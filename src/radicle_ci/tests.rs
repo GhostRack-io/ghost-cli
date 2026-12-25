@@ -877,6 +877,8 @@ fn stage_skips_dangling_links_and_other_kinds_inside_and_refuses_them_at_the_top
     let build = dir.path().join("build");
     write(&build, "dist/a", b"a");
     symlink("missing", build.join("dist/dangling")).unwrap();
+    // Dangling too: its target runs through a regular file.
+    symlink("a/x", build.join("dist/through-a-file")).unwrap();
     rustix::fs::mknodat(
         rustix::fs::CWD,
         build.join("dist/fifo"),
@@ -900,6 +902,7 @@ fn stage_skips_dangling_links_and_other_kinds_inside_and_refuses_them_at_the_top
     for (path, error) in [
         ("dangling", "dangling does not exist"),
         ("missing/x", "missing/x does not exist"),
+        ("dist/a/x", "dist/a/x does not exist"),
         // Neither blocks: a FIFO or device is never opened for reading.
         ("fifo", "fifo is not a file or directory"),
         ("device", "device is not a file or directory"),
@@ -920,30 +923,25 @@ fn stage_stops_at_a_cycle_a_fan_out_and_the_byte_cap() {
     symlink("..", build.join("loop/up")).unwrap();
     let refused = stage_paths(&build, &["loop"], &dir.path().join("o1"), 1 << 20).unwrap_err();
     assert_eq!(refused.to_string(), "loop/up/loop is a directory cycle");
-    // Ten links to ten links to twenty links to an empty directory.
-    for (from, to, count) in [("a", "b", 10), ("b", "c", 10), ("c", "d", 20)] {
+    // 23 links to 23 links to one directory of 512 dangling links, which
+    // stage nothing: 270,848 entries below the last links alone.
+    for (from, to, count) in [("a", "../b", 23), ("b", "../c", 23), ("c", "missing", 512)] {
         fs::create_dir_all(build.join(from)).unwrap();
         for n in 0..count {
-            symlink(format!("../{to}"), build.join(format!("{from}/{n}"))).unwrap();
+            symlink(to, build.join(format!("{from}/{n}"))).unwrap();
         }
     }
-    fs::create_dir_all(build.join("d")).unwrap();
     let refused = stage_paths(&build, &["a"], &dir.path().join("o2"), 1 << 20).unwrap_err();
     assert_eq!(
         refused.to_string(),
-        "the artifacts have more than 1024 entries in all"
+        "the artifacts have more than 262144 entries in all"
     );
-    // A link to `/` stops at a bound: the bytes, or the entries of a
-    // large directory listed before its first file.
+    // A link to `/` stops at the bytes.
     symlink("/", build.join("everything")).unwrap();
     let refused = stage_paths(&build, &["everything"], &dir.path().join("o3"), 1).unwrap_err();
-    assert!(
-        [
-            "the artifacts are larger than 1\u{a0}MiB in all",
-            "the artifacts have more than 1024 entries in all"
-        ]
-        .contains(&refused.to_string().as_str()),
-        "{refused}"
+    assert_eq!(
+        refused.to_string(),
+        "the artifacts are larger than 1\u{a0}MiB in all"
     );
     // A directory of too many files.
     for n in 0..=MAX_FILES {
@@ -951,6 +949,33 @@ fn stage_stops_at_a_cycle_a_fan_out_and_the_byte_cap() {
     }
     let refused = stage_paths(&build, &["many"], &dir.path().join("o4"), 1 << 20).unwrap_err();
     assert_eq!(refused.to_string(), "many has more than 256 files");
+}
+
+/// What the documented limits allow is staged: several directories of
+/// nearly 256 files each, and one of many directories.
+#[test]
+fn stage_takes_what_the_limits_of_a_run_allow() {
+    let dir = tempdir();
+    let build = dir.path().join("build");
+    let paths = ["d0", "d1", "d2", "d3", "d4"];
+    for path in paths {
+        for n in 0..250 {
+            write(&build, &format!("{path}/{n}"), path.as_bytes());
+        }
+    }
+    let to = dir.path().join("out");
+    assert_eq!(stage_paths(&build, &paths, &to, 1 << 20).unwrap(), 5);
+    for index in 0..paths.len() {
+        let staged = fs::read_dir(to.join(index.to_string())).unwrap().count();
+        assert_eq!(staged, 250, "{index}");
+    }
+    write(&build, "tree/file", b"file");
+    for n in 0..1100 {
+        fs::create_dir(build.join(format!("tree/{n}"))).unwrap();
+    }
+    let to = dir.path().join("tree");
+    assert_eq!(stage_paths(&build, &["tree"], &to, 1 << 20).unwrap(), 1);
+    assert_eq!(fs::read(to.join("0/file")).unwrap(), b"file");
 }
 
 #[test]
