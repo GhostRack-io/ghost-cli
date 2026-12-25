@@ -4972,8 +4972,8 @@ pub struct SaveHttpProxyEntryRequest {
 pub struct HttpProxyEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect_http_to_https: Option<bool>,
-    /// Send a PROXY protocol v2 header with the client's address before the
-    /// TLS stream (HTTPS passthrough only); omitted keeps the saved value.
+    /// Send a PROXY protocol v2 header with the client's address at the start
+    /// of each connection to the guest; omitted keeps the saved value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_proxy_protocol: Option<bool>,
     #[serde(
@@ -4998,12 +4998,12 @@ pub struct HttpProxyEntry {
 pub struct HttpProxyEntryView {
     #[serde(default = "crate::http_proxy::default_redirect_http_to_https")]
     pub redirect_http_to_https: bool,
-    /// Whether a PROXY protocol v2 header precedes the TLS stream; false on
-    /// older servers.
+    /// Whether each connection to the guest starts with a PROXY protocol v2
+    /// header; false on older servers.
     #[serde(default)]
     pub send_proxy_protocol: bool,
     /// The address the guest sees the PROXY header's connections come from
-    /// (passthrough with the header on); omitted when unknown.
+    /// (with the header on); omitted when unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_source_ipv4: Option<String>,
     #[serde(default)]
