@@ -8,6 +8,7 @@ pub mod http_proxy;
 pub mod hypervisor;
 pub mod nix_automation;
 pub mod release;
+pub mod root_disk;
 pub mod support_window;
 pub mod totp;
 pub mod website;

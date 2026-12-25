@@ -13,6 +13,7 @@ pub use builder::{run_builder_connect, run_builder_run};
 pub use dispatch::dispatch;
 #[cfg(unix)]
 mod console;
+mod disk;
 #[cfg(unix)]
 mod ghostd;
 mod ipv6;
@@ -2245,6 +2246,10 @@ struct CreateInstanceArgs {
     /// Cloud bandwidth in Mbit/s and its monthly extra in USD, such as `250M@4.00`.
     #[arg(long = "bandwidth", value_name = "SPEEDM@PRICE", value_parser = |value: &str| parse_cloud_bandwidth(value).map(RentalBandwidth::Terms))]
     cloud_bandwidth: Option<RentalBandwidth>,
+    /// Root disk: `2x`, `3x` or `4x` of the offering's, or whole GiB up to
+    /// 4x, such as `96GiB`. The GiB above the offering's cost extra per month.
+    #[arg(long, value_name = "SIZE", value_parser = disk::parse_disk_size)]
+    disk: Option<disk::DiskSize>,
     /// OpenSSH public key line for root; repeat for multiple keys.
     // Armor starts with dashes: taken as a value, a private key given here
     // is refused by name, where clap would echo it as an unknown argument.
@@ -2646,6 +2651,11 @@ struct UpgradeArgs {
     /// Authorize a smaller CPU or memory shape with the same disk.
     #[arg(long)]
     downgrade: bool,
+    /// Root disk after the resize: `2x`, `3x` or `4x` of the offering's, or
+    /// whole GiB up to 4x, such as `96GiB`. It never shrinks; without the
+    /// flag the instance keeps its disk, or gets the offering's when larger.
+    #[arg(long, value_name = "SIZE", value_parser = disk::parse_disk_size)]
+    disk: Option<disk::DiskSize>,
     /// Maximum quoted trial hold to move to cash, in microdollars.
     #[arg(long, value_name = "MICROUSD")]
     max_trial_hold_transfer_microusd: Option<u64>,
@@ -2671,6 +2681,10 @@ struct MoveArgs {
     /// none can take it.
     #[arg(long, value_name = "HOST", value_enum)]
     host: Option<CloneHostArg>,
+    /// Root disk of the moved instance: `2x`, `3x` or `4x` of the offering's,
+    /// or whole GiB up to 4x, such as `96GiB`.
+    #[arg(long, value_name = "SIZE", value_parser = disk::parse_disk_size)]
+    disk: Option<disk::DiskSize>,
     /// The part of the moved instance's disk kept for snapshots, in
     /// percent, 0 to 50: the guest sees the rest, and 0 takes no
     /// snapshots. With neither reserve flag, the instance keeps its
@@ -10018,6 +10032,7 @@ async fn approve_browser_operation(
                 tags,
                 lan_mesh_id,
                 cloud_bandwidth,
+                root_disk_bytes,
             } => {
                 Box::pin(execute_instance(
                     cli,
@@ -10032,6 +10047,7 @@ async fn approve_browser_operation(
                         gateway_tier,
                         gateway_location: None,
                         cloud_bandwidth: cloud_bandwidth.map(RentalBandwidth::Approved),
+                        disk: root_disk_bytes.map(disk::DiskSize::Approved),
                         firewall: false,
                         gateway_option: None,
                         ssh_keys: Vec::new(),
@@ -10324,6 +10340,7 @@ async fn quote_operation(
             tags,
             lan_mesh_id,
             cloud_bandwidth,
+            root_disk_bytes,
         } => {
             let backup: BackupView = api
                 .read(
@@ -10359,6 +10376,7 @@ async fn quote_operation(
                 None,
                 RentalQuoteDisplay::Approval,
                 cloud_bandwidth.map(RentalBandwidth::Approved),
+                root_disk_bytes.map(disk::DiskSize::Approved),
             )
             .await?;
         }
@@ -10970,7 +10988,11 @@ async fn execute_instance(
             let approved_bandwidth = args.cloud_bandwidth.and_then(RentalBandwidth::approved);
             let needs_bandwidth_quote =
                 matches!(args.cloud_bandwidth, Some(RentalBandwidth::Terms(_)));
-            let (offering, cloud_bandwidth) = if show_progress || needs_bandwidth_quote {
+            let needs_disk_quote = matches!(
+                args.disk,
+                Some(disk::DiskSize::Multiple(_) | disk::DiskSize::Bytes(_))
+            );
+            let quote = if show_progress || needs_bandwidth_quote || needs_disk_quote {
                 let kind = quoted_kind(container.is_some(), args.image.is_some());
                 quote_offering(
                     api,
@@ -10984,6 +11006,7 @@ async fn execute_instance(
                         RentalQuoteDisplay::Quiet
                     },
                     args.cloud_bandwidth,
+                    args.disk,
                 )
                 .await?
             } else if args.gateway_option.is_none()
@@ -11001,10 +11024,15 @@ async fn execute_instance(
                     )
                     .await
                     .ok();
-                (offering, approved_bandwidth)
+                RentalQuote::unread(offering, approved_bandwidth, args.disk)
             } else {
-                (None, approved_bandwidth)
+                RentalQuote::unread(None, approved_bandwidth, args.disk)
             };
+            let RentalQuote {
+                offering,
+                cloud_bandwidth,
+                root_disk_bytes,
+            } = quote;
             let selection = args.gateway_tier.and_then(|tier| {
                 offering.as_ref().and_then(|offering| {
                     offering_gateway_selection(
@@ -11023,6 +11051,7 @@ async fn execute_instance(
 
             let request = CreateInstanceRequest {
                 cloud_bandwidth,
+                root_disk_bytes,
                 gateway_option,
                 offering_id: args.offering.clone(),
                 source,
@@ -11388,24 +11417,27 @@ async fn execute_instance(
         }
         InstanceCommand::Upgrades { instance_id } => {
             let instance_id = resolve_instance(api, instance_id, InstanceUse::Read).await?;
-            let upgrades: Vec<InstanceUpgradeView> = api
-                .read(&ListInstanceUpgrades { instance_id }, RESIZE_SIZES_QUERY)
-                .await?;
-            to_value(upgrades)
+            to_value(read_upgrades(api, instance_id).await?)
         }
         InstanceCommand::Upgrade(args) => {
             let instance_id = resolve_instance(api, &args.instance_id, InstanceUse::Change).await?;
-            let quoted = if !args.yes || !cli.globals.compact {
+            let named_multiple = matches!(args.disk, Some(disk::DiskSize::Multiple(_)));
+            let (quoted, root_disk_bytes) = if !args.yes || !cli.globals.compact || named_multiple {
                 quote_upgrade(
                     api,
                     instance_id,
                     &args.offering,
                     args.downgrade,
+                    args.disk,
                     !cli.globals.compact,
                 )
-                .await
+                .await?
             } else {
-                None
+                let disk = args
+                    .disk
+                    .map(|size| disk::upgrade_disk(None, &args.offering, size))
+                    .transpose()?;
+                (None, disk)
             };
             if !args.yes {
                 let (transfer, dropped) = if let Some((instance, upgrade)) = &quoted {
@@ -11426,9 +11458,10 @@ async fn execute_instance(
                 return Err(Preview::new(
                     instance_preview_title("Resize", &args.instance_id, Some(instance_id), None),
                     format!(
-                        "a running instance restarts with the new size.\nTo resize: ghost instance upgrade {} --offering {}{}{authorization} --yes",
+                        "a running instance restarts with the new size.\nTo resize: ghost instance upgrade {} --offering {}{}{}{authorization} --yes",
                         escape_control(&instance_reference_text(&args.instance_id)),
                         escape_control(&args.offering),
+                        root_disk_bytes.map(disk::disk_flag).unwrap_or_default(),
                         if args.downgrade { " --downgrade" } else { "" },
                     ),
                 )
@@ -11445,6 +11478,7 @@ async fn execute_instance(
                         offering_id: args.offering.clone(),
                         downgrade: args.downgrade,
                         max_trial_hold_transfer_microusd: args.max_trial_hold_transfer_microusd,
+                        root_disk_bytes,
                     },
                     &retried_by_id(args.mutation.key(), &args.instance_id, instance_id),
                 )
@@ -11453,6 +11487,25 @@ async fn execute_instance(
         }
         InstanceCommand::Move(args) => {
             let instance_id = resolve_instance(api, &args.instance_id, InstanceUse::Change).await?;
+            let root_disk_bytes = match args.disk {
+                Some(size) => {
+                    check_offering_id(&args.offering)?;
+                    let offering: OfferingView = api
+                        .read_as_account(
+                            &GetOffering {
+                                offering_id: args.offering.clone(),
+                            },
+                            "",
+                        )
+                        .await
+                        .map_err(|error| {
+                            error.context("could not read the offering's root disk")
+                        })?;
+                    let disk = disk::rental_disk(&offering, size, None)?;
+                    Some(disk.bytes).filter(|bytes| *bytes > offering.root_disk_bytes)
+                }
+                None => None,
+            };
             if !cli.globals.compact {
                 quote_move(
                     api,
@@ -11461,6 +11514,7 @@ async fn execute_instance(
                     args.host,
                     args.snapshot_space,
                     args.snapshot_space_size,
+                    root_disk_bytes,
                 )
                 .await?;
             }
@@ -11472,7 +11526,7 @@ async fn execute_instance(
                 return Err(Preview::new(
                     instance_preview_title("Move", &args.instance_id, Some(instance_id), None),
                     format!(
-                        "a move stops the instance for the copy of its disk, which gets a new ID.\nTo move: ghost instance move {} --offering {}{}{} --yes",
+                        "a move stops the instance for the copy of its disk, which gets a new ID.\nTo move: ghost instance move {} --offering {}{}{}{} --yes",
                         escape_control(&instance_reference_text(&args.instance_id)),
                         escape_control(&args.offering),
                         match args.host {
@@ -11480,6 +11534,7 @@ async fn execute_instance(
                             Some(CloneHostArg::Other) => " --host other",
                             None => "",
                         },
+                        root_disk_bytes.map(disk::disk_flag).unwrap_or_default(),
                         match (args.snapshot_space, args.snapshot_space_size) {
                             (Some(percent), _) => format!(" --snapshot-space {percent}"),
                             (_, Some(bytes)) if bytes.is_multiple_of(1 << 30) => {
@@ -11503,6 +11558,7 @@ async fn execute_instance(
                         host: args.host.map(CloneHost::from),
                         snapshot_reserve_percent: args.snapshot_space,
                         snapshot_reserve_bytes: args.snapshot_space_size,
+                        root_disk_bytes,
                     },
                     &retried_by_id(args.mutation.key(), &args.instance_id, instance_id),
                 )
@@ -14471,6 +14527,32 @@ enum RentalBandwidth {
     Approved(CloudBandwidthQuote),
 }
 
+/// What a rental sends of what its offering's quote resolved.
+struct RentalQuote {
+    offering: Option<OfferingView>,
+    cloud_bandwidth: Option<CloudBandwidthQuote>,
+    /// The root disk above standard; none for the standard one.
+    root_disk_bytes: Option<u64>,
+}
+
+impl RentalQuote {
+    /// Without a quote: the approved bandwidth, and a disk named in bytes.
+    fn unread(
+        offering: Option<OfferingView>,
+        cloud_bandwidth: Option<CloudBandwidthQuote>,
+        disk: Option<disk::DiskSize>,
+    ) -> Self {
+        Self {
+            offering,
+            cloud_bandwidth,
+            root_disk_bytes: match disk {
+                Some(disk::DiskSize::Bytes(bytes) | disk::DiskSize::Approved(bytes)) => Some(bytes),
+                Some(disk::DiskSize::Multiple(_)) | None => None,
+            },
+        }
+    }
+}
+
 impl RentalBandwidth {
     fn approved(self) -> Option<CloudBandwidthQuote> {
         match self {
@@ -14480,10 +14562,12 @@ impl RentalBandwidth {
     }
 }
 
-/// Read what renting `offering_id` costs and resolve `--bandwidth` against
+/// Read what renting `offering_id` costs and resolve `--bandwidth` and
+/// `--disk` against
 /// the current quote. For ordinary rentals with an unlisted offering, the
 /// backend decides whether it can still be rented. A retried creation may
 /// have taken the offering's last capacity.
+#[allow(clippy::too_many_arguments)]
 async fn quote_offering(
     api: &ApiClient,
     offering_id: &str,
@@ -14492,7 +14576,8 @@ async fn quote_offering(
     kind: Option<InstanceKind>,
     display: RentalQuoteDisplay,
     bandwidth: Option<RentalBandwidth>,
-) -> Result<(Option<OfferingView>, Option<CloudBandwidthQuote>)> {
+    disk: Option<disk::DiskSize>,
+) -> Result<RentalQuote> {
     check_offering_id(offering_id)?;
     let print = display != RentalQuoteDisplay::Quiet;
     let approved = bandwidth.and_then(RentalBandwidth::approved);
@@ -14547,11 +14632,20 @@ async fn quote_offering(
                         notice(
                             "The requested bandwidth quote is no longer listed for this address. The backend will check it before renting.",
                         );
-                        return Ok((Some(offering), approved));
+                        return Ok(RentalQuote::unread(Some(offering), approved, disk));
                     };
                     Some(offer)
                 }
                 _ => None,
+            };
+            let rented = match disk.map(|size| disk::rental_disk(&offering, size, local_host)) {
+                Some(Err(error)) if matches!(disk, Some(disk::DiskSize::Approved(_))) => {
+                    notice(&format!(
+                        "{error}. The backend will check it before renting."
+                    ));
+                    return Ok(RentalQuote::unread(Some(offering), approved, disk));
+                }
+                rented => rented.transpose()?,
             };
             if print {
                 if display == RentalQuoteDisplay::Create {
@@ -14562,20 +14656,27 @@ async fn quote_offering(
                     gateway_tier,
                     backup.and_then(restore_charge),
                     paid,
+                    rented,
                     colors,
                 ) {
                     notice(&line);
                 }
                 notice("");
             }
-            Ok((
-                Some(offering),
-                paid.map(bandwidth::quoted_cloud_bandwidth).or(approved),
-            ))
+            Ok(RentalQuote {
+                cloud_bandwidth: paid.map(bandwidth::quoted_cloud_bandwidth).or(approved),
+                root_disk_bytes: rented
+                    .map(|disk| disk.bytes)
+                    .filter(|bytes| *bytes > offering.root_disk_bytes),
+                offering: Some(offering),
+            })
         }
         Err(error) if api::rejection_code(&error) == Some("invalid_offering_token") => Err(error),
         Err(error) if matches!(bandwidth, Some(RentalBandwidth::Terms(_))) => {
             Err(error.context("could not read the cloud bandwidth quote"))
+        }
+        Err(error) if matches!(disk, Some(disk::DiskSize::Multiple(_))) => {
+            Err(error.context("could not read the offering's root disk"))
         }
         Err(error) => {
             notice(&format!(
@@ -14587,7 +14688,7 @@ async fn quote_offering(
                 notice(&quote);
                 notice("");
             }
-            Ok((None, approved))
+            Ok(RentalQuote::unread(None, approved, disk))
         }
     }
 }
@@ -14817,6 +14918,7 @@ fn offering_quote(
     gateway_tier: Option<GatewayTier>,
     restore: Option<u64>,
     bandwidth: Option<ghostrack_client_api::website::CloudBandwidthOffer>,
+    disk: Option<disk::RentalDisk>,
     colors: bool,
 ) -> Vec<String> {
     let network = offering
@@ -14846,9 +14948,16 @@ fn offering_quote(
         .balance_reservation_microusd
         .saturating_sub(offering.address_microusd_per_month)
         .saturating_add(address)
-        .saturating_add(gateway.as_ref().map_or(0, |(base, _)| *base))
-        .saturating_add(bandwidth.map_or(0, |offer| offer.extra_reservation_microusd));
-    let extra = bandwidth.map_or(0, |offer| offer.extra_microusd_per_month);
+        .saturating_add(gateway.as_ref().map_or(0, |(base, _)| *base));
+    let extra = bandwidth
+        .map_or(0, |offer| offer.extra_microusd_per_month)
+        .saturating_add(disk.map_or(0, |disk| disk.extra_microusd_per_month));
+    // As admission holds it; a backend of before says only the bandwidth's.
+    let hold = hold.saturating_add(
+        offering
+            .extra_reservation(extra)
+            .unwrap_or_else(|| bandwidth.map_or(0, |offer| offer.extra_reservation_microusd)),
+    );
     let shared_ip_included = cloud && gateway_tier == Some(GatewayTier::SharedIp);
 
     let location = if offering.location_name.is_empty() {
@@ -14870,7 +14979,7 @@ fn offering_quote(
             size_text(
                 offering.vcpu_count,
                 offering.memory_bytes,
-                offering.root_disk_bytes,
+                disk.map_or(offering.root_disk_bytes, |disk| disk.bytes),
             ),
         ),
         QuoteRow::Fact("Location", location),
@@ -15114,14 +15223,13 @@ fn move_quote(
     offering: &OfferingView,
     preview: &InstanceMovePreview,
     named: bool,
+    root_disk_bytes: Option<u64>,
     colors: bool,
 ) -> Vec<String> {
     let keeps_identity = preview.keeps_guest_identity;
-    let new_size = size_text(
-        offering.vcpu_count,
-        offering.memory_bytes,
-        offering.root_disk_bytes,
-    );
+    let root_disk_bytes = root_disk_bytes.unwrap_or(offering.root_disk_bytes);
+    let extra = offering.root_disk_extra(root_disk_bytes).unwrap_or(0);
+    let new_size = size_text(offering.vcpu_count, offering.memory_bytes, root_disk_bytes);
     let size = if instance.vcpu_count == 0 {
         new_size
     } else {
@@ -15150,7 +15258,7 @@ fn move_quote(
             "Monthly",
             price_change(
                 current.map(|prices| prices.base_price_microusd_per_month),
-                offering.base_price_microusd_per_month,
+                offering.base_price_microusd_per_month.saturating_add(extra),
             ),
             "base".to_owned(),
         ),
@@ -15158,7 +15266,9 @@ fn move_quote(
             "",
             price_change(
                 current.map(|prices| prices.full_utilization_price_microusd_per_month),
-                offering.full_utilization_price_microusd_per_month,
+                offering
+                    .full_utilization_price_microusd_per_month
+                    .saturating_add(extra),
             ),
             "at full CPU".to_owned(),
         ),
@@ -15225,6 +15335,7 @@ async fn quote_move(
     host: Option<CloneHostArg>,
     snapshot_space: Option<u8>,
     snapshot_space_size: Option<u64>,
+    root_disk_bytes: Option<u64>,
 ) -> anyhow::Result<()> {
     let colors = Terminal::stderr().colors;
     let read = async {
@@ -15257,6 +15368,10 @@ async fn quote_move(
             url.query_pairs_mut()
                 .append_pair("snapshot_reserve_bytes", &bytes.to_string());
         }
+        if let Some(bytes) = root_disk_bytes {
+            url.query_pairs_mut()
+                .append_pair("root_disk_bytes", &bytes.to_string());
+        }
         let preview: InstanceMovePreview = api
             .read(
                 &GetInstanceMovePreview { instance_id },
@@ -15268,7 +15383,14 @@ async fn quote_move(
     match read.await {
         Ok((instance, offering, preview)) => {
             let named = snapshot_space.is_some() || snapshot_space_size.is_some();
-            for line in move_quote(&instance, &offering, &preview, named, colors) {
+            for line in move_quote(
+                &instance,
+                &offering,
+                &preview,
+                named,
+                root_disk_bytes,
+                colors,
+            ) {
                 notice(&line);
             }
             notice("");
@@ -15281,45 +15403,96 @@ async fn quote_move(
     Ok(())
 }
 
-const RESIZE_SIZES_QUERY: &str = "include_downgrades=true";
+const RESIZE_SIZES_QUERY: &str = "include_downgrades=true&include_disk=true";
+/// What a backend before the larger root disks takes.
+const RESIZE_SIZES_QUERY_BEFORE_DISKS: &str = "include_downgrades=true";
 
-/// Print the resize quote if the size is listed and available.
+/// The sizes and root disks the instance can be resized to; from a backend
+/// of before the disks, the sizes alone.
+async fn read_upgrades(api: &ApiClient, instance_id: Uuid) -> Result<Vec<InstanceUpgradeView>> {
+    let endpoint = ListInstanceUpgrades { instance_id };
+    match api.read(&endpoint, RESIZE_SIZES_QUERY).await {
+        Err(error)
+            if matches!(
+                api::rejection_code(&error),
+                Some("invalid_request" | "invalid_query")
+            ) =>
+        {
+            api.read(&endpoint, RESIZE_SIZES_QUERY_BEFORE_DISKS).await
+        }
+        answer => answer,
+    }
+}
+
+/// Print the resize quote if the size is listed and available. Returns the
+/// instance with the entry the resize takes, and the root disk `disk` names;
+/// a multiple of a size that is not listed is refused.
 async fn quote_upgrade(
     api: &ApiClient,
     instance_id: Uuid,
     offering_id: &str,
     downgrade: bool,
+    disk: Option<disk::DiskSize>,
     print: bool,
-) -> Option<(InstanceView, InstanceUpgradeView)> {
+) -> Result<(Option<(InstanceView, InstanceUpgradeView)>, Option<u64>)> {
     let colors = Terminal::stderr().colors;
     let read = async {
         let instance: InstanceView = api.read(&GetInstance { instance_id }, "").await?;
-        let upgrades: Vec<InstanceUpgradeView> = api
-            .read(&ListInstanceUpgrades { instance_id }, RESIZE_SIZES_QUERY)
-            .await?;
+        let upgrades = read_upgrades(api, instance_id).await?;
         Ok::<_, anyhow::Error>((instance, upgrades))
     };
-    let (instance, mut upgrades) = match read.await {
+    let named = |upgrades: Option<&[InstanceUpgradeView]>| {
+        disk.map(|size| disk::upgrade_disk(upgrades, offering_id, size))
+            .transpose()
+    };
+    let (instance, upgrades) = match read.await {
         Ok(quoted) => quoted,
         Err(error) => {
             if print {
                 notice(&prices_unread_notice(&error));
             }
-            return None;
+            return Ok((None, named(None)?));
         }
     };
+    let root_disk_bytes = named(Some(&upgrades))?;
+    let mut row = disk::upgrade_row(
+        &upgrades,
+        offering_id,
+        root_disk_bytes,
+        instance.root_disk_bytes,
+    )
+    .cloned();
+    // A size of the renter's own is priced by the offering's rate.
+    if let (None, Some(bytes)) = (&row, root_disk_bytes)
+        && upgrades.iter().any(|size| size.offering_id == offering_id)
+    {
+        let offering: Result<OfferingView> = api
+            .read_as_account(
+                &GetOffering {
+                    offering_id: offering_id.to_owned(),
+                },
+                "",
+            )
+            .await;
+        row = offering
+            .ok()
+            .and_then(|offering| disk::custom_upgrade_row(&upgrades, &offering, bytes));
+        if row.is_none() {
+            if print {
+                notice("the price of this root disk could not be read; the backend decides");
+            }
+            return Ok((None, root_disk_bytes));
+        }
+    }
     if print {
-        if upgrades
-            .iter()
-            .any(|size| size.offering_id == offering_id && size.downgrade != downgrade)
-        {
+        if row.as_ref().is_some_and(|size| size.downgrade != downgrade) {
             notice(if downgrade {
                 "This size is an upgrade. Remove --downgrade to select it."
             } else {
                 "This size is a downgrade. Add --downgrade to select it."
             });
         }
-        match upgrade_quote(&instance, &upgrades, offering_id, colors) {
+        match upgrade_quote(&instance, row.as_slice(), offering_id, colors) {
             Ok(lines) => {
                 for line in lines {
                     notice(&line);
@@ -15329,10 +15502,11 @@ async fn quote_upgrade(
             Err(text) => notice(&text),
         }
     }
-    let index = upgrades.iter().position(|size| {
-        size.offering_id == offering_id && size.downgrade == downgrade && size.available
-    })?;
-    Some((instance, upgrades.swap_remove(index)))
+    Ok((
+        row.filter(|size| size.downgrade == downgrade && size.available)
+            .map(|size| (instance, size)),
+        root_disk_bytes,
+    ))
 }
 
 /// A gateway location as a quote names it: "Frankfurt, Germany (de-fra)",
@@ -23001,6 +23175,7 @@ mod tests {
                     name: None,
                     lan_mesh_id: None,
                     cloud_bandwidth: None,
+                    root_disk_bytes: None,
                 },
                 expires_at: Utc::now() + chrono::Duration::minutes(10),
                 started_job_id: Some(job_id),
@@ -24916,7 +25091,7 @@ mod tests {
         let mut offering = listed_offering(HostMode::CloudRouted);
         offering.cpu_tier = CpuTier::Shared2x;
         offering.vcpu_count = 4;
-        let quote = offering_quote(&offering, None, None, None, false);
+        let quote = offering_quote(&offering, None, None, None, None, false);
         assert_eq!(
             quote[1], "  Size       4 vCPU, 5.5 GiB RAM, 48 GiB disk",
             "{quote:?}"
@@ -24940,6 +25115,7 @@ mod tests {
             vcpu_count: 4,
             memory_bytes,
             root_disk_bytes: memory_bytes * 16,
+            standard_root_disk_bytes: None,
             base_price_microusd_per_month: 3_000_000,
             full_utilization_price_microusd_per_month: 6_000_000,
             balance_reservation_increase_microusd: 1_000_000,
@@ -25029,9 +25205,99 @@ mod tests {
         assert_eq!(rows[1].last(), Some(&"BANDWIDTH"), "{prices}");
         assert!(rows[2].ends_with(&["100", "Mbit/s"]), "{prices}");
         assert!(rows[4].ends_with(&["no", "limit"]), "{prices}");
-        let quote = offering_quote(&cloud, None, None, None, false).join("\n");
+        let quote = offering_quote(&cloud, None, None, None, None, false).join("\n");
         assert!(quote.contains("  Network    50 Mbit/s\n"), "{quote}");
         assert!(quote.contains("  Traffic    $0.24  per TB\n"), "{quote}");
+    }
+
+    /// An offering of 48 GiB whose only host has room for up to 144 GiB.
+    fn offering_with_larger_disks() -> OfferingView {
+        use ghostrack_client_api::root_disk::RootDiskRate;
+        let mut offering = listed_offering(HostMode::CloudRouted);
+        // $0.03125 a GiB above 48 GiB.
+        offering.root_disk_rate = RootDiskRate::new(12_000_000, 1, 96 << 30);
+        offering.minimum_instance_reservation_microusd = Some(7_000_000);
+        offering.instance_reservation_days = Some(60);
+        offering.host_storage_devices = serde_json::from_value(json!([{
+            "host_id": Uuid::nil(), "storage_devices": [], "root_disk_max_bytes": 144_u64 << 30,
+        }]))
+        .unwrap();
+        offering
+    }
+
+    #[test]
+    fn a_larger_disk_is_quoted_with_its_price_and_reserve() {
+        let offering = offering_with_larger_disks();
+        let size = |size| disk::rental_disk(&offering, size, None);
+        let rented = size(disk::DiskSize::Multiple(2)).unwrap();
+        assert_eq!(
+            (rented.bytes, rented.extra_microusd_per_month),
+            (96 << 30, 1_500_000)
+        );
+        let quote = offering_quote(&offering, None, None, None, Some(rented), false).join("\n");
+        assert!(quote.contains("5.5 GiB RAM, 96 GiB disk"), "{quote}");
+        assert!(
+            quote.contains("$4.74  base, up to $6.36 at full CPU"),
+            "{quote}"
+        );
+        // 60 days of $4.74 a month are above the $7.00 minimum.
+        assert!(quote.contains("$9.48  while"), "{quote}");
+        // Out of range, and in range without a host that has the room.
+        for (refused, code) in [
+            (disk::DiskSize::Bytes(193 << 30), "invalid_request"),
+            (disk::DiskSize::Multiple(4), "capacity_unavailable"),
+        ] {
+            let error = size(refused).unwrap_err();
+            assert_eq!(error.downcast_ref::<Refusal>().unwrap().code, code);
+        }
+        assert!(
+            disk::rental_disk(&offering, disk::DiskSize::Multiple(2), Some(Uuid::max())).is_err()
+        );
+    }
+
+    /// `--disk` is resolved before anything is sent, and the request carries
+    /// it in bytes.
+    #[tokio::test]
+    async fn instance_create_sends_the_disk_it_names() {
+        let directory = tempfile::tempdir().unwrap();
+        let seed = directory.path().join("account.seed");
+        keys::generate_seed(&seed).unwrap();
+        let image = Uuid::now_v7().to_string();
+        let job_id = Uuid::now_v7();
+        let offering = offering_with_larger_disks();
+        let listed = serde_json::to_string(&offering).unwrap();
+        let accepted = json!({"job_id": job_id, "resource_id": Uuid::now_v7(), "status_url": format!("/v1/jobs/{job_id}")});
+        let (url, received) = canned_server(vec![
+            (200, listed.clone()),
+            (202, accepted.to_string()),
+            (200, listed),
+        ])
+        .await;
+        let create = |disk| {
+            account_command(
+                &url,
+                &seed,
+                &[
+                    "--compact",
+                    "instance",
+                    "create",
+                    "--offering",
+                    &offering.offering_id,
+                    "--image",
+                    &image,
+                    "--ssh-key",
+                    TEST_PUBLIC_KEY,
+                    "--disk",
+                    disk,
+                ],
+            )
+        };
+        execute(&create("2x")).await.unwrap();
+        let body: Value = serde_json::from_slice(&received.lock().unwrap()[1].1).unwrap();
+        assert_eq!(body["root_disk_bytes"], json!(96_u64 << 30));
+        let refused = execute(&create("4x")).await.unwrap_err();
+        assert!(refused.to_string().contains("144 GiB"), "{refused}");
+        assert_eq!(received.lock().unwrap().len(), 3);
     }
 
     #[test]
@@ -25062,7 +25328,7 @@ mod tests {
             )
             .is_none()
         );
-        let quote = offering_quote(&offering, None, None, matched, false).join("\n");
+        let quote = offering_quote(&offering, None, None, matched, None, false).join("\n");
         assert!(quote.contains("5× at 1250 Mbit/s"), "{quote}");
         assert!(
             quote.contains("$7.24  base, up to $8.86 at full CPU"),
@@ -25106,7 +25372,7 @@ mod tests {
     #[test]
     fn an_offering_quote_names_its_terms_and_every_charge() {
         let quote = |offering: &OfferingView, tier, restore| {
-            let lines = offering_quote(offering, tier, restore, None, false);
+            let lines = offering_quote(offering, tier, restore, None, None, false);
             assert!(
                 lines.iter().all(|line| line.chars().count() <= 100),
                 "{lines:#?}"
@@ -25255,6 +25521,7 @@ mod tests {
             Some(GatewayTier::SharedIp),
             Some(6_200),
             None,
+            None,
             false,
         );
         assert_eq!(
@@ -25277,13 +25544,20 @@ mod tests {
         // Colors only where the stream shows them, and no wire names.
         assert!(!quote.join("").contains('\x1b'));
         assert!(
-            offering_quote(&offering, Some(GatewayTier::SharedIp), None, None, true)[0]
-                .contains("\x1b[1m")
+            offering_quote(
+                &offering,
+                Some(GatewayTier::SharedIp),
+                None,
+                None,
+                None,
+                true
+            )[0]
+            .contains("\x1b[1m")
         );
         let id = Uuid::nil();
         let output = json!({"request": {}, "approve_command": format!("ghost account approve {id} --yes"),
             "notice": approval_notice(&ghostrack_client_api::website::BrowserOperation::CreateFromBackup {
-                offering_id: "o".to_owned(), backup_id: id, gateway_tier: None, hostname: None, name: None, tags: None, lan_mesh_id: None, cloud_bandwidth: None }, true)});
+                offering_id: "o".to_owned(), backup_id: id, gateway_tier: None, hostname: None, name: None, tags: None, lan_mesh_id: None, cloud_bandwidth: None, root_disk_bytes: None }, true)});
         let cli = Cli::try_parse_from(["ghost", "account", "approve", &id.to_string()]).unwrap();
         assert_eq!(
             render_result(&cli, &output, Terminal::plain()),
@@ -25368,6 +25642,7 @@ mod tests {
             tags: None,
             name: None,
             lan_mesh_id: None,
+            root_disk_bytes: None,
             cloud_bandwidth: None,
         };
         let restore = BrowserOperation::RestoreBackup {
@@ -25431,6 +25706,7 @@ mod tests {
             &listed_offering(HostMode::CloudRouted),
             None,
             Some(12_881),
+            None,
             None,
             false,
         )
@@ -32487,6 +32763,7 @@ mod tests {
             vcpu_count: 4,
             memory_bytes: 8 << 30,
             root_disk_bytes: 40 << 30,
+            standard_root_disk_bytes: None,
             base_price_microusd_per_month: 4_700_000,
             full_utilization_price_microusd_per_month: 14_120_000,
             balance_reservation_increase_microusd: 1_200_000,
@@ -32523,6 +32800,77 @@ mod tests {
         assert_eq!(table.rows[0]["moves_to_cash_reserve"], "$9007199254.740995");
         assert_eq!(table.rows[1]["hold_change"], "+$1.20");
         assert_eq!(table.rows[1]["moves_to_cash_reserve"], "");
+    }
+
+    /// A resize takes the entry of its disk; without `--disk`, of the disk
+    /// the instance keeps or the size's own when that is larger.
+    #[test]
+    fn a_resize_picks_the_entry_of_its_disk() {
+        let row = |disk: u64| InstanceUpgradeView {
+            root_disk_bytes: disk << 30,
+            standard_root_disk_bytes: Some(40 << 30),
+            ..quoted_upgrade(true)
+        };
+        let rows = [row(40), row(50), row(80)];
+        let picked = |disk: Option<u64>, held: u64| {
+            disk::upgrade_row(&rows, "of2_up", disk.map(|disk| disk << 30), held << 30)
+                .map(|row| row.root_disk_bytes >> 30)
+        };
+        assert_eq!(picked(None, 20), Some(40));
+        assert_eq!(picked(None, 50), Some(50));
+        assert_eq!(picked(Some(80), 50), Some(80));
+        assert_eq!(picked(Some(100), 50), None);
+        assert_eq!(
+            disk::upgrade_disk(Some(&rows), "of2_up", disk::DiskSize::Multiple(3)).unwrap(),
+            120 << 30
+        );
+        assert!(disk::upgrade_disk(None, "of2_up", disk::DiskSize::Multiple(3)).is_err());
+        // A size of its own takes the nearest entry above it, at the
+        // offering's rate.
+        let mut offering = offering_with_larger_disks();
+        offering.offering_id = "of2_up".to_owned();
+        offering.root_disk_bytes = 40 << 30;
+        let custom = disk::custom_upgrade_row(&rows, &offering, 72 << 30).unwrap();
+        assert_eq!(custom.root_disk_bytes, 72 << 30);
+        assert_eq!(
+            custom.base_price_microusd_per_month,
+            row(80).base_price_microusd_per_month - 8 * 31_250
+        );
+    }
+
+    /// A backend of before the larger root disks refuses the parameter that
+    /// asks for them: the sizes are read once more without it.
+    #[tokio::test]
+    async fn an_older_backend_lists_the_sizes_without_disks() {
+        let directory = tempfile::tempdir().unwrap();
+        let seed = directory.path().join("account.seed");
+        keys::generate_seed(&seed).unwrap();
+        let id = Uuid::nil().to_string();
+        let (url, received) = canned_server(vec![
+            (
+                400,
+                json!({"code": "invalid_request", "message": "invalid query parameter: unknown field"}).to_string(),
+            ),
+            (200, serde_json::to_string(&[quoted_upgrade(true)]).unwrap()),
+        ])
+        .await;
+        let sizes = execute(&account_command(
+            &url,
+            &seed,
+            &["instance", "upgrades", &id],
+        ))
+        .await
+        .unwrap();
+        assert_eq!(sizes[0]["offering_id"], "of2_up");
+        assert_eq!(
+            request_lines(&received),
+            [
+                format!(
+                    "GET /v1/instances/{id}/upgrades?include_downgrades=true&include_disk=true"
+                ),
+                format!("GET /v1/instances/{id}/upgrades?include_downgrades=true"),
+            ]
+        );
     }
 
     /// The upgrade quote names the size and the prices before and after, and
@@ -33026,8 +33374,15 @@ mod tests {
                 price.setup_fee_microusd = 1_000_000;
             }
         }
-        let rent =
-            offering_quote(&home, Some(GatewayTier::HighBandwidth), None, None, false).join("\n");
+        let rent = offering_quote(
+            &home,
+            Some(GatewayTier::HighBandwidth),
+            None,
+            None,
+            None,
+            false,
+        )
+        .join("\n");
         assert!(
             rent.contains("  Now         $0.13  creation fee\n              $1.00  setup fee\n"),
             "{rent}"
@@ -33035,6 +33390,7 @@ mod tests {
         let without = offering_quote(
             &listed_offering(HostMode::HomeGateway),
             Some(GatewayTier::HighBandwidth),
+            None,
             None,
             None,
             false,
@@ -33052,13 +33408,13 @@ mod tests {
              "combined_microusd_per_tib": 240_000},
         ]))
         .unwrap();
-        let own = offering_quote(&cloud, None, None, None, false).join("\n");
+        let own = offering_quote(&cloud, None, None, None, None, false).join("\n");
         assert!(
             own.contains("  Now        $0.13  creation fee\n             $1.00  setup fee\n"),
             "{own}"
         );
         let shared =
-            offering_quote(&cloud, Some(GatewayTier::SharedIp), None, None, false).join("\n");
+            offering_quote(&cloud, Some(GatewayTier::SharedIp), None, None, None, false).join("\n");
         assert!(shared.contains("creation fee"), "{shared}");
         assert!(!shared.contains("setup fee"), "{shared}");
 
@@ -33188,7 +33544,9 @@ mod tests {
             );
             assert_eq!(
                 request_lines(&received)[1],
-                format!("GET /v1/instances/{id}/upgrades?include_downgrades=true")
+                format!(
+                    "GET /v1/instances/{id}/upgrades?include_downgrades=true&include_disk=true"
+                )
             );
             let body: Value = serde_json::from_slice(&received.lock().unwrap()[2].1).unwrap();
             let expected = if downgrade {
@@ -33239,7 +33597,9 @@ mod tests {
             request_lines(&received),
             [
                 format!("GET /v1/instances/{id}"),
-                format!("GET /v1/instances/{id}/upgrades?include_downgrades=true")
+                format!(
+                    "GET /v1/instances/{id}/upgrades?include_downgrades=true&include_disk=true"
+                )
             ]
         );
 
