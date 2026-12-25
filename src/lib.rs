@@ -11902,7 +11902,8 @@ async fn execute_instance(
 /// instance's age keeps a backup of it first (item 267): the most either
 /// destination charges for a backup as large as its disk, and the day its
 /// lock ends. None when it keeps none: an instance younger than the first
-/// age, or a restore from a backup requested (`restored`) within
+/// age, one whose disk is larger than the platform backs up first (item
+/// 291), or a restore from a backup requested (`restored`) within
 /// `restore_without_backup_days`.
 fn forced_backup_line(
     instance: &InstanceView,
@@ -11913,7 +11914,7 @@ fn forced_backup_line(
     let safety = instance.deletion_safety?;
     // A failed instance is reinstalled without one: a failed reinstall
     // left it so, which took one first if it was old enough.
-    if instance.state == InstanceState::Failed {
+    if safety.backup_first_skipped || instance.state == InstanceState::Failed {
         return None;
     }
     if restored.is_some_and(|taken| {
@@ -11950,13 +11951,18 @@ fn forced_backup_line(
 }
 
 /// [`forced_backup_line`] of `instance`, read with the backup prices
-/// when it has a tier; None when it could not be read.
+/// when it has a tier and its disk is backed up first; None when it could
+/// not be read.
 async fn forced_backup_of(
     api: &ApiClient,
     instance: Option<&InstanceView>,
     restored: Option<DateTime<Utc>>,
 ) -> Option<String> {
-    let instance = instance.filter(|instance| instance.deletion_safety.is_some())?;
+    let instance = instance.filter(|instance| {
+        instance
+            .deletion_safety
+            .is_some_and(|safety| !safety.backup_first_skipped)
+    })?;
     let pricing: Option<BackupPricingView> = api.read(&GetBackupPricing, "").await.ok();
     forced_backup_line(instance, pricing.as_ref(), restored, Utc::now())
 }
@@ -27964,6 +27970,7 @@ mod tests {
             backup_lock_days: 7,
             restore_without_backup_days: 30,
             older_than_days: 10,
+            backup_first_skipped: false,
         });
         let until = (now + chrono::Duration::days(7))
             .with_timezone(&chrono::Local)
@@ -27983,6 +27990,15 @@ mod tests {
                 Some(now - chrono::Duration::days(5)),
                 now
             ),
+            None
+        );
+        // A disk larger than the platform backs up first keeps none.
+        let mut skipped = view.clone();
+        if let Some(safety) = &mut skipped.deletion_safety {
+            safety.backup_first_skipped = true;
+        }
+        assert_eq!(
+            forced_backup_line(&skipped, Some(&pricing), None, now),
             None
         );
         // A failed instance is reinstalled without one.

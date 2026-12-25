@@ -5524,6 +5524,11 @@ pub struct DeletionSafetyView {
     /// tier; 0 from older backends.
     #[serde(default)]
     pub older_than_days: u32,
+    /// The instance's disk is larger than the platform backs up before a
+    /// reinstall or restore (item 291): neither takes a backup first.
+    /// Absent (false) otherwise and from older backends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub backup_first_skipped: bool,
 }
 
 /// The connection limits of an instance (item 229).
