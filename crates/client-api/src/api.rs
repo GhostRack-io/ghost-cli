@@ -598,6 +598,10 @@ endpoints! {
     ChangeGateway { instance_id: Uuid } = user POST
         "/api/mut/v1/instances/{instance_id}/gateway"
         (crate::website::ChangeGatewayRequest) => JobAccepted;
+    /// Give a running or stopped instance without IPv6 its public IPv6: its
+    /// guest is reconfigured, which restarts a running one.
+    AddInstanceIpv6 { instance_id: Uuid } = user POST
+        "/api/mut/v1/instances/{instance_id}/ipv6" => JobAccepted;
     RotateGatewayKeys { instance_id: Uuid } = user POST
         "/api/mut/v1/instances/{instance_id}/gateway/rotate-keys" (RotateGatewayKeysRequest)
         => JobAccepted;
