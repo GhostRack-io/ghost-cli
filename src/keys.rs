@@ -1796,6 +1796,7 @@ mod tests {
         // request: no SSH keys, cloud-init, name or startup command.
         let create_body = serde_json::to_string(&CreateInstanceRequest {
             cloud_bandwidth: None,
+            root_disk_bytes: None,
             gateway_option: None,
             offering_id: "of2_F95QS_EuMsVz4IG5EulOew".to_owned(),
             source: Some(InstanceSource::Backup {
