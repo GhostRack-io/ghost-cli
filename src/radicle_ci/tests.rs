@@ -699,6 +699,99 @@ fn the_commands_parse_as_the_app_calls_them() {
         ])
         .is_ok()
     );
+    // The stage as the app runs it in a container, and on a Native VM.
+    let parsed = crate::Cli::try_parse_from([
+        "/src/.ghostrack-ci-stage-r/ghost",
+        "--compact",
+        "radicle-ci",
+        "builder",
+        "artifacts",
+        "stage",
+        "--root",
+        "/src",
+        "--path",
+        "result/bin/tool",
+        "--path",
+        "-dist",
+        "--to",
+        "/src/.ghostrack-ci-stage-r/out",
+        "--max-total-bytes",
+        "10737418240",
+        "--deadline",
+        "1798761600",
+    ])
+    .unwrap();
+    let crate::Command::RadicleCi {
+        command:
+            crate::RadicleCiCommand::Builder {
+                command:
+                    BuilderCommand::Artifacts {
+                        command:
+                            ArtifactsCommand::Stage {
+                                root,
+                                path,
+                                directory,
+                                to,
+                                max_total_bytes,
+                                deadline,
+                            },
+                    },
+            },
+    } = parsed.command
+    else {
+        panic!("not a stage");
+    };
+    assert_eq!(root.as_deref(), Some(Path::new("/src")));
+    assert_eq!(path, ["result/bin/tool", "-dist"]);
+    assert_eq!(directory, None);
+    assert_eq!(to, Path::new("/src/.ghostrack-ci-stage-r/out"));
+    assert_eq!((max_total_bytes, deadline), (10_737_418_240, 1_798_761_600));
+    let parsed = Probe::try_parse_from([
+        "builder",
+        "artifacts",
+        "stage",
+        "--directory",
+        "/home/ci/runs/r/artifacts",
+        "--to",
+        "/home/ci/runs/r/staged",
+        "--max-total-bytes",
+        "1",
+        "--deadline",
+        "2",
+    ])
+    .unwrap();
+    assert!(matches!(
+        parsed.command,
+        BuilderCommand::Artifacts {
+            command: ArtifactsCommand::Stage {
+                directory: Some(_),
+                root: None,
+                ..
+            }
+        }
+    ));
+    let tail = ["--to", "/t", "--max-total-bytes", "1", "--deadline", "2"];
+    for refused in [
+        &["builder", "artifacts", "stage", "--root", "/r"][..],
+        &["builder", "artifacts", "stage", "--path", "p"],
+        &[
+            "builder",
+            "artifacts",
+            "stage",
+            "--directory",
+            "/d",
+            "--path",
+            "p",
+        ],
+        &["builder", "artifacts", "stage"],
+    ] {
+        let argv: Vec<&str> = refused.iter().chain(&tail).copied().collect();
+        assert!(Probe::try_parse_from(&argv).is_err(), "{argv:?}");
+    }
+    assert!(
+        Probe::try_parse_from(["builder", "artifacts", "stage", "--directory", "/d"]).is_err(),
+        "the destination, the cap and the deadline are required"
+    );
 }
 
 #[test]
@@ -713,4 +806,293 @@ fn names_and_paths_are_plain() {
     assert!(!valid_name(""));
     assert!(!valid_name("a\nb"));
     assert!(!valid_name(&"x".repeat(256)));
+}
+
+// --- stage (item 505) -------------------------------------------------------
+
+/// A deadline an hour away.
+fn later() -> i64 {
+    chrono::Utc::now().timestamp() + 3600
+}
+
+fn stage_paths(root: &Path, paths: &[&str], to: &Path, max: u64) -> anyhow::Result<u64> {
+    stage::stage(
+        &stage::Source::Paths(
+            root.to_owned(),
+            paths.iter().map(|path| (*path).to_owned()).collect(),
+        ),
+        to,
+        max,
+        later(),
+    )
+}
+
+fn inode(path: &Path) -> u64 {
+    std::os::unix::fs::MetadataExt::ino(&fs::symlink_metadata(path).unwrap())
+}
+
+#[test]
+fn stage_follows_links_at_the_top_and_inside_and_hard_links_on_the_same_device() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempdir();
+    let build = dir.path().join("build");
+    write(&build, "store/bin/tool", b"tool bytes");
+    write(&build, "store/share/doc.txt", b"doc");
+    write(&build, "outside.txt", b"outside");
+    symlink("../../outside.txt", build.join("store/share/link.txt")).unwrap();
+    symlink("store", build.join("result")).unwrap();
+    symlink("store/bin/tool", build.join("tool")).unwrap();
+    let to = dir.path().join("out");
+    let staged = stage_paths(&build, &["tool", "result", "result/bin/tool"], &to, 1 << 20).unwrap();
+    assert_eq!(staged, 3);
+    assert_eq!(fs::read(to.join("0")).unwrap(), b"tool bytes");
+    assert!(fs::symlink_metadata(to.join("0")).unwrap().is_file());
+    // On the same device the staged file is the build's own inode.
+    assert_eq!(inode(&to.join("0")), inode(&build.join("store/bin/tool")));
+    assert_eq!(fs::read(to.join("1/bin/tool")).unwrap(), b"tool bytes");
+    assert_eq!(fs::read(to.join("1/share/link.txt")).unwrap(), b"outside");
+    assert!(fs::symlink_metadata(to.join("1")).unwrap().is_dir());
+    assert!(
+        fs::symlink_metadata(to.join("1/share/link.txt"))
+            .unwrap()
+            .is_file()
+    );
+    assert_eq!(fs::read(to.join("2")).unwrap(), b"tool bytes");
+    // Root's scan reads the staged copy as any other: no symlink left.
+    let scanned = scan(
+        &Source::Manifest(to.clone(), manifest(&[("tool", "0"), ("result", "1")])),
+        None,
+    )
+    .unwrap();
+    assert_eq!(scanned[0].kind, Kind::Blob);
+    assert_eq!((scanned[1].kind, scanned[1].files), (Kind::Collection, 3));
+}
+
+#[test]
+fn stage_skips_dangling_links_and_other_kinds_inside_and_refuses_them_at_the_top() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempdir();
+    let build = dir.path().join("build");
+    write(&build, "dist/a", b"a");
+    symlink("missing", build.join("dist/dangling")).unwrap();
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        build.join("dist/fifo"),
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+        0,
+    )
+    .unwrap();
+    symlink("fifo", build.join("dist/fifo-link")).unwrap();
+    symlink("/dev/null", build.join("dist/device")).unwrap();
+    symlink("dist/fifo", build.join("fifo")).unwrap();
+    symlink("/dev/null", build.join("device")).unwrap();
+    symlink("missing", build.join("dangling")).unwrap();
+    let to = dir.path().join("out");
+    assert_eq!(stage_paths(&build, &["dist"], &to, 1 << 20).unwrap(), 1);
+    let names: Vec<String> = fs::read_dir(to.join("0"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(names, ["a"]);
+    for (path, error) in [
+        ("dangling", "dangling does not exist"),
+        ("missing/x", "missing/x does not exist"),
+        // Neither blocks: a FIFO or device is never opened for reading.
+        ("fifo", "fifo is not a file or directory"),
+        ("device", "device is not a file or directory"),
+    ] {
+        let to = dir.path().join(format!("out-{}", path.replace('/', "-")));
+        let refused = stage_paths(&build, &[path], &to, 1 << 20).unwrap_err();
+        assert_eq!(refused.to_string(), error);
+    }
+}
+
+#[test]
+fn stage_stops_at_a_cycle_a_fan_out_and_the_byte_cap() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempdir();
+    let build = dir.path().join("build");
+    write(&build, "loop/a", b"a");
+    symlink("..", build.join("loop/up")).unwrap();
+    let refused = stage_paths(&build, &["loop"], &dir.path().join("o1"), 1 << 20).unwrap_err();
+    assert_eq!(refused.to_string(), "loop/up/loop is a directory cycle");
+    // Ten links to ten links to twenty links to an empty directory.
+    for (from, to, count) in [("a", "b", 10), ("b", "c", 10), ("c", "d", 20)] {
+        fs::create_dir_all(build.join(from)).unwrap();
+        for n in 0..count {
+            symlink(format!("../{to}"), build.join(format!("{from}/{n}"))).unwrap();
+        }
+    }
+    fs::create_dir_all(build.join("d")).unwrap();
+    let refused = stage_paths(&build, &["a"], &dir.path().join("o2"), 1 << 20).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "the artifacts have more than 1024 entries in all"
+    );
+    // A link to `/` stops at a bound: the bytes, or the entries of a
+    // large directory listed before its first file.
+    symlink("/", build.join("everything")).unwrap();
+    let refused = stage_paths(&build, &["everything"], &dir.path().join("o3"), 1).unwrap_err();
+    assert!(
+        [
+            "the artifacts are larger than 1\u{a0}MiB in all",
+            "the artifacts have more than 1024 entries in all"
+        ]
+        .contains(&refused.to_string().as_str()),
+        "{refused}"
+    );
+    // A directory of too many files.
+    for n in 0..=MAX_FILES {
+        write(&build, &format!("many/{n}"), b"");
+    }
+    let refused = stage_paths(&build, &["many"], &dir.path().join("o4"), 1 << 20).unwrap_err();
+    assert_eq!(refused.to_string(), "many has more than 256 files");
+}
+
+#[test]
+fn stage_counts_the_bytes_it_reads_not_the_size_a_file_reports() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempdir();
+    let build = dir.path().join("build");
+    fs::create_dir_all(&build).unwrap();
+    // `/proc` reports 0 bytes and is another device: copied as read.
+    symlink("/proc/self/status", build.join("status")).unwrap();
+    assert_eq!(
+        fs::metadata(build.join("status")).unwrap().len(),
+        0,
+        "proc files report no size"
+    );
+    let to = dir.path().join("out");
+    assert_eq!(stage_paths(&build, &["status"], &to, 1 << 20).unwrap(), 1);
+    assert!(fs::read(to.join("0")).unwrap().starts_with(b"Name:"));
+    assert_ne!(inode(&to.join("0")), inode(Path::new("/proc/self/status")));
+    let refused = stage_paths(&build, &["status"], &dir.path().join("o2"), 10).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "the artifacts are larger than 1\u{a0}MiB in all"
+    );
+}
+
+#[test]
+fn a_failed_hard_link_is_a_copy_on_another_device_or_another_users_file() {
+    use rustix::io::Errno;
+
+    for copied in [Errno::XDEV, Errno::PERM, Errno::NOENT] {
+        assert!(stage::copy_instead(copied), "{copied:?}");
+    }
+    for refused in [Errno::NOSPC, Errno::IO, Errno::ROFS] {
+        assert!(!stage::copy_instead(refused), "{refused:?}");
+    }
+}
+
+#[test]
+fn stage_refuses_an_existing_destination_and_stops_at_its_deadline() {
+    let dir = tempdir();
+    let build = dir.path().join("build");
+    write(&build, "a", b"a");
+    let to = dir.path().join("out");
+    fs::create_dir(&to).unwrap();
+    let refused = stage_paths(&build, &["a"], &to, 1 << 20).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        format!("{} already exists", to.display())
+    );
+    let refused = stage::stage(
+        &stage::Source::Paths(build.clone(), vec!["a".into()]),
+        &dir.path().join("late"),
+        1 << 20,
+        chrono::Utc::now().timestamp() - 1,
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "the artifacts were not staged by the time limit"
+    );
+    let refused = stage_paths(&build, &["../a"], &dir.path().join("o"), 1 << 20).unwrap_err();
+    assert_eq!(refused.to_string(), "invalid path \"../a\"");
+}
+
+#[test]
+fn a_native_directory_is_staged_by_its_names_and_a_missing_one_stages_nothing() {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::symlink;
+
+    let dir = tempdir();
+    let build = dir.path().join("build");
+    write(&build, "store/tool", b"tool");
+    write(&build, "artifacts/notes.txt", b"notes");
+    symlink("../store/tool", build.join("artifacts/tool")).unwrap();
+    let to = dir.path().join("staged");
+    let staged = stage::stage(
+        &stage::Source::Directory(build.join("artifacts")),
+        &to,
+        1 << 20,
+        later(),
+    )
+    .unwrap();
+    assert_eq!(staged, 2);
+    assert_eq!(fs::read(to.join("tool")).unwrap(), b"tool");
+    assert_eq!(fs::read(to.join("notes.txt")).unwrap(), b"notes");
+    // The directory may be a link too.
+    symlink("artifacts", build.join("linked")).unwrap();
+    let staged = stage::stage(
+        &stage::Source::Directory(build.join("linked")),
+        &dir.path().join("again"),
+        1 << 20,
+        later(),
+    )
+    .unwrap();
+    assert_eq!(staged, 2);
+    // Missing: nothing, and no destination made.
+    let gone = dir.path().join("gone-staged");
+    let staged = stage::stage(
+        &stage::Source::Directory(build.join("gone")),
+        &gone,
+        1 << 20,
+        later(),
+    )
+    .unwrap();
+    assert_eq!(staged, 0);
+    assert!(!gone.exists());
+    // Names are checked before anything is copied.
+    write(&build, "bad/a\nb", b"x");
+    let refused = stage::stage(
+        &stage::Source::Directory(build.join("bad")),
+        &dir.path().join("bad-staged"),
+        1 << 20,
+        later(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "\"a\\nb\" is not a valid artifact name"
+    );
+    assert!(!dir.path().join("bad-staged").exists());
+    let odd = std::ffi::OsStr::from_bytes(b"\xff");
+    fs::create_dir_all(build.join("odd")).unwrap();
+    fs::write(build.join("odd").join(odd), b"x").unwrap();
+    let refused = stage::stage(
+        &stage::Source::Directory(build.join("odd")),
+        &dir.path().join("odd-staged"),
+        1 << 20,
+        later(),
+    )
+    .unwrap_err();
+    assert_eq!(refused.to_string(), "the name \u{fffd} is not UTF-8");
+    for n in 0..=MAX_ARTIFACTS {
+        write(&build, &format!("lots/{n}"), b"");
+    }
+    let refused = stage::stage(
+        &stage::Source::Directory(build.join("lots")),
+        &dir.path().join("lots-staged"),
+        1 << 20,
+        later(),
+    )
+    .unwrap_err();
+    assert_eq!(refused.to_string(), "more than 256 artifacts");
 }

@@ -4,6 +4,10 @@
 //!
 //! - `scan` computes each declared artifact's CID: a file is a blob, a
 //!   directory a collection by the canonical walk.
+//! - `stage` (item 505) runs inside the build's sandbox as the steps' own
+//!   user, not as root: it copies the artifacts with their symlinks
+//!   followed into a directory of regular files and directories, which
+//!   `scan` and `publish` then read.
 //! - `publish` uploads each artifact once, with the run's upload grant, to
 //!   the artifact node with the lowest round trip that takes it. A node
 //!   that is busy or does not answer is tried again after a wait, until
@@ -34,8 +38,9 @@ use ghostrack_artifact_cid::{Collection, digest_reader, text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// The most files of a collection, as the artifact nodes take it.
-pub(crate) const MAX_FILES: u64 = 10_000;
+/// The most files of a collection, as the artifact nodes take it
+/// (`MAX_MEMBERS`).
+pub(crate) const MAX_FILES: u64 = 256;
 /// The most bytes of one artifact, as the artifact nodes take it.
 pub(crate) const MAX_ARTIFACT_BYTES: u64 = 16 << 30;
 /// The most artifacts of a run, as one grant admits them.
@@ -69,6 +74,30 @@ pub(crate) enum ArtifactsCommand {
         /// Above this total no CID is computed: only the sizes are listed.
         #[arg(long)]
         max_total_bytes: Option<u64>,
+    },
+    /// Copy the artifacts, their symlinks followed, into a new directory
+    /// of regular files and directories: each path under a root as its
+    /// index, or each entry of a directory by its name. Run inside the
+    /// build's sandbox, never as root.
+    Stage {
+        /// The directory the paths are relative to.
+        #[arg(long, requires = "path", required_unless_present = "directory")]
+        root: Option<PathBuf>,
+        /// An artifact's path below the root, staged as its index (0, 1, …).
+        #[arg(long = "path", requires = "root", allow_hyphen_values = true)]
+        path: Vec<String>,
+        /// A directory whose entries are the artifacts, by their names.
+        #[arg(long, conflicts_with_all = ["root", "path"])]
+        directory: Option<PathBuf>,
+        /// The staging directory, made new.
+        #[arg(long)]
+        to: PathBuf,
+        /// The most bytes staged in all.
+        #[arg(long)]
+        max_total_bytes: u64,
+        /// When staging stops, in Unix seconds.
+        #[arg(long)]
+        deadline: i64,
     },
     /// Upload the artifacts a grant file names to the nearest artifact
     /// node that takes each.
@@ -172,6 +201,29 @@ pub(crate) async fn execute(command: &BuilderCommand) -> Result<Value> {
             let scanned = tokio::task::spawn_blocking(move || scan(&source, max)).await??;
             Ok(serde_json::to_value(scanned)?)
         }
+        ArtifactsCommand::Stage {
+            root,
+            path,
+            directory,
+            to,
+            max_total_bytes,
+            deadline,
+        } => {
+            let source = match (root, directory) {
+                (Some(root), None) if !path.is_empty() => {
+                    stage::Source::Paths(root.clone(), path.clone())
+                }
+                (None, Some(directory)) if path.is_empty() => {
+                    stage::Source::Directory(directory.clone())
+                }
+                _ => anyhow::bail!("name --root and --path, or --directory"),
+            };
+            let (to, max, deadline) = (to.clone(), *max_total_bytes, *deadline);
+            let staged =
+                tokio::task::spawn_blocking(move || stage::stage(&source, &to, max, deadline))
+                    .await??;
+            Ok(serde_json::json!({ "staged": staged }))
+        }
         ArtifactsCommand::Publish { grant_file, nodes } => {
             let grant: GrantFile = serde_json::from_slice(
                 &tokio::fs::read(grant_file)
@@ -211,6 +263,9 @@ pub(crate) fn plain_relative(path: &str) -> bool {
 pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= MAX_NAME_BYTES && !name.chars().any(char::is_control)
 }
+
+#[cfg(unix)]
+mod stage;
 
 #[cfg(unix)]
 mod anchored {
