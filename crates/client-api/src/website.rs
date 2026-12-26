@@ -3073,6 +3073,143 @@ pub struct OfferingView {
     pub ipv6: bool,
 }
 
+/// A continent a builder may be placed on, by its name.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum Continent {
+    Africa,
+    Antarctica,
+    Asia,
+    Europe,
+    NorthAmerica,
+    Oceania,
+    SouthAmerica,
+}
+
+impl Continent {
+    pub const ALL: [Self; 7] = [
+        Self::Africa,
+        Self::Antarctica,
+        Self::Asia,
+        Self::Europe,
+        Self::NorthAmerica,
+        Self::Oceania,
+        Self::SouthAmerica,
+    ];
+
+    /// The name a [`BuilderPlace`] is written with.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Africa => "africa",
+            Self::Antarctica => "antarctica",
+            Self::Asia => "asia",
+            Self::Europe => "europe",
+            Self::NorthAmerica => "north-america",
+            Self::Oceania => "oceania",
+            Self::SouthAmerica => "south-america",
+        }
+    }
+
+    /// The code of [`OfferingView::continent_code`].
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Africa => "AF",
+            Self::Antarctica => "AN",
+            Self::Asia => "AS",
+            Self::Europe => "EU",
+            Self::NorthAmerica => "NA",
+            Self::Oceania => "OC",
+            Self::SouthAmerica => "SA",
+        }
+    }
+}
+
+/// Where a builder may run: a location, a country or a continent. Read from
+/// text in any case: a continent's name (`europe`, or `EU`, which is no
+/// country's code), any other two letters as a country (`DE`), anything else
+/// as a location's code (`eu-fra`). A continent's name wins over a location
+/// code spelled the same. Written and serialized in its canonical form.
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum BuilderPlace {
+    /// A location's code, in lower case.
+    Location(String),
+    /// A country's two letters, in upper case.
+    Country(String),
+    Continent(Continent),
+}
+
+impl BuilderPlace {
+    /// Whether `offering` is there.
+    #[must_use]
+    pub fn admits(&self, offering: &OfferingView) -> bool {
+        match self {
+            Self::Location(code) => *code == offering.location,
+            Self::Country(code) => *code == offering.country_code,
+            Self::Continent(continent) => continent.code() == offering.continent_code,
+        }
+    }
+}
+
+/// Text that names no [`BuilderPlace`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error(
+    "a location is a location code such as eu-fra, a country code such as DE, or a continent such as europe"
+)]
+pub struct InvalidBuilderPlace;
+
+impl std::str::FromStr for BuilderPlace {
+    type Err = InvalidBuilderPlace;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let lower = text.to_ascii_lowercase();
+        if lower == "eu" {
+            return Ok(Self::Continent(Continent::Europe));
+        }
+        if let Some(continent) = Continent::ALL
+            .into_iter()
+            .find(|continent| continent.name() == lower)
+        {
+            return Ok(Self::Continent(continent));
+        }
+        if lower.len() == 2 && lower.bytes().all(|byte| byte.is_ascii_lowercase()) {
+            return Ok(Self::Country(lower.to_ascii_uppercase()));
+        }
+        if (2..=64).contains(&lower.len())
+            && lower
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        {
+            return Ok(Self::Location(lower));
+        }
+        Err(InvalidBuilderPlace)
+    }
+}
+
+impl std::fmt::Display for BuilderPlace {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Location(code) | Self::Country(code) => code,
+            Self::Continent(continent) => continent.name(),
+        })
+    }
+}
+
+impl TryFrom<String> for BuilderPlace {
+    type Error = InvalidBuilderPlace;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        text.parse()
+    }
+}
+
+impl From<BuilderPlace> for String {
+    fn from(place: BuilderPlace) -> Self {
+        place.to_string()
+    }
+}
+
 /// The memory modules of one hardware profile, identical ones grouped.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct MemoryProfile {
@@ -11219,5 +11356,52 @@ mod tests {
         .expect("old ProviderHostMeshView without wan_earned_microusd must deserialize");
         assert_eq!(host.wan_earned_microusd, 0);
         assert_eq!(host.lan_earned_microusd, 500);
+    }
+
+    #[test]
+    fn a_builder_place_reads_names_countries_and_codes() {
+        let read = |text: &str| text.parse::<BuilderPlace>();
+        for continent in Continent::ALL {
+            let place = BuilderPlace::Continent(continent);
+            assert_eq!(read(continent.name()).unwrap(), place);
+            assert_eq!(read(&continent.name().to_uppercase()).unwrap(), place);
+        }
+        for text in ["EU", "eu"] {
+            assert_eq!(read(text).unwrap().to_string(), "europe");
+        }
+        // The other continents' codes are countries.
+        for (text, canonical) in [("de", "DE"), ("DE", "DE"), ("na", "NA"), ("as", "AS")] {
+            assert_eq!(
+                read(text).unwrap(),
+                BuilderPlace::Country(canonical.to_owned())
+            );
+        }
+        for (text, canonical) in [("eu-fra", "eu-fra"), ("EU-Fra", "eu-fra"), ("a1", "a1")] {
+            assert_eq!(
+                read(text).unwrap(),
+                BuilderPlace::Location(canonical.to_owned())
+            );
+        }
+        for text in ["", "a", "eu fra", " de", "eu_fra", "köln", &"a".repeat(65)] {
+            assert_eq!(read(text), Err(InvalidBuilderPlace), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_builder_place_round_trips_in_its_canonical_form() {
+        for (text, canonical) in [
+            ("EU", "europe"),
+            ("North-America", "north-america"),
+            ("de", "DE"),
+            ("EU-FRA", "eu-fra"),
+        ] {
+            let place: BuilderPlace = text.parse().unwrap();
+            assert_eq!(place.to_string(), canonical);
+            assert_eq!(canonical.parse::<BuilderPlace>().unwrap(), place);
+            let json = serde_json::to_value(&place).unwrap();
+            assert_eq!(json, serde_json::json!(canonical));
+            assert_eq!(serde_json::from_value::<BuilderPlace>(json).unwrap(), place);
+        }
+        assert!(serde_json::from_str::<BuilderPlace>("\"eu fra\"").is_err());
     }
 }
