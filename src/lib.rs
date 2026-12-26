@@ -11379,7 +11379,7 @@ async fn execute_instance(
         }
         InstanceCommand::Upgrades { instance_id } => {
             let instance_id = resolve_instance(api, instance_id, InstanceUse::Read).await?;
-            to_value(read_upgrades(api, instance_id).await?)
+            to_value(read_upgrades(api, instance_id, None).await?)
         }
         InstanceCommand::Upgrade(args) => {
             let instance_id = resolve_instance(api, &args.instance_id, InstanceUse::Change).await?;
@@ -15363,11 +15363,20 @@ const RESIZE_SIZES_QUERY: &str = "include_downgrades=true&include_disk=true";
 /// What a backend before the larger root disks takes.
 const RESIZE_SIZES_QUERY_BEFORE_DISKS: &str = "include_downgrades=true";
 
-/// The sizes and root disks the instance can be resized to; from a backend
-/// of before the disks, the sizes alone.
-async fn read_upgrades(api: &ApiClient, instance_id: Uuid) -> Result<Vec<InstanceUpgradeView>> {
+/// The sizes and root disks the instance can be resized to, with the one
+/// `disk` names in GiB among them; from a backend of before the disks, the
+/// sizes alone.
+async fn read_upgrades(
+    api: &ApiClient,
+    instance_id: Uuid,
+    disk: Option<disk::DiskSize>,
+) -> Result<Vec<InstanceUpgradeView>> {
     let endpoint = ListInstanceUpgrades { instance_id };
-    match api.read(&endpoint, RESIZE_SIZES_QUERY).await {
+    let mut query = RESIZE_SIZES_QUERY.to_owned();
+    if let Some(disk::DiskSize::Bytes(bytes) | disk::DiskSize::Approved(bytes)) = disk {
+        let _ = write!(query, "&root_disk_bytes={bytes}");
+    }
+    match api.read(&endpoint, &query).await {
         Err(error)
             if matches!(
                 api::rejection_code(&error),
@@ -15394,7 +15403,7 @@ async fn quote_upgrade(
     let colors = Terminal::stderr().colors;
     let read = async {
         let instance: InstanceView = api.read(&GetInstance { instance_id }, "").await?;
-        let upgrades = read_upgrades(api, instance_id).await?;
+        let upgrades = read_upgrades(api, instance_id, disk).await?;
         Ok::<_, anyhow::Error>((instance, upgrades))
     };
     let named = |upgrades: Option<&[InstanceUpgradeView]>| {
@@ -15411,34 +15420,23 @@ async fn quote_upgrade(
         }
     };
     let root_disk_bytes = named(Some(&upgrades))?;
-    let mut row = disk::upgrade_row(
+    let row = disk::upgrade_row(
         &upgrades,
         offering_id,
         root_disk_bytes,
         instance.root_disk_bytes,
     )
     .cloned();
-    // A size of the renter's own is priced by the offering's rate.
     if let (None, Some(bytes)) = (&row, root_disk_bytes)
         && upgrades.iter().any(|size| size.offering_id == offering_id)
     {
-        let offering: Result<OfferingView> = api
-            .read_as_account(
-                &GetOffering {
-                    offering_id: offering_id.to_owned(),
-                },
-                "",
-            )
-            .await;
-        row = offering
-            .ok()
-            .and_then(|offering| disk::custom_upgrade_row(&upgrades, &offering, bytes));
-        if row.is_none() {
-            if print {
-                notice("the price of this root disk could not be read; the backend decides");
-            }
-            return Ok((None, root_disk_bytes));
+        if print {
+            notice(&format!(
+                "a {} root disk is not listed for this offering right now; the backend decides",
+                pretty::binary_size(bytes)
+            ));
         }
+        return Ok((None, root_disk_bytes));
     }
     if print {
         if row.as_ref().is_some_and(|size| size.downgrade != downgrade) {
@@ -32773,17 +32771,62 @@ mod tests {
             120 << 30
         );
         assert!(disk::upgrade_disk(None, "of2_up", disk::DiskSize::Multiple(3)).is_err());
-        // A size of its own takes the nearest entry above it, at the
-        // offering's rate.
-        let mut offering = offering_with_larger_disks();
-        offering.offering_id = "of2_up".to_owned();
-        offering.root_disk_bytes = 40 << 30;
-        let custom = disk::custom_upgrade_row(&rows, &offering, 72 << 30).unwrap();
-        assert_eq!(custom.root_disk_bytes, 72 << 30);
-        assert_eq!(
-            custom.base_price_microusd_per_month,
-            row(80).base_price_microusd_per_month - 8 * 31_250
-        );
+    }
+
+    /// A disk in GiB is quoted by the listing, which is asked for it: the
+    /// catalog has no offering whose hosts are full, and a larger disk
+    /// alone needs no more CPU or memory.
+    #[tokio::test]
+    async fn a_disk_in_gib_is_quoted_by_the_listing_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let seed = directory.path().join("account.seed");
+        keys::generate_seed(&seed).unwrap();
+        let id = Uuid::nil().to_string();
+        let row = |disk: u64, price: u64| InstanceUpgradeView {
+            root_disk_bytes: disk << 30,
+            standard_root_disk_bytes: Some(40 << 30),
+            base_price_microusd_per_month: price,
+            ..quoted_upgrade(true)
+        };
+        let listed = [row(72, 5_700_000), row(80, 5_950_000)];
+        for (listed, quoted) in [
+            (&listed[..], Some(5_700_000)),
+            // Not listed: the resize goes on without a quote.
+            (&listed[1..], None),
+        ] {
+            let (url, received) = canned_server(vec![
+                (200, serde_json::to_string(&quoted_instance(true)).unwrap()),
+                (200, serde_json::to_string(listed).unwrap()),
+            ])
+            .await;
+            let cli = account_command(&url, &seed, &["instance", "upgrades", &id]);
+            let api = api_client(&cli).unwrap().with_read_retry_delays(&[]);
+            let (row, disk) = quote_upgrade(
+                &api,
+                Uuid::nil(),
+                "of2_up",
+                false,
+                Some(disk::DiskSize::Bytes(72 << 30)),
+                true,
+            )
+            .await
+            .unwrap();
+            assert_eq!(disk, Some(72 << 30));
+            assert_eq!(
+                row.map(|(_, size)| size.base_price_microusd_per_month),
+                quoted
+            );
+            assert_eq!(
+                request_lines(&received),
+                [
+                    format!("GET /v1/instances/{id}"),
+                    format!(
+                        "GET /v1/instances/{id}/upgrades?include_downgrades=true&include_disk=true&root_disk_bytes={}",
+                        72_u64 << 30
+                    ),
+                ]
+            );
+        }
     }
 
     /// A backend of before the larger root disks refuses the parameter that

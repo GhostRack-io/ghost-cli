@@ -4749,6 +4749,11 @@ pub struct InstanceUpgradeQuery {
     /// resize that names none gives.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_disk: bool,
+    /// Include each size with this root disk too, where the size takes it
+    /// ([`UpgradeInstanceRequest::root_disk_bytes`]): the quote of a disk
+    /// that is not among those listed by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_disk_bytes: Option<u64>,
 }
 
 /// A size available for resize on the instance's host.
