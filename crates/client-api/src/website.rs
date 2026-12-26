@@ -271,6 +271,11 @@ pub struct AccountTrialView {
     /// from older backends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lift_needs_microusd: Option<u64>,
+    /// The trial credit the account's instances and VPN connections hold,
+    /// apart from `credit_left_microusd` and from the balance's
+    /// `reserved_microusd`. `None` from older backends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credit_held_microusd: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
