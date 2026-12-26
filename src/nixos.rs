@@ -22,10 +22,11 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::{
-    ApiClient, InstanceReference, InstanceUse, JobUnsuccessful, MutationKey,
+    ApiClient, InstanceReference, InstanceUse, JobUnsuccessful, MutationKey, ProviderReference,
     api::{is_transient, rejection},
-    fresh_idempotency_key, parse_idempotency_key, parse_instance_reference, resolve_instance,
-    wait_for_job,
+    fresh_idempotency_key, parse_idempotency_key, parse_instance_reference, parse_provider,
+    placement::trusted_providers,
+    resolve_instance, wait_for_job,
 };
 
 /// A Deploy key's secret (item 375): what `deploy`, `build`, `status`,
@@ -59,7 +60,10 @@ pub(crate) enum NixosCommand {
         #[arg(long, hide = true)]
         remote: bool,
         /// Build on this machine and upload the generation.
-        #[arg(long, conflicts_with_all = ["remote", "tier", "max_time", "flake_ref"])]
+        #[arg(
+            long,
+            conflicts_with_all = ["remote", "tier", "max_time", "providers", "locations", "flake_ref"]
+        )]
         local: bool,
         #[command(flatten)]
         remote_args: remote::RemoteArgs,
@@ -128,9 +132,15 @@ pub(crate) enum NixosCommand {
     },
     /// Show or set the providers remote builds may run on.
     Providers {
-        /// Provider IDs, comma-separated.
-        #[arg(long, value_delimiter = ',', conflicts_with = "clear")]
-        set: Option<Vec<Uuid>>,
+        /// Provider aliases or IDs, comma-separated.
+        #[arg(
+            long,
+            value_name = "PROVIDER",
+            value_delimiter = ',',
+            value_parser = parse_provider,
+            conflicts_with = "clear"
+        )]
+        set: Option<Vec<ProviderReference>>,
         /// Allow any provider.
         #[arg(long)]
         clear: bool,
@@ -189,7 +199,13 @@ pub(crate) struct BuildTarget {
     #[arg(long, conflicts_with = "instance")]
     public: Option<String>,
     /// Follow a build started earlier, by its ID, until it ends.
-    #[arg(long, conflicts_with_all = ["instance", "public", "flake_ref", "configuration", "tier", "max_time"])]
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "instance", "public", "flake_ref", "configuration", "tier", "max_time", "providers",
+            "locations",
+        ]
+    )]
     follow: Option<Uuid>,
 }
 
@@ -439,7 +455,7 @@ pub(crate) async fn execute(api: &ApiClient, command: &NixosCommand) -> Result<V
         NixosCommand::Public { command } => public::execute(api, command).await,
         NixosCommand::Automation { command } => automation::deployment(api, command).await,
         NixosCommand::Providers { set, clear } => {
-            remote::providers(api, set.as_deref(), *clear).await
+            trusted_providers(api, "nix", "/builds/settings", set.as_deref(), *clear).await
         }
         NixosCommand::Builder { command } => builder::execute(command).await,
     }
@@ -757,6 +773,8 @@ mod tests {
         for refused in [
             &["--local", "--tier", "4k"][..],
             &["--local", "--max-time", "30"],
+            &["--local", "--provider", "gh-abcdefgh"],
+            &["--local", "--location", "de"],
             &["--local", "--flake-ref", "github:org/repo#web"],
         ] {
             let mut args = vec!["deploy", INSTANCE];
@@ -838,6 +856,7 @@ mod tests {
             &["build", "--follow", id, "--flake-ref", "github:o/r#web"],
             &["build", "--follow", id, "--configuration", "web"],
             &["build", "--follow", id, "--tier", "4k"],
+            &["build", "--follow", id, "--location", "de"],
             &["build", "--follow", "not-an-id"],
         ] {
             assert!(parse(refused).is_err(), "{refused:?}");

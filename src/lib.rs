@@ -9,7 +9,7 @@ mod backup_file;
 mod bandwidth;
 mod builder;
 mod dispatch;
-pub use builder::run_builder_connect;
+pub use builder::{run_builder_connect, run_builder_run};
 pub use dispatch::dispatch;
 #[cfg(unix)]
 mod console;
@@ -18,6 +18,7 @@ mod ghostd;
 mod ipv6;
 mod keys;
 mod nixos;
+mod placement;
 mod pretty;
 mod radicle_ci;
 mod recover;
@@ -429,9 +430,30 @@ enum RadicleCiCommand {
         /// Builder tier.
         #[arg(long, default_value = "4k", value_parser = ["2k", "4k", "8k", "16k", "32k"])]
         tier: String,
+        /// The run's time limit, in place of the CI file's timeout: 90m, 2h,
+        /// or minutes without a unit (at most 12h).
+        #[arg(long, value_name = "TIME", value_parser = placement::parse_build_time_limit)]
+        max_time: Option<u32>,
+        #[command(flatten)]
+        filter: placement::LeaseFilterArgs,
         /// Key for repeating the exact request. Generated when omitted.
         #[arg(long, value_parser = parse_idempotency_key)]
         idempotency_key: Option<String>,
+    },
+    /// Show or set the providers paid runs may run on.
+    Providers {
+        /// Provider aliases or IDs, comma-separated.
+        #[arg(
+            long,
+            value_name = "PROVIDER",
+            value_delimiter = ',',
+            value_parser = parse_provider,
+            conflicts_with = "clear"
+        )]
+        set: Option<Vec<ProviderReference>>,
+        /// Allow any provider.
+        #[arg(long)]
+        clear: bool,
     },
     /// A run's steps on its builder.
     #[command(hide = true)]
@@ -4298,9 +4320,12 @@ async fn execute_command(cli: &Cli) -> Result<Value> {
                     branch,
                     tag,
                     tier,
+                    max_time,
+                    filter,
                     idempotency_key,
                 },
         } => {
+            let api = api_client(cli)?;
             let mut body = json!({"rid": repo, "tier": tier});
             let named = [(RefKind::Branch, branch), (RefKind::Tag, tag)];
             for (kind, name) in named {
@@ -4308,15 +4333,31 @@ async fn execute_command(cli: &Cli) -> Result<Value> {
                     body["ref"] = exact_ref(kind, name)?.into();
                 }
             }
-            api_client(cli)?
-                .app(
-                    "radicle_ci",
-                    "POST",
-                    "/runs",
-                    Some(&body),
-                    idempotency_key.as_deref(),
-                )
-                .await
+            if let Some(seconds) = max_time {
+                body["max_seconds"] = json!(seconds);
+            }
+            filter.add_to(&api, true, &mut body).await?;
+            api.app(
+                "radicle_ci",
+                "POST",
+                "/runs",
+                Some(&body),
+                idempotency_key.as_deref(),
+            )
+            .await
+            .map_err(|error| filter.explain(error))
+        }
+        Command::RadicleCi {
+            command: RadicleCiCommand::Providers { set, clear },
+        } => {
+            placement::trusted_providers(
+                &api_client(cli)?,
+                "radicle_ci",
+                "/settings",
+                set.as_deref(),
+                *clear,
+            )
+            .await
         }
         Command::ImageRefresh { command } => {
             let api = api_client(cli)?;
@@ -7393,7 +7434,7 @@ fn wire_name(value: impl Serialize) -> String {
 }
 
 /// How often a GitHub claim is read while it waits for the sign-in.
-const GITHUB_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const GITHUB_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The Terms of Service on the website, which a sign-up, an activation and a host's enrollment
 /// agree to.
@@ -7967,18 +8008,8 @@ async fn execute_catalog(api: &ApiClient, command: &CatalogCommand) -> Result<Va
             let (provider_id, offerings) = match provider {
                 ProviderReference::Id(provider_id) => (*provider_id, None),
                 ProviderReference::Alias(alias) => {
-                    let offerings: Vec<OfferingView> = api
-                        .read_as_account(
-                            &ListOfferings,
-                            &format!("provider={alias}&ip=any&kind=any"),
-                        )
-                        .await?;
-                    let Some(provider_id) = offerings.first().map(|offering| offering.provider_id)
-                    else {
-                        bail!(
-                            "provider {alias} lists no offerings now; name it by its provider ID"
-                        );
-                    };
+                    let (provider_id, offerings) =
+                        placement::alias_offerings(api, alias, true).await?;
                     (provider_id, Some(offerings))
                 }
             };
@@ -17625,7 +17656,7 @@ fn parse_country_code(value: &str) -> Result<String, String> {
 /// A provider as a command names it: by its ID, or by its alias, its
 /// owner's account alias.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum ProviderReference {
+pub(crate) enum ProviderReference {
     Id(Uuid),
     Alias(String),
 }
@@ -17641,7 +17672,7 @@ impl std::fmt::Display for ProviderReference {
 
 /// A provider ID, or an alias as accounts have them: `gh-` and eight of
 /// a-z and 2-7, in any case.
-fn parse_provider(value: &str) -> Result<ProviderReference, String> {
+pub(crate) fn parse_provider(value: &str) -> Result<ProviderReference, String> {
     if let Ok(id) = Uuid::parse_str(value) {
         return Ok(ProviderReference::Id(id));
     }

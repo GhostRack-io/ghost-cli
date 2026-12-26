@@ -307,6 +307,57 @@ mod requests {
     }
 
     #[tokio::test]
+    async fn radicle_ci_runs_and_providers_send_what_they_name() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        generate(directory.path(), None).await?;
+        let repo = "rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5";
+        let provider = "01900000-0000-7000-8000-0000000000aa";
+
+        let mut run = ghost(directory.path());
+        run.args(["--json", "radicle-ci", "run", repo, "--max-time", "2h"])
+            .args(["--provider", provider, "--location", "eu-fra,DE"]);
+        let run = capture(run, "200 OK").await?;
+        assert_eq!(run.target, "/api/mut/v1/apps/radicle_ci/runs");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&run.body)?,
+            json!({"rid": repo, "tier": "4k", "max_seconds": 7200,
+                   "providers": [provider], "locations": ["eu-fra", "DE"]})
+        );
+
+        let mut plain = ghost(directory.path());
+        plain.args(["--json", "radicle-ci", "run", repo]);
+        let plain = capture(plain, "200 OK").await?;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&plain.body)?,
+            json!({"rid": repo, "tier": "4k"})
+        );
+
+        for (flags, method, body) in [
+            (vec![], "GET", None),
+            (
+                vec!["--set", provider],
+                "PUT",
+                Some(json!({"trusted_providers": [provider]})),
+            ),
+            (
+                vec!["--clear"],
+                "PUT",
+                Some(json!({"trusted_providers": []})),
+            ),
+        ] {
+            let mut command = ghost(directory.path());
+            command
+                .args(["--json", "radicle-ci", "providers"])
+                .args(flags);
+            let received = capture(command, "200 OK").await?;
+            assert_eq!(received.method, method);
+            assert!(received.target.ends_with("/apps/radicle_ci/settings"));
+            assert_eq!(serde_json::from_slice::<Value>(&received.body).ok(), body);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn an_explicit_build_key_uses_the_legacy_bearer_protocol() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         generate(directory.path(), None).await?;
@@ -438,6 +489,362 @@ exit 37
             );
             assert_eq!(output.status.code(), Some(255), "{output:?}");
             assert!(String::from_utf8(output.stderr)?.contains(diagnostic));
+        }
+        Ok(())
+    }
+
+    /// What the fake backend does with one request.
+    enum Answer {
+        Reply(&'static str, Value),
+        /// Reply after a while, so the test can signal ghost meanwhile.
+        Slow(&'static str, Value),
+        /// Close the connection without an answer.
+        Drop,
+    }
+
+    #[derive(Clone)]
+    struct Call {
+        line: String,
+        key: Option<String>,
+        body: Value,
+    }
+
+    type Calls = std::sync::Arc<std::sync::Mutex<Vec<Call>>>;
+
+    /// A backend that answers each request as `answer` says, given the request
+    /// line and how often that line came before.
+    async fn backend(
+        answer: impl Fn(&str, usize) -> Answer + Send + 'static,
+    ) -> anyhow::Result<(String, Calls)> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let calls = Calls::default();
+        let log = calls.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                let line = line.trim_end().trim_end_matches(" HTTP/1.1").to_owned();
+                let (mut length, mut key) = (0, None);
+                let mut header = String::new();
+                loop {
+                    header.clear();
+                    assert_ne!(stream.read_line(&mut header).await.unwrap(), 0);
+                    let Some((name, value)) = header.trim_end().split_once(':') else {
+                        break;
+                    };
+                    match name.to_ascii_lowercase().as_str() {
+                        "content-length" => length = value.trim().parse().unwrap(),
+                        "idempotency-key" => key = Some(value.trim().to_owned()),
+                        _ => {}
+                    }
+                }
+                let mut body = vec![0; length];
+                stream.read_exact(&mut body).await.unwrap();
+                let before = {
+                    let mut calls = log.lock().unwrap();
+                    let before = calls.iter().filter(|call| call.line == line).count();
+                    calls.push(Call {
+                        line: line.clone(),
+                        key,
+                        body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+                    });
+                    before
+                };
+                let (status, reply) = match answer(&line, before) {
+                    Answer::Reply(status, reply) => (status, reply),
+                    Answer::Slow(status, reply) => {
+                        tokio::time::sleep(Duration::from_millis(1500)).await;
+                        (status, reply)
+                    }
+                    Answer::Drop => continue,
+                };
+                let reply = reply.to_string();
+                let _ = stream
+                    .get_mut()
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                            reply.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            }
+        });
+        Ok((url, calls))
+    }
+
+    const START: &str = "POST /api/mut/v1/builders/direct-leases";
+    const PROVIDER: &str = "01900000-0000-7000-8000-0000000000aa";
+
+    fn lease_line() -> String {
+        format!("GET /v1/builders/leases/{LEASE_ID}")
+    }
+
+    fn lease(state: &str, provider: Option<&str>) -> Value {
+        json!({"id": LEASE_ID, "state": state, "provider_id": provider,
+               "amount_microusd": 1200})
+    }
+
+    /// A lease that is ready at once on `PROVIDER`.
+    fn ready(line: &str) -> Answer {
+        if line == START {
+            Answer::Reply("202 Accepted", lease("queued", None))
+        } else if line.ends_with("/ssh-endpoint") {
+            Answer::Reply(
+                "200 OK",
+                json!({"host":"203.0.113.42", "port":46022, "host_key":HOST_KEY}),
+            )
+        } else {
+            Answer::Reply("200 OK", lease("ready", Some(PROVIDER)))
+        }
+    }
+
+    fn lines(calls: &Calls) -> Vec<String> {
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|call| call.line.clone())
+            .collect()
+    }
+
+    fn deleted(calls: &Calls) -> bool {
+        lines(calls).contains(&format!("DELETE /api/mut/v1/builders/leases/{LEASE_ID}"))
+    }
+
+    /// `ghost builder run` against `url`, with `script` as `ssh`.
+    async fn run_command(
+        config: &Path,
+        url: &str,
+        script: &str,
+        extra: &[&str],
+    ) -> anyhow::Result<Command> {
+        generate(config, None).await?;
+        let ssh = config.join("ssh");
+        fs::write(&ssh, format!("#!/bin/sh\n{script}\n"))?;
+        fs::set_permissions(ssh, fs::Permissions::from_mode(0o700))?;
+        let public = config.join("ssh.pub");
+        fs::write(&public, HOST_KEY)?;
+        let mut command = ghost(config);
+        command
+            .env("PATH", format!("{}:/usr/bin:/bin", config.display()))
+            .env("GHOST_API_URL", url)
+            .args(["builder", "run", "--tier", "2k", "--kind", "native"])
+            .args(["--image", "debian-13", "--ssh-key-file"])
+            .arg(public)
+            .args(extra)
+            .args(["--", "uname", "-a"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(command)
+    }
+
+    /// Stub `ssh` that records that it ran.
+    const RAN: &str = r#"touch "$XDG_CONFIG_HOME/ran"; printf out; exit 7"#;
+
+    async fn finish(child: tokio::process::Child) -> anyhow::Result<(Output, String)> {
+        let output = timeout(Duration::from_mins(1), child.wait_with_output()).await??;
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        Ok((output, stderr))
+    }
+
+    #[tokio::test]
+    async fn run_passes_the_commands_input_output_and_code_and_deletes() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let config = directory.path();
+        let (url, calls) = backend(|line, _| ready(line)).await?;
+        let script = r#"printf '%s\n' "$@" > "$XDG_CONFIG_HOME/args"
+cat > "$XDG_CONFIG_HOME/stdin"; printf out; exit 7"#;
+        // More than a pipe holds, with NUL and bytes that are not UTF-8.
+        let input: Vec<u8> = [0, 0xff, b'a', b'\n', 0xc3]
+            .into_iter()
+            .cycle()
+            .take(1 << 20)
+            .collect();
+        let mut command = run_command(config, &url, script, &["--max-time", "15m"]).await?;
+        command.stdin(Stdio::piped());
+        let mut child = command.spawn()?;
+        let mut stdin = child.stdin.take().unwrap();
+        let sent = input.clone();
+        let writer = tokio::spawn(async move { stdin.write_all(&sent).await });
+        let (output, stderr) = finish(child).await?;
+        writer.await??;
+        assert_eq!(output.status.code(), Some(7), "{stderr}");
+        assert_eq!(output.stdout, b"out");
+        assert!(stderr.contains(&format!("lease {LEASE_ID}")), "{stderr}");
+        assert!(
+            stderr.contains(&format!("Deleted lease {LEASE_ID}, charged $0.0012")),
+            "{stderr}"
+        );
+        assert_eq!(fs::read(config.join("stdin"))?, input);
+        let argv = fs::read_to_string(config.join("args"))?;
+        assert!(argv.contains("-T\n-o\nBatchMode=yes\n"), "{argv}");
+        assert!(argv.ends_with("203.0.113.42\nuname\n-a\n"), "{argv}");
+        assert_eq!(
+            lines(&calls),
+            [
+                START.to_owned(),
+                lease_line(),
+                format!("{}/ssh-endpoint", lease_line()),
+                format!("DELETE /api/mut/v1/builders/leases/{LEASE_ID}"),
+            ]
+        );
+        let body = calls.lock().unwrap()[0].body.clone();
+        assert_eq!(body["duration_seconds"], 900);
+        assert!(body.get("providers").is_none() && body.get("locations").is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_sends_its_filters_and_only_runs_on_a_named_provider() -> anyhow::Result<()> {
+        let other = "01900000-0000-7000-8000-0000000000bb";
+        for (provider, code) in [(Some(PROVIDER), 7), (Some(other), 255), (None, 255)] {
+            let directory = tempfile::tempdir()?;
+            let config = directory.path();
+            let (url, calls) = backend(move |line, _| {
+                if line == format!("GET /v1/builders/leases/{LEASE_ID}") {
+                    Answer::Reply("200 OK", lease("ready", provider))
+                } else {
+                    ready(line)
+                }
+            })
+            .await?;
+            let filters = ["--provider", PROVIDER, "--location", "eu,de"];
+            let child = run_command(config, &url, RAN, &filters).await?.spawn()?;
+            let (output, stderr) = finish(child).await?;
+            assert_eq!(output.status.code(), Some(code), "{stderr}");
+            assert_eq!(config.join("ran").exists(), code == 7);
+            assert!(deleted(&calls));
+            let body = calls.lock().unwrap()[0].body.clone();
+            assert_eq!(body["providers"], json!([PROVIDER]));
+            assert_eq!(body["locations"], json!(["europe", "DE"]));
+            assert_eq!(body["duration_seconds"], 7_200);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_deletes_a_lease_that_ended_before_it_was_ready() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let config = directory.path();
+        let (url, calls) = backend(|line, _| {
+            if line == format!("GET /v1/builders/leases/{LEASE_ID}") {
+                Answer::Reply("200 OK", lease("finished", None))
+            } else {
+                ready(line)
+            }
+        })
+        .await?;
+        let child = run_command(config, &url, RAN, &[]).await?.spawn()?;
+        let (output, stderr) = finish(child).await?;
+        assert_eq!(output.status.code(), Some(255), "{stderr}");
+        assert!(output.stdout.is_empty() && !config.join("ran").exists());
+        assert!(deleted(&calls), "{stderr}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_is_refused_without_a_lease() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let config = directory.path();
+        let (url, calls) = backend(|_, _| {
+            Answer::Reply("400 Bad Request", json!({"code":"no_matching_offering"}))
+        })
+        .await?;
+        let child = run_command(config, &url, RAN, &["--location", "na"])
+            .await?
+            .spawn()?;
+        let (output, stderr) = finish(child).await?;
+        assert_eq!(output.status.code(), Some(255), "{stderr}");
+        assert!(
+            stderr.contains("no builder is available from these providers and locations now"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("for the continent, use north-america"),
+            "{stderr}"
+        );
+        assert_eq!(lines(&calls), [START]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_asks_again_when_the_starts_answer_is_lost() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let config = directory.path();
+        let (url, calls) = backend(|line, before| {
+            if line == START && before == 0 {
+                Answer::Drop
+            } else {
+                ready(line)
+            }
+        })
+        .await?;
+        let child = run_command(config, &url, RAN, &[]).await?.spawn()?;
+        let (output, stderr) = finish(child).await?;
+        assert_eq!(output.status.code(), Some(7), "{stderr}");
+        assert!(deleted(&calls), "{stderr}");
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls[1].line, START);
+        assert!(calls[0].key.is_some());
+        assert_eq!(calls[0].key, calls[1].key);
+        assert_eq!(calls[0].body, calls[1].body);
+        Ok(())
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum During {
+        Start,
+        Wait,
+        Ssh,
+    }
+
+    #[tokio::test]
+    async fn run_deletes_the_lease_on_a_signal() -> anyhow::Result<()> {
+        for during in [During::Start, During::Wait, During::Ssh] {
+            let directory = tempfile::tempdir()?;
+            let config = directory.path();
+            let (url, calls) = backend(move |line, _| {
+                if line == START && during == During::Start {
+                    Answer::Slow("202 Accepted", lease("queued", None))
+                } else if line == format!("GET /v1/builders/leases/{LEASE_ID}")
+                    && during == During::Wait
+                {
+                    Answer::Reply("200 OK", lease("provisioning", None))
+                } else {
+                    ready(line)
+                }
+            })
+            .await?;
+            let script = r#"touch "$XDG_CONFIG_HOME/ran"; exec sleep 30"#;
+            let child = run_command(config, &url, script, &[]).await?.spawn()?;
+            let pid = child.id().unwrap().to_string();
+            timeout(Duration::from_secs(30), async {
+                loop {
+                    let reached = match during {
+                        During::Start => !calls.lock().unwrap().is_empty(),
+                        During::Wait => lines(&calls).contains(&lease_line()),
+                        During::Ssh => config.join("ran").exists(),
+                    };
+                    if reached {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await?;
+            let kill = std::process::Command::new("kill")
+                .args(["-TERM", &pid])
+                .status()?;
+            assert!(kill.success());
+            let (output, stderr) = finish(child).await?;
+            assert_eq!(output.status.code(), Some(143), "{stderr}");
+            assert!(deleted(&calls), "{stderr}");
+            assert_eq!(config.join("ran").exists(), during == During::Ssh);
         }
         Ok(())
     }

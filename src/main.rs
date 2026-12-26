@@ -32,6 +32,10 @@ async fn runtime_main() -> ExitCode {
     if let Some(code) = ghost::run_builder_connect(&cli).await {
         return ExitCode::from(code);
     }
+    // `ghost builder run` runs ssh, whose output and exit code are its own.
+    if let Some(code) = ghost::run_builder_run(&cli).await {
+        return ExitCode::from(code);
+    }
     // `ghost x`, `ghost mcp` and `ghost ghostd job logs` write their own
     // output and choose their exit code.
     #[cfg(unix)]

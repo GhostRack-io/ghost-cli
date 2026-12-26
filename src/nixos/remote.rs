@@ -18,12 +18,13 @@ use super::{BuildArgs, app_mutation, archive, build, derived_key, one_configurat
 use crate::{
     ApiClient, JobUnsuccessful,
     api::{is_transient, rejection, rejection_code},
+    placement::{LeaseFilterArgs, parse_build_time_limit},
 };
 
 /// The most source a remote build takes (its compressed `tar.zst`).
 const MAXIMUM_SOURCE: u64 = 64 * 1024 * 1024;
 /// How often a followed build is read.
-const POLL: Duration = Duration::from_secs(2);
+const POLL: Duration = Duration::from_secs(5);
 /// Tries of an upload after a transient failure.
 const SOURCE_ATTEMPTS: u32 = 3;
 
@@ -33,9 +34,12 @@ pub(crate) struct RemoteArgs {
     /// configuration start from it. Without it, the tier the last builds settled on.
     #[arg(long, value_parser = ["2k", "4k", "8k", "16k", "32k"])]
     tier: Option<String>,
-    /// The build's time limit in minutes (default 120, at most 720).
-    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=720))]
+    /// The build's time limit: 90m, 2h, or minutes without a unit (default 2h,
+    /// at most 12h).
+    #[arg(long, value_name = "TIME", value_parser = parse_build_time_limit)]
     max_time: Option<u32>,
+    #[command(flatten)]
+    filter: LeaseFilterArgs,
 }
 
 #[derive(Deserialize)]
@@ -302,10 +306,13 @@ pub(super) async fn build(
     if let Some(tier) = &remote.tier {
         body["tier"] = json!(tier);
     }
-    if let Some(minutes) = remote.max_time {
-        body["max_seconds"] = json!(minutes * 60);
+    if let Some(seconds) = remote.max_time {
+        body["max_seconds"] = json!(seconds);
     }
-    let mut created = admit(api, &body, key).await?;
+    remote.filter.add_to(api, true, &mut body).await?;
+    let mut created = admit(api, &body, key)
+        .await
+        .map_err(|error| remote.filter.explain(error))?;
     let id = created.build_id;
     if let Some(line) = created.hold_line() {
         eprintln!("{line}");
@@ -361,9 +368,10 @@ pub(super) async fn public_build(
     if let Some(tier) = &remote.tier {
         body["tier"] = json!(tier);
     }
-    if let Some(minutes) = remote.max_time {
-        body["max_seconds"] = json!(minutes * 60);
+    if let Some(seconds) = remote.max_time {
+        body["max_seconds"] = json!(seconds);
     }
+    remote.filter.add_to(api, true, &mut body).await?;
     let created: Created = serde_json::from_value(
         app_mutation(
             api,
@@ -372,7 +380,8 @@ pub(super) async fn public_build(
             Some(&body),
             &derived_key("public-build", key),
         )
-        .await?,
+        .await
+        .map_err(|error| remote.filter.explain(error))?,
     )
     .context("invalid build receipt")?;
     if let Some(line) = created.hold_line() {
@@ -648,29 +657,6 @@ pub(super) async fn cancel(api: &ApiClient, build: Uuid) -> Result<Value> {
         &crate::fresh_idempotency_key(),
     )
     .await
-}
-
-/// `ghost nixos providers`: the account's trusted providers, or a new list.
-pub(super) async fn providers(api: &ApiClient, set: Option<&[Uuid]>, clear: bool) -> Result<Value> {
-    let list = if clear { Some(&[][..]) } else { set };
-    let Some(list) = list else {
-        return api.app("nix", "GET", "/builds/settings", None, None).await;
-    };
-    let body = json!({ "trusted_providers": list });
-    let key = crate::fresh_idempotency_key();
-    for delay in [1, 2] {
-        match api
-            .app("nix", "PUT", "/builds/settings", Some(&body), Some(&key))
-            .await
-        {
-            Err(error) if is_transient(&error) => {
-                tokio::time::sleep(Duration::from_secs(delay)).await;
-            }
-            result => return result,
-        }
-    }
-    api.app("nix", "PUT", "/builds/settings", Some(&body), Some(&key))
-        .await
 }
 
 #[cfg(test)]

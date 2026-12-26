@@ -29,7 +29,11 @@ use crate::{
     Cli, Command, Terminal,
     api::{http_client_builder, is_transient, parse_base_url, sign_request, status_error},
     keys::AuthenticationIdentity,
+    placement::{LeaseFilterArgs, parse_time_limit},
 };
+
+mod run;
+pub use run::run_builder_run;
 
 pub(crate) const BUILD_KEY_ENV: &str = "GHOST_BUILD_KEY";
 const LEASES: &str = "v1/builders/leases";
@@ -38,12 +42,18 @@ const MUTATE_LEASES: &str = "api/mut/v1/builders/leases";
 const VM_IMAGE: &str = "ghostrack-renter-builder";
 const MAX_DURATION_SECONDS: u64 = 43_200;
 const MAX_ERROR_BODY: usize = 8 * 1024;
-const READINESS_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const READINESS_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Subcommand)]
 pub(crate) enum BuilderCommand {
     /// Reserve balance and start a fresh builder.
     Start(StartArgs),
+    /// Start a builder, run one command on it over SSH and delete it.
+    ///
+    /// The command's output and exit code are ghost's; ghost's own messages go
+    /// to standard error, and its own failures exit 255. Standard input goes
+    /// to the command.
+    Run(run::RunArgs),
     /// List leases for your account key or selected Build key.
     List {
         /// Maximum leases to return.
@@ -99,8 +109,9 @@ enum Tier {
     K32,
 }
 
+/// What a new lease asks for, apart from how long it runs.
 #[derive(Args)]
-pub(crate) struct StartArgs {
+pub(crate) struct LeaseArgs {
     /// Builder size.
     #[arg(long, value_enum)]
     tier: Tier,
@@ -113,12 +124,36 @@ pub(crate) struct StartArgs {
     /// Exact image SHA-256 digest.
     #[arg(long, value_parser = parse_digest, value_name = "SHA256")]
     sha256: Option<String>,
-    /// Wall-clock time from admission, including provisioning.
-    #[arg(long, alias = "duration-seconds", value_name = "SECONDS", value_parser = duration_parser())]
-    duration: u64,
     /// OpenSSH public key file for root access.
     #[arg(long, alias = "ssh-public-key", value_name = "FILE")]
     ssh_key_file: PathBuf,
+    #[command(flatten)]
+    filter: LeaseFilterArgs,
+}
+
+#[derive(Args)]
+pub(crate) struct StartArgs {
+    #[command(flatten)]
+    lease: LeaseArgs,
+    /// Wall-clock time from admission, including provisioning: 90s, 15m, 2h,
+    /// or minutes without a unit (at most 12h).
+    #[arg(
+        long,
+        value_name = "TIME",
+        value_parser = parse_time_limit,
+        required_unless_present = "duration",
+        conflicts_with = "duration"
+    )]
+    max_time: Option<u32>,
+    /// The time limit in seconds, as ghost took it before `--max-time`.
+    #[arg(
+        long,
+        alias = "duration-seconds",
+        hide = true,
+        value_name = "SECONDS",
+        value_parser = duration_parser()
+    )]
+    duration: Option<u64>,
     /// Key for retrying this exact request. Generated when omitted.
     #[arg(long, value_parser = crate::parse_idempotency_key)]
     idempotency_key: Option<String>,
@@ -329,6 +364,9 @@ impl BuilderApi {
                 };
                 format!("builder API rejected {credential} ({status})")
             }
+            (StatusCode::BAD_REQUEST, _) if code.as_deref() == Some("no_matching_offering") => {
+                format!("no builder is available from these providers and locations now ({status})")
+            }
             (StatusCode::PAYMENT_REQUIRED, _) => {
                 format!("insufficient available balance for the builder reservation ({status})")
             }
@@ -368,6 +406,22 @@ impl BuilderApi {
             .map_err(reqwest::Error::without_url)
             .context("read builder API result")?;
         serde_json::from_slice(&body).context("decode builder API result")
+    }
+
+    /// Ask once for a lease of `body` under `key`.
+    async fn start(&self, body: Vec<u8>, key: &str) -> Result<Value> {
+        self.receive(self.encoded_request(
+            &Method::POST,
+            &self.base.join(DIRECT_LEASES)?,
+            Some(body),
+            Some(key),
+        ))
+        .await
+    }
+
+    async fn delete(&self, id: Uuid) -> Result<Value> {
+        self.receive(self.request(&Method::DELETE, &format!("{MUTATE_LEASES}/{id}"))?)
+            .await
     }
 
     async fn get(&self, id: Uuid) -> Result<Value> {
@@ -435,24 +489,11 @@ pub(crate) async fn execute(cli: &Cli, command: &BuilderCommand) -> Result<Value
     let api = BuilderApi::new(&cli.globals.api_url, cli.globals.seed_file.as_deref())?;
     match command {
         BuilderCommand::Start(args) => {
-            let image = match (args.kind, args.image.as_deref()) {
-                (Kind::Vm, None | Some(VM_IMAGE)) => VM_IMAGE,
-                (Kind::Vm, Some(_)) => bail!("VM builders use the {VM_IMAGE} image"),
-                (Kind::Native, Some(image)) => image,
-                (Kind::Native, None) => bail!("native builders require --image"),
-            };
-            let keys = crate::load_ssh_keys(&[], std::slice::from_ref(&args.ssh_key_file))?;
-            let [key] = keys.as_slice() else {
-                bail!("--ssh-key-file must contain one OpenSSH public key");
-            };
-            let body = json!({
-                "tier": args.tier.to_possible_value().expect("builder tier").get_name(),
-                "kind": args.kind.to_possible_value().expect("builder kind").get_name(),
-                "image": image,
-                "sha256": args.sha256,
-                "ssh_public_key": key,
-                "duration_seconds": args.duration,
-            });
+            let seconds = args
+                .duration
+                .or(args.max_time.map(u64::from))
+                .context("name the time limit with --max-time")?;
+            let (body, _) = lease_body(cli, &args.lease, seconds).await?;
             let idempotency_key = args
                 .idempotency_key
                 .clone()
@@ -462,13 +503,9 @@ pub(crate) async fn execute(cli: &Cli, command: &BuilderCommand) -> Result<Value
                 "use an idempotency key separate from GHOST_BUILD_KEY"
             );
             let mut lease = api
-                .receive(api.encoded_request(
-                    &Method::POST,
-                    &api.base.join(DIRECT_LEASES)?,
-                    Some(serde_json::to_vec(&body).context("encode builder request")?),
-                    Some(&idempotency_key),
-                ))
+                .start(body, &idempotency_key)
                 .await
+                .map_err(|error| args.lease.filter.explain(error))
                 .with_context(|| {
                     format!(
                         "retry this request with --idempotency-key={}",
@@ -500,25 +537,63 @@ pub(crate) async fn execute(cli: &Cli, command: &BuilderCommand) -> Result<Value
             wait: Some(seconds),
         } => api.wait(*id, *seconds).await,
         BuilderCommand::Get { id, wait: None } => api.get(*id).await,
-        BuilderCommand::Delete { id } => {
-            api.receive(api.request(&Method::DELETE, &format!("{MUTATE_LEASES}/{id}"))?)
-                .await
+        BuilderCommand::Delete { id } => api.delete(*id).await,
+        BuilderCommand::Connect { .. } | BuilderCommand::Run(_) => {
+            bail!("builder connect and run need the SSH terminal")
         }
-        BuilderCommand::Connect { .. } => bail!("builder connect requires the SSH terminal"),
     }
+}
+
+/// The request that asks for `args`' lease of `seconds`, and the providers it
+/// names. An alias is found in the public catalog: a Build key signs no
+/// account request.
+async fn lease_body(cli: &Cli, args: &LeaseArgs, seconds: u64) -> Result<(Vec<u8>, Vec<Uuid>)> {
+    let image = match (args.kind, args.image.as_deref()) {
+        (Kind::Vm, None | Some(VM_IMAGE)) => VM_IMAGE,
+        (Kind::Vm, Some(_)) => bail!("VM builders use the {VM_IMAGE} image"),
+        (Kind::Native, Some(image)) => image,
+        (Kind::Native, None) => bail!("native builders require --image"),
+    };
+    let keys = crate::load_ssh_keys(&[], std::slice::from_ref(&args.ssh_key_file))?;
+    let [key] = keys.as_slice() else {
+        bail!("--ssh-key-file must contain one OpenSSH public key");
+    };
+    let mut body = json!({
+        "tier": args.tier.to_possible_value().expect("builder tier").get_name(),
+        "kind": args.kind.to_possible_value().expect("builder kind").get_name(),
+        "image": image,
+        "sha256": args.sha256,
+        "ssh_public_key": key,
+        "duration_seconds": seconds,
+    });
+    let providers = args
+        .filter
+        .add_to(&cli.globals.api_client()?, false, &mut body)
+        .await?;
+    Ok((
+        serde_json::to_vec(&body).context("encode builder request")?,
+        providers,
+    ))
 }
 
 pub(crate) fn host_alias(id: Uuid) -> String {
     format!("ghost-builder-{id}")
 }
 
-pub(crate) async fn ssh_command(
-    api_url: &str,
-    seed_file: Option<&Path>,
-    id: Uuid,
-    identity: Option<&Path>,
-    batch: bool,
-) -> Result<(Process, NamedTempFile)> {
+/// How ssh takes its terminal.
+#[derive(Clone, Copy)]
+pub(crate) enum Tty {
+    /// As ssh decides.
+    Default,
+    /// None, and no question asked: a program drives it.
+    Batch,
+    /// A terminal on the builder.
+    Remote,
+}
+
+/// The absolute path of the SSH identity file `-i` names, which is a file
+/// that can be read.
+fn checked_identity(identity: Option<&Path>) -> Result<Option<PathBuf>> {
     let identity = identity
         .map(std::path::absolute)
         .transpose()
@@ -531,6 +606,17 @@ pub(crate) async fn ssh_command(
         );
         std::fs::File::open(identity).context("open SSH identity file (-i)")?;
     }
+    Ok(identity)
+}
+
+pub(crate) async fn ssh_command(
+    api_url: &str,
+    seed_file: Option<&Path>,
+    id: Uuid,
+    identity: Option<&Path>,
+    tty: Tty,
+) -> Result<(Process, NamedTempFile)> {
+    let identity = checked_identity(identity)?;
     let endpoint = BuilderApi::new(api_url, seed_file)?
         .ssh_endpoint(id)
         .await?;
@@ -567,8 +653,14 @@ pub(crate) async fn ssh_command(
         .env_remove("GHOST_SEED_FILE")
         .env_remove("GHOST_RECOVERY_SEED_FILE")
         .kill_on_drop(true);
-    if batch {
-        ssh.args(["-T", "-o", "BatchMode=yes"]);
+    match tty {
+        Tty::Default => {}
+        Tty::Batch => {
+            ssh.args(["-T", "-o", "BatchMode=yes"]);
+        }
+        Tty::Remote => {
+            ssh.arg("-t");
+        }
     }
     if let Some(identity) = identity {
         ssh.args(["-o", "IdentitiesOnly=yes"])
@@ -602,7 +694,7 @@ pub async fn run_builder_connect(cli: &Cli) -> Option<u8> {
             cli.globals.seed_file.as_deref(),
             *id,
             identity.as_deref(),
-            false,
+            Tty::Default,
         )
         .await?;
         let status = ssh
@@ -623,4 +715,43 @@ pub async fn run_builder_connect(cli: &Cli) -> Option<u8> {
             255
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    use super::*;
+
+    #[test]
+    fn a_start_takes_max_time_or_the_older_duration_in_seconds() {
+        let seconds = |limit: &[&str]| {
+            let mut args = vec![
+                "ghost",
+                "builder",
+                "start",
+                "--tier",
+                "2k",
+                "--kind",
+                "vm",
+                "--ssh-key-file",
+                "k",
+            ];
+            args.extend_from_slice(limit);
+            let cli = Cli::try_parse_from(args).ok()?;
+            let Command::Builder {
+                command: BuilderCommand::Start(args),
+            } = cli.command
+            else {
+                return None;
+            };
+            args.duration.or(args.max_time.map(u64::from))
+        };
+        assert_eq!(seconds(&["--max-time", "15m"]), Some(900));
+        assert_eq!(seconds(&["--max-time", "90"]), Some(5_400));
+        assert_eq!(seconds(&["--duration", "900"]), Some(900));
+        assert_eq!(seconds(&["--duration-seconds", "900"]), Some(900));
+        assert_eq!(seconds(&[]), None);
+        assert_eq!(seconds(&["--max-time", "1m", "--duration", "60"]), None);
+    }
 }

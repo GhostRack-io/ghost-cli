@@ -712,6 +712,17 @@ pub fn reword_conflict(mut error: anyhow::Error, words: &str) -> anyhow::Error {
     error
 }
 
+/// `error` with `words` after its message, when the backend answered it with
+/// `code`; any other error is left as it is.
+pub(crate) fn append_words(mut error: anyhow::Error, code: &str, words: &str) -> anyhow::Error {
+    if let Some(answer) = error.downcast_mut::<StatusError>()
+        && answer.code.as_deref() == Some(code)
+    {
+        answer.message.push_str(words);
+    }
+    error
+}
+
 /// How the backend answered a request it did not carry out: the HTTP
 /// status and, from its error body, the stable code, the job a conflict
 /// names, and the request's ID.

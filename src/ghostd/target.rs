@@ -310,7 +310,7 @@ impl Endpoint {
             seed_file.as_deref(),
             *id,
             identity.as_deref(),
-            true,
+            crate::builder::Tty::Batch,
         )
         .await?;
         ssh.arg(remote);
