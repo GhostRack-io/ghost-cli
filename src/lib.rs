@@ -136,8 +136,8 @@ use ghostrack_client_api::{
         TAG_RULE, TagInstanceRequest, TrialClaimStatus, TrialClaimStatusView, TrialClaimView,
         UpdateInstanceRequest, UpgradeInstanceRequest, UserNotificationView,
         WebsitePasswordRemoved, WebsitePasswordView, backup_byte_charge, image_ssh_public_key_type,
-        readable_console_log, readable_console_output, valid_guest_ssh_public_key, valid_hostname,
-        valid_ssh_public_key, valid_tag,
+        readable_console_log, readable_console_output, refused_ssh_public_key_type,
+        valid_guest_ssh_public_key, valid_hostname, valid_ssh_public_key, valid_tag,
     },
     website_password,
 };
@@ -10475,22 +10475,21 @@ async fn instance_action_review(
         } => {
             let instance = approval_instance(api, *instance_id).await;
             let images: Option<Vec<ImageView>> = api.read(&ListImages, "").await.ok();
-            let image = images
-                .as_deref()
-                .and_then(|images| {
-                    images
-                        .iter()
-                        .find(|image| image.image_id == request.image_id)
-                })
-                .map_or_else(
-                    || request.image_id.to_string(),
-                    |image| image.display_name.clone(),
-                );
+            let chosen = images.as_deref().and_then(|images| {
+                images
+                    .iter()
+                    .find(|image| image.image_id == request.image_id)
+            });
+            let image = chosen.map_or_else(
+                || request.image_id.to_string(),
+                |image| image.display_name.clone(),
+            );
             let forced = forced_backup_of(api, instance.as_ref(), None).await;
             let keys = approval_keys(
                 api,
                 request.ssh_key_ids.as_deref(),
                 &request.ssh_public_keys,
+                chosen.map(|image| image.extra_ssh_key_types.as_slice()),
             )
             .await;
             let preview = Preview::new(
@@ -10531,6 +10530,7 @@ async fn instance_action_review(
                 api,
                 request.ssh_key_ids.as_deref(),
                 &request.ssh_public_keys,
+                instance.as_ref().map(InstanceView::access_reset_key_types),
             )
             .await;
             let preview = Preview::new(
@@ -10557,10 +10557,12 @@ async fn instance_action_review(
             request,
         } => {
             let instance = approval_instance(api, *instance_id).await;
+            // The rescue system takes no more than every guest does.
             let keys = approval_keys(
                 api,
                 request.ssh_key_ids.as_deref(),
                 &request.ssh_public_keys,
+                Some(&[]),
             )
             .await;
             let preview = Preview::new(
@@ -10692,37 +10694,53 @@ fn approval_title(
 
 /// The SSH keys an instance action installs, as its approval screen shows
 /// them ([`approval_key_lines`]), with the account's saved keys read now.
-async fn approval_keys(api: &ApiClient, ids: Option<&[Uuid]>, pasted: &[String]) -> Vec<String> {
+async fn approval_keys(
+    api: &ApiClient,
+    ids: Option<&[Uuid]>,
+    pasted: &[String],
+    takes: Option<&[String]>,
+) -> Vec<String> {
     let Ok(saved) = api
         .read(&ghostrack_client_api::api::ListAccountSshKeys, "")
         .await
     else {
         // The saved keys cannot be named, but "none" would be wrong.
         if ids.is_some() {
-            return approval_key_lines(&[], ids, pasted);
+            return approval_key_lines(&[], ids, pasted, takes);
         }
         let mut lines = vec!["every saved key (could not be read)".to_owned()];
         lines.extend(pasted.iter().map(|line| pasted_key_line(line)));
         return lines;
     };
-    approval_key_lines(&saved, ids, pasted)
+    approval_key_lines(&saved, ids, pasted, takes)
 }
 
 /// The lines of an instance action's SSH keys on its approval screen: the
-/// `saved` ones it names by label on the first (every saved key when the
-/// request names none, `ids` absent; one not among `saved` by its ID), then
+/// `saved` ones it names by label on the first (when the request names
+/// none, `ids` absent, every saved key the system takes, as the backend
+/// installs them; one not among `saved` by its ID), then
 /// each pasted key on its own line by its type, SHA-256 fingerprint and
 /// comment, as `ssh-keygen -l` shows them; `none` when there are none. A
 /// saved key was added with the account key, but a pasted one only came
 /// from the website, so the screen shows which key it is, not a count.
+///
+/// `takes` are the key types the system takes beside those every guest
+/// does; where they could not be read, no key is left out, so that one
+/// that may go in is never missing.
 fn approval_key_lines(
     saved: &[ghostrack_client_api::website::AccountSshKeyView],
     ids: Option<&[Uuid]>,
     pasted: &[String],
+    takes: Option<&[String]>,
 ) -> Vec<String> {
     let names: Vec<String> = match ids {
         None => saved
             .iter()
+            .filter(|key| {
+                takes.is_none_or(|takes| {
+                    refused_ssh_public_key_type(takes, &key.public_key).is_none()
+                })
+            })
             .map(|key| escape_control(&key.label).into_owned())
             .collect(),
         Some(ids) => ids
@@ -23183,6 +23201,89 @@ mod tests {
         );
     }
 
+    /// A request that names no saved key installs those its system takes,
+    /// so its screen leaves out one of a type only some images take (item
+    /// 506) where the image, the instance or the rescue system does not
+    /// take it, and shows it where that could not be read.
+    #[tokio::test]
+    async fn an_instance_action_s_screen_shows_the_saved_keys_its_system_takes() {
+        const TYPE: &str = "ssh-mldsa44-ed25519";
+        let id = Uuid::now_v7();
+        let instance_id = Uuid::now_v7();
+        let image_id = Uuid::now_v7();
+        let saved = json!([
+            {"ssh_key_id": Uuid::from_u128(1), "label": "laptop", "public_key": TEST_PUBLIC_KEY,
+             "key_type": "ssh-ed25519", "fingerprint": "", "created_at": Utc::now()},
+            {"ssh_key_id": Uuid::from_u128(2), "label": "phone", "public_key": format!("{TYPE} AAAA"),
+             "key_type": TYPE, "fingerprint": "", "created_at": Utc::now()},
+        ]);
+        let image = |takes: &[&str]| {
+            json!({"image_id": image_id, "slug": "arch", "display_name": "Arch Linux",
+                   "architecture": "x86_64", "minimum_disk_bytes": 1_u64 << 30,
+                   "extra_ssh_key_types": takes})
+        };
+        let instance = |takes: &[&str]| {
+            json!({"instance_id": instance_id, "offering_id": "o", "hostname": "vm",
+                   "image": image(takes), "root_disk_bytes": 12_u64 << 30, "state": "running",
+                   "desired_power_state": "running", "holds_capacity": true,
+                   "network_microusd_per_tib": 0, "created_at": Utc::now(),
+                   "balance_reservation_microusd": 0})
+        };
+        let shown = async |kind: &str, request: Value, reads: Vec<(u16, Value)>| {
+            let responses = std::iter::once((
+                200,
+                json!({"intent_id": id, "expires_at": Utc::now() + chrono::Duration::minutes(10),
+                       "operation": {"kind": kind, "instance_id": instance_id, "request": request}}),
+            ))
+            .chain(reads)
+            .chain([(200, saved.clone())])
+            .map(|(status, body)| (status, String::new(), body.to_string()))
+            .collect();
+            let (url, _, _) = canned_server_recording_heads(responses).await;
+            let intent = id.to_string();
+            let cli =
+                Cli::try_parse_from(["ghost", "--api-url", &url, "account", "approve", &intent])
+                    .unwrap();
+            let shown = execute(&cli).await.unwrap();
+            shown["review"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["label"] == "SSH keys")
+                .unwrap_or_else(|| panic!("{shown}"))["value"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let reinstall = json!({"image_id": image_id, "ssh_public_keys": []});
+        // The catalog's image counts, not the one the instance runs.
+        for (images, keys) in [
+            ((200, json!([image(&[])])), "laptop"),
+            ((200, json!([image(&[TYPE])])), "laptop, phone"),
+            ((200, json!([])), "laptop, phone"),
+        ] {
+            let reads = vec![(200, instance(&[TYPE])), images];
+            assert_eq!(
+                shown("reinstall_instance", reinstall.clone(), reads).await,
+                keys
+            );
+        }
+        for (read, keys) in [
+            ((200, instance(&[])), "laptop"),
+            ((200, instance(&[TYPE])), "laptop, phone"),
+            ((404, json!({})), "laptop, phone"),
+        ] {
+            let reads = vec![read];
+            assert_eq!(shown("reset_instance_access", json!({}), reads).await, keys);
+        }
+        let reads = vec![(200, instance(&[TYPE]))];
+        assert_eq!(shown("rescue_instance", json!({}), reads).await, "laptop");
+        // One the request names is installed or refused, never left out.
+        let reads = vec![(200, instance(&[]))];
+        let named = json!({"ssh_key_ids": [Uuid::from_u128(2)]});
+        assert_eq!(shown("reset_instance_access", named, reads).await, "phone");
+    }
+
     /// An instance action's screen shows a reinstall's data by size and
     /// SHA-256 as `sha256sum` prints it, and the instance by name and ID.
     #[test]
@@ -23230,7 +23331,7 @@ mod tests {
                 .to_owned(),
             "not a key\u{7}".to_owned(),
         ];
-        let lines = approval_key_lines(&saved, Some(&[Uuid::from_u128(1)]), &pasted);
+        let lines = approval_key_lines(&saved, Some(&[Uuid::from_u128(1)]), &pasted, None);
         assert_eq!(
             lines,
             [
@@ -23244,21 +23345,21 @@ mod tests {
         // Every saved key when the request names none, a missing one by
         // its ID, and none at all.
         assert_eq!(
-            approval_key_lines(&saved, None, &[]),
+            approval_key_lines(&saved, None, &[], Some(&[])),
             ["laptop, work\\u{1b}[2J"]
         );
         assert_eq!(
-            approval_key_lines(&saved, Some(&[Uuid::from_u128(3)]), &[]),
+            approval_key_lines(&saved, Some(&[Uuid::from_u128(3)]), &[], None),
             [Uuid::from_u128(3).to_string()]
         );
-        assert_eq!(approval_key_lines(&saved, Some(&[]), &[]), ["none"]);
+        assert_eq!(approval_key_lines(&saved, Some(&[]), &[], None), ["none"]);
         // Pasted keys alone: the first under the row's label, each other
         // one below it in the values' column.
         let text = Preview::new("Title", "")
             .row("Instance", Some("web".to_owned()))
             .rows(
                 "SSH keys",
-                approval_key_lines(&saved, Some(&[]), &pasted[..2]),
+                approval_key_lines(&saved, Some(&[]), &pasted[..2], None),
             )
             .lines();
         assert_eq!(

@@ -4700,6 +4700,14 @@ pub fn image_ssh_public_key_type(value: &str) -> Option<&'static str> {
         .find(|known| *known == algorithm)
 }
 
+/// The type of the public key line `value` when a guest does not take it:
+/// one only some images take, which `extra`, the guest's own
+/// ([`ImageView::extra_ssh_key_types`]), does not name.
+#[must_use]
+pub fn refused_ssh_public_key_type(extra: &[String], value: &str) -> Option<&'static str> {
+    image_ssh_public_key_type(value).filter(|kind| !extra.iter().any(|taken| taken == kind))
+}
+
 /// The type and the key blob of the public key line `value`, of either
 /// list of types; `None` for a line that is not one.
 fn ssh_public_key_parts(value: &str) -> Option<(&str, Vec<u8>)> {
@@ -5463,7 +5471,8 @@ pub struct ImageView {
     pub x86_64_level: Option<u8>,
     /// The SSH key types its sshd takes beside [`SSH_PUBLIC_KEY_TYPES`], of
     /// [`IMAGE_SSH_PUBLIC_KEY_TYPES`]; every current build of the image does. In an
-    /// instance's view, its own build's. None from older backends.
+    /// instance's view, those a reset of its SSH access installs: its own build's,
+    /// none while its host's agent does not take them. None from older backends.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_ssh_key_types: Vec<String>,
 }
@@ -6170,6 +6179,15 @@ impl InstanceView {
         } else {
             &self.name
         }
+    }
+
+    /// The SSH key types a reset of its access installs beside
+    /// [`SSH_PUBLIC_KEY_TYPES`], as its image names them.
+    #[must_use]
+    pub fn access_reset_key_types(&self) -> &[String] {
+        self.image
+            .as_ref()
+            .map_or(&[], |image| image.extra_ssh_key_types.as_slice())
     }
 }
 
@@ -11410,8 +11428,9 @@ pub struct ImageRefreshRunRecordedView {
 mod tests {
     use super::{
         MAX_SSH_PUBLIC_KEY_BYTES, RecordImageRefreshRunRequest, TRAFFIC_PRICE_UNIT_BYTES,
-        image_ssh_public_key_type, ssh_key_sha256, ssh_public_key_fingerprint, traffic_bytes_parts,
-        traffic_charge, valid_guest_ssh_public_key, valid_ssh_public_key,
+        image_ssh_public_key_type, refused_ssh_public_key_type, ssh_key_sha256,
+        ssh_public_key_fingerprint, traffic_bytes_parts, traffic_charge,
+        valid_guest_ssh_public_key, valid_ssh_public_key,
     };
 
     /// A key line of type `algorithm` whose blob holds `strings` as SSH
@@ -11464,6 +11483,10 @@ mod tests {
         let ed25519 = key_line("ssh-ed25519", &[b"ssh-ed25519", &[7; 32]], &[]);
         assert!(valid_ssh_public_key(&ed25519) && valid_guest_ssh_public_key(&ed25519));
         assert_eq!(image_ssh_public_key_type(&ed25519), None);
+        // Refused by a guest whose list does not name its type.
+        assert_eq!(refused_ssh_public_key_type(&[], &key), Some(TYPE));
+        assert_eq!(refused_ssh_public_key_type(&[TYPE.to_owned()], &key), None);
+        assert_eq!(refused_ssh_public_key_type(&[], &ed25519), None);
         assert!(!valid_guest_ssh_public_key(&key_line(
             "ssh-ed25519",
             &[b"ssh-ed25519"],
