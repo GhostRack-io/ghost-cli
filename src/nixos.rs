@@ -564,7 +564,7 @@ async fn create_snapshot(api: &ApiClient, instance: Uuid, key: &str) -> Result<U
         .await?;
     let job = tokio::time::timeout(
         Duration::from_mins(8),
-        wait_for_job(api, accepted.job_id, Duration::from_secs(2), false),
+        wait_for_job(api, accepted.job_id, remote::POLL, false),
     )
     .await
     .with_context(|| format!("snapshot job {} is still unresolved", accepted.job_id))??;
@@ -648,10 +648,7 @@ async fn queue_job(
             Ok(Err(error)) => return Err(error),
             Err(_) => break,
         }
-        tokio::time::sleep_until(
-            (tokio::time::Instant::now() + Duration::from_secs(2)).min(deadline),
-        )
-        .await;
+        tokio::time::sleep_until((tokio::time::Instant::now() + remote::POLL).min(deadline)).await;
     }
     Ok(
         json!({"job_id":job, "phase":"unknown", "settled":false, "last_observed":observed, "status_target":path(instance, &format!("jobs/{job}"))}),
@@ -975,6 +972,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_deploy_snapshot_job_is_read_5_s_apart() {
+        use crate::tests::{canned_server, job_json};
+
+        let resource = Uuid::now_v7();
+        let accepted = JobAccepted {
+            job_id: Uuid::nil(),
+            resource_id: resource,
+            status_url: String::new(),
+            delete_at: None,
+        };
+        let (url, _) = canned_server(vec![
+            (202, serde_json::to_string(&accepted).unwrap()),
+            (200, job_json(JobState::Running, &[], Value::Null)),
+            (200, job_json(JobState::Succeeded, &[], Value::Null)),
+        ])
+        .await;
+        let api = ApiClient::new(
+            &url,
+            Some(crate::keys::authentication_identity(&[3; 32]).unwrap()),
+        )
+        .unwrap();
+        let started = tokio::time::Instant::now();
+        let snapshot = create_snapshot(&api, Uuid::now_v7(), "nixos-fixture-key")
+            .await
+            .unwrap();
+        assert_eq!(snapshot, resource);
+        assert!(started.elapsed() >= Duration::from_secs(5));
+    }
+
+    #[tokio::test]
     async fn a_nixos_deployment_wait_retries_replica_lag_and_prints_a_settled_failure() {
         let instance = Uuid::now_v7();
         let job = Uuid::now_v7();
@@ -997,8 +1024,9 @@ mod tests {
         .unwrap();
         let args = QueueArgs {
             idempotency_key: None,
-            wait_seconds: 10,
+            wait_seconds: 20,
         };
+        let started = tokio::time::Instant::now();
         let error = queue_job(
             &api,
             instance,
@@ -1019,6 +1047,7 @@ mod tests {
                 .contains("ended rolled_back (systemd: nginx.service)"),
             "{error}"
         );
+        assert!(started.elapsed() >= Duration::from_secs(10), "5 s apart");
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 4);
         assert!(requests[0].0.starts_with("POST "));

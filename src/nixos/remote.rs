@@ -23,8 +23,9 @@ use crate::{
 
 /// The most source a remote build takes (its compressed `tar.zst`).
 const MAXIMUM_SOURCE: u64 = 64 * 1024 * 1024;
-/// How often a followed build is read.
-const POLL: Duration = Duration::from_secs(5);
+/// How often a followed build is read, and a deployment and its snapshot job:
+/// the least between two reads across the network.
+pub(super) const POLL: Duration = Duration::from_secs(5);
 /// Tries of an upload after a transient failure.
 const SOURCE_ATTEMPTS: u32 = 3;
 
@@ -1039,6 +1040,70 @@ mod tests {
                 "max_seconds": 1800,
             })
         );
+    }
+
+    #[tokio::test]
+    async fn both_remote_builds_send_their_filters_and_time_limit() {
+        #[derive(clap::Parser)]
+        struct RemoteCli {
+            #[command(flatten)]
+            remote: RemoteArgs,
+        }
+        let provider = Uuid::from_u128(9);
+        let options = <RemoteCli as clap::Parser>::try_parse_from([
+            "build",
+            "--provider",
+            &provider.to_string(),
+            "--location",
+            "eu",
+            "--max-time",
+            "90m",
+        ])
+        .unwrap();
+        let id = Uuid::now_v7();
+        let created = json!({"build_id": id, "state": "queued", "chunk_bytes": 1_048_576});
+        let queued = json!({"build_id": id, "state": "queued"});
+        let (url, requests) = crate::tests::canned_server(vec![
+            (201, created.to_string()),
+            (200, queued.to_string()),
+            (201, created.to_string()),
+        ])
+        .await;
+        let api = ApiClient::new(
+            &url,
+            Some(crate::keys::authentication_identity(&[3; 32]).unwrap()),
+        )
+        .unwrap();
+        let args = hosted_args(
+            "github:org/repo/0123456789abcdef0123456789abcdef01234567#web",
+            None,
+        );
+        build(
+            &api,
+            Uuid::now_v7(),
+            &args,
+            &options.remote,
+            "remote-fixture-key-03",
+            Some(Duration::ZERO),
+        )
+        .await
+        .unwrap();
+        public_build(
+            &api,
+            "github:org/repo/0123456789abcdef0123456789abcdef01234567#packages.x86_64-linux.a",
+            &options.remote,
+            "remote-fixture-key-04",
+            Some(Duration::ZERO),
+        )
+        .await
+        .unwrap();
+        let requests = requests.lock().unwrap();
+        for create in [0, 2] {
+            let body: Value = serde_json::from_slice(&requests[create].1).unwrap();
+            assert_eq!(body["providers"], json!([provider]), "{body}");
+            assert_eq!(body["locations"], json!(["europe"]), "{body}");
+            assert_eq!(body["max_seconds"], 5_400, "{body}");
+        }
     }
 
     #[test]

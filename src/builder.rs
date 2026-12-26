@@ -20,14 +20,16 @@ use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 use tokio::{
     process::Command as Process,
-    time::{sleep, timeout},
+    time::{Instant, sleep, timeout},
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::{
     Cli, Command, Terminal,
-    api::{http_client_builder, is_transient, parse_base_url, sign_request, status_error},
+    api::{
+        http_client_builder, is_transient, parse_base_url, rejection, sign_request, status_error,
+    },
     keys::AuthenticationIdentity,
     placement::{LeaseFilterArgs, parse_time_limit},
 };
@@ -429,12 +431,20 @@ impl BuilderApi {
             .await
     }
 
-    async fn wait(&self, id: Uuid, seconds: u64) -> Result<Value> {
+    /// Wait up to `seconds` for lease `id` to be ready. For `new_for` from
+    /// the call, a 404 is a replica that does not know the new lease yet.
+    async fn wait(&self, id: Uuid, seconds: u64, new_for: Duration) -> Result<Value> {
+        let called = Instant::now();
         timeout(Duration::from_secs(seconds), async {
             loop {
                 let lease = match self.get(id).await {
                     Ok(lease) => lease,
-                    Err(error) if is_transient(&error) => {
+                    Err(error)
+                        if is_transient(&error)
+                            || (called.elapsed() < new_for
+                                && rejection(&error)
+                                    .is_some_and(|answer| answer.status == 404)) =>
+                    {
                         sleep(READINESS_POLL_INTERVAL).await;
                         continue;
                     }
@@ -535,7 +545,7 @@ pub(crate) async fn execute(cli: &Cli, command: &BuilderCommand) -> Result<Value
         BuilderCommand::Get {
             id,
             wait: Some(seconds),
-        } => api.wait(*id, *seconds).await,
+        } => api.wait(*id, *seconds, Duration::ZERO).await,
         BuilderCommand::Get { id, wait: None } => api.get(*id).await,
         BuilderCommand::Delete { id } => api.delete(*id).await,
         BuilderCommand::Connect { .. } | BuilderCommand::Run(_) => {
@@ -620,6 +630,17 @@ pub(crate) async fn ssh_command(
     let endpoint = BuilderApi::new(api_url, seed_file)?
         .ssh_endpoint(id)
         .await?;
+    pinned_ssh(id, &endpoint, identity, tty)
+}
+
+/// The ssh to `endpoint`, lease `id`'s, with its host key pinned in the file
+/// returned with it.
+fn pinned_ssh(
+    id: Uuid,
+    endpoint: &SshEndpoint,
+    identity: Option<PathBuf>,
+    tty: Tty,
+) -> Result<(Process, NamedTempFile)> {
     ensure!(
         crate::valid_ssh_public_key(&endpoint.host_key),
         "the builder API returned an invalid SSH host key"

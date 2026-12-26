@@ -74,7 +74,7 @@ mod requests {
         os::unix::fs::PermissionsExt as _,
         path::Path,
         process::{Output, Stdio},
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -793,6 +793,119 @@ cat > "$XDG_CONFIG_HOME/stdin"; printf out; exit 7"#;
         assert!(calls[0].key.is_some());
         assert_eq!(calls[0].key, calls[1].key);
         assert_eq!(calls[0].body, calls[1].body);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_asks_again_for_an_ssh_endpoint_the_backend_did_not_answer() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let config = directory.path();
+        let (url, calls) = backend(|line, before| {
+            if line.ends_with("/ssh-endpoint") && before == 0 {
+                Answer::Reply("503 Service Unavailable", json!({}))
+            } else {
+                ready(line)
+            }
+        })
+        .await?;
+        let child = run_command(config, &url, RAN, &[]).await?.spawn()?;
+        let (output, stderr) = finish(child).await?;
+        assert_eq!(output.status.code(), Some(7), "{stderr}");
+        assert!(deleted(&calls), "{stderr}");
+        let endpoint = format!("{}/ssh-endpoint", lease_line());
+        assert_eq!(
+            lines(&calls)
+                .iter()
+                .filter(|line| **line == endpoint)
+                .count(),
+            2
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_waits_for_a_new_lease_a_replica_does_not_know_yet() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let config = directory.path();
+        let unknown = || Answer::Reply("404 Not Found", json!({}));
+        let (url, calls) = backend(move |line, before| {
+            if line == lease_line() && before == 0 {
+                unknown()
+            } else {
+                ready(line)
+            }
+        })
+        .await?;
+        let child = run_command(config, &url, RAN, &[]).await?.spawn()?;
+        let (output, stderr) = finish(child).await?;
+        assert_eq!(output.status.code(), Some(7), "{stderr}");
+        assert!(deleted(&calls), "{stderr}");
+
+        // An ID that `get` is asked about is not a new lease.
+        let (url, calls) = backend(move |_, _| unknown()).await?;
+        let child = ghost(config)
+            .env("GHOST_API_URL", url)
+            .args(["builder", "get", LEASE_ID, "--wait", "60"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let (output, stderr) = finish(child).await?;
+        assert!(!output.status.success(), "{stderr}");
+        assert_eq!(lines(&calls), [lease_line()]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_keeps_deleting_while_the_backend_restarts() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let config = directory.path();
+        let first = std::sync::OnceLock::new();
+        let (url, _) = backend(move |line, _| {
+            if line.starts_with("DELETE ")
+                && first.get_or_init(Instant::now).elapsed() < Duration::from_secs(8)
+            {
+                Answer::Reply("503 Service Unavailable", json!({}))
+            } else {
+                ready(line)
+            }
+        })
+        .await?;
+        let child = run_command(config, &url, RAN, &[]).await?.spawn()?;
+        let (output, stderr) = finish(child).await?;
+        assert_eq!(output.status.code(), Some(7), "{stderr}");
+        assert!(stderr.contains("trying again in"), "{stderr}");
+        assert!(
+            stderr.contains(&format!("Deleted lease {LEASE_ID}")),
+            "{stderr}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_ends_at_once_on_a_signal_while_no_start_has_connected() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let config = directory.path();
+        // A port nothing listens on.
+        let url = {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            format!("http://{}", listener.local_addr()?)
+        };
+        let mut child = run_command(config, &url, RAN, &[]).await?.spawn()?;
+        let pid = child.id().unwrap().to_string();
+        let mut stderr = BufReader::new(child.stderr.take().unwrap()).lines();
+        let line = timeout(Duration::from_secs(30), stderr.next_line())
+            .await??
+            .unwrap_or_default();
+        assert!(line.contains("asking again in"), "{line}");
+        let kill = std::process::Command::new("kill")
+            .args(["-TERM", &pid])
+            .status()?;
+        assert!(kill.success());
+        let status = timeout(Duration::from_secs(10), child.wait()).await??;
+        assert_eq!(status.code(), Some(143));
+        while let Some(line) = stderr.next_line().await? {
+            assert!(!line.contains("may be running"), "{line}");
+        }
         Ok(())
     }
 

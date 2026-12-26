@@ -6,11 +6,15 @@ use std::{ffi::OsString, io::IsTerminal as _, path::PathBuf, time::Duration};
 use anyhow::{Context as _, Result, ensure};
 use clap::Args;
 use serde_json::Value;
-use tokio::{process::Child, time::sleep};
+use tokio::{
+    process::Child,
+    time::{Instant, sleep},
+};
 use uuid::Uuid;
 
 use super::{
-    BuilderApi, BuilderCommand, LeaseArgs, Tty, checked_identity, lease_body, ssh_command,
+    BuilderApi, BuilderCommand, LeaseArgs, READINESS_POLL_INTERVAL, SshEndpoint, Tty,
+    checked_identity, lease_body, pinned_ssh,
 };
 use crate::{
     Cli, Command, Terminal,
@@ -26,8 +30,11 @@ const OWN_FAILURE: u8 = 255;
 /// Waits before a start whose answer was lost is sent again, under the same
 /// key: the last one is past the backend's own limit of 30 s.
 const LOST_ANSWER_DELAYS: [u64; 3] = [5, 15, 25];
-/// Waits before a delete that failed for a moment is sent again.
-const DELETE_DELAYS: [u64; 3] = [1, 2, 3];
+/// Waits before a delete that failed for a moment is sent again: longer than a
+/// backend restart, since a lease that is not deleted is billed until its limit.
+const DELETE_DELAYS: [u64; 4] = [1, 5, 15, 25];
+/// How long after the start a read replica may not know the new lease yet.
+const NEW_LEASE_LAG: Duration = Duration::from_secs(30);
 
 #[derive(Args)]
 pub(crate) struct RunArgs {
@@ -95,38 +102,98 @@ impl Signals {
 /// How a start went.
 enum Start {
     Lease(Uuid),
-    /// The backend refused it: there is no lease.
-    Refused(anyhow::Error),
+    /// There is no lease: the backend refused it, or no attempt reached it.
+    NoLease(anyhow::Error),
     /// No answer: a lease may run.
     Unknown(anyhow::Error),
 }
 
-/// Ask for the lease until it answers or refuses: a lost answer (a timeout, a
-/// dropped connection, a 5xx) may hide a running, billed lease, which the same
-/// request under the same key answers with.
-async fn start(api: &BuilderApi, body: &[u8], key: &str) -> Start {
-    let mut delays = LOST_ANSWER_DELAYS.iter();
+/// Ask for the lease until it answers or refuses, again after each of
+/// `delays`: a lost answer (a timeout, a dropped connection, a 5xx) may hide a
+/// running, billed lease, which the same request under the same key answers
+/// with. Until an attempt may have reached the backend there is none, so a
+/// signal ends the start at once. Answers the signal that came too.
+async fn start(
+    api: &BuilderApi,
+    body: &[u8],
+    key: &str,
+    delays: &[u64],
+    signals: &mut Signals,
+) -> (Start, Option<u8>) {
+    let mut delays = delays.iter();
+    let mut interrupted = None;
+    let mut reached = false;
     loop {
-        let answer = api.start(body.to_vec(), key).await.and_then(|lease| {
+        let attempt = api.start(body.to_vec(), key);
+        tokio::pin!(attempt);
+        let answer = loop {
+            tokio::select! {
+                biased;
+                signal = signals.next(), if interrupted.is_none() => {
+                    interrupted = Some(signal);
+                    notice("Interrupted; waiting for the lease to delete it");
+                }
+                answer = &mut attempt => break answer,
+            }
+        };
+        let answer = answer.and_then(|lease| {
             lease["id"]
                 .as_str()
                 .and_then(|id| Uuid::parse_str(id).ok())
                 .context("the builder API answered without a lease ID")
         });
         let error = match answer {
-            Ok(id) => return Start::Lease(id),
+            Ok(id) => return (Start::Lease(id), interrupted),
             Err(error) if rejection(&error).is_some() && !is_transient(&error) => {
-                return Start::Refused(error);
+                return (Start::NoLease(error), interrupted);
             }
             Err(error) => error,
         };
-        let Some(delay) = delays.next() else {
-            return Start::Unknown(error);
+        // Without a connection, nothing was sent.
+        reached |= !error
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(reqwest::Error::is_connect);
+        let Some(&delay) = delays.next().filter(|_| reached || interrupted.is_none()) else {
+            let ended = if reached {
+                Start::Unknown(error)
+            } else {
+                Start::NoLease(error)
+            };
+            return (ended, interrupted);
         };
         notice(&format!(
             "No answer to the start; asking again in {delay} s"
         ));
-        sleep(Duration::from_secs(*delay)).await;
+        let pause = sleep(Duration::from_secs(delay));
+        tokio::pin!(pause);
+        loop {
+            tokio::select! {
+                biased;
+                signal = signals.next(), if interrupted.is_none() => {
+                    interrupted = Some(signal);
+                    if !reached {
+                        return (Start::NoLease(error), interrupted);
+                    }
+                    notice("Interrupted; waiting for the lease to delete it");
+                }
+                () = &mut pause => break,
+            }
+        }
+    }
+}
+
+/// The SSH endpoint of the ready lease `id`, asked again while the backend does
+/// not answer, until `deadline`.
+async fn endpoint(api: &BuilderApi, id: Uuid, deadline: Instant) -> Result<SshEndpoint> {
+    loop {
+        match api.ssh_endpoint(id).await {
+            Err(error)
+                if is_transient(&error) && Instant::now() + READINESS_POLL_INTERVAL < deadline =>
+            {
+                sleep(READINESS_POLL_INTERVAL).await;
+            }
+            answer => return answer,
+        }
     }
 }
 
@@ -152,17 +219,18 @@ async fn end_ssh(ssh: &mut Child) {
 /// Wait for lease `id` and run the command on it: the exit code, or 128 and the
 /// signal's number.
 async fn session(
-    cli: &Cli,
     api: &BuilderApi,
     args: &RunArgs,
     id: Uuid,
     providers: &[Uuid],
     signals: &mut Signals,
 ) -> Result<u8> {
+    let seconds = u64::from(args.max_time);
+    let deadline = Instant::now() + Duration::from_secs(seconds);
     let lease = tokio::select! {
         biased;
         signal = signals.next() => return Ok(128 + signal),
-        lease = api.wait(id, u64::from(args.max_time)) => lease?,
+        lease = api.wait(id, seconds, NEW_LEASE_LAG) => lease?,
     };
     // A backend that honoured the filter answers one of the providers asked
     // for; anything else must not see the command or its input.
@@ -170,18 +238,15 @@ async fn session(
         providers.is_empty() || has_provider(&lease, providers),
         "builder {id} is not from the providers named; the command did not run"
     );
-    let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    let (mut ssh, _known_hosts) = tokio::select! {
+    let identity = checked_identity(args.identity.as_deref())?;
+    let endpoint = tokio::select! {
         biased;
         signal = signals.next() => return Ok(128 + signal),
-        ssh = ssh_command(
-            &cli.globals.api_url,
-            cli.globals.seed_file.as_deref(),
-            id,
-            args.identity.as_deref(),
-            if terminal { Tty::Remote } else { Tty::Batch },
-        ) => ssh?,
+        endpoint = endpoint(api, id, deadline) => endpoint?,
     };
+    let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let tty = if terminal { Tty::Remote } else { Tty::Batch };
+    let (mut ssh, _known_hosts) = pinned_ssh(id, &endpoint, identity, tty)?;
     let mut ssh = ssh
         .args(&args.command)
         .spawn()
@@ -225,6 +290,9 @@ async fn delete(api: &BuilderApi, id: Uuid) {
                 if is_transient(&error)
                     && let Some(delay) = delays.next()
                 {
+                    notice(&format!(
+                        "The lease is not deleted yet; trying again in {delay} s"
+                    ));
                     sleep(Duration::from_secs(*delay)).await;
                     continue;
                 }
@@ -244,24 +312,10 @@ async fn run(cli: &Cli, args: &RunArgs) -> Result<u8> {
     let (body, providers) = lease_body(cli, &args.lease, u64::from(args.max_time)).await?;
     let key = crate::fresh_idempotency_key();
     let mut signals = Signals::listen()?;
-    let mut interrupted = None;
-    let started = {
-        let start = start(&api, &body, &key);
-        tokio::pin!(start);
-        loop {
-            tokio::select! {
-                biased;
-                signal = signals.next(), if interrupted.is_none() => {
-                    interrupted = Some(signal);
-                    notice("Interrupted; waiting for the lease to delete it");
-                }
-                started = &mut start => break started,
-            }
-        }
-    };
+    let (started, interrupted) = start(&api, &body, &key, &LOST_ANSWER_DELAYS, &mut signals).await;
     let id = match started {
         Start::Lease(id) => id,
-        Start::Refused(error) => {
+        Start::NoLease(error) => {
             let error = args.lease.filter.explain(error);
             let Some(signal) = interrupted else {
                 return Err(error);
@@ -281,7 +335,7 @@ async fn run(cli: &Cli, args: &RunArgs) -> Result<u8> {
     notice(&format!("lease {id}"));
     let outcome = match interrupted {
         Some(signal) => Ok(128 + signal),
-        None => session(cli, &api, args, id, &providers, &mut signals).await,
+        None => session(&api, args, id, &providers, &mut signals).await,
     };
     if let Err(error) = &outcome {
         notice(&render_error(error, Terminal::stderr()));
@@ -306,4 +360,42 @@ pub async fn run_builder_run(cli: &Cli) -> Option<u8> {
             OWN_FAILURE
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use reqwest::header::HeaderValue;
+    use tokio::net::TcpListener;
+
+    use super::{super::BuilderCredential, *};
+    use crate::api::{http_client_builder, parse_base_url};
+
+    /// A start at `url` that is tried twice more, at once.
+    async fn started(url: &str) -> Start {
+        let api = BuilderApi {
+            base: parse_base_url(url).unwrap(),
+            client: http_client_builder(crate::release())
+                .unwrap()
+                .no_proxy()
+                .build()
+                .unwrap(),
+            credential: BuilderCredential::BuildKey(HeaderValue::from_static("Bearer test")),
+        };
+        let mut signals = Signals::listen().unwrap();
+        let key = "a-test-start-key";
+        start(&api, b"{}", key, &[0, 0], &mut signals).await.0
+    }
+
+    #[tokio::test]
+    async fn only_a_start_that_connected_may_have_left_a_lease() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        assert!(matches!(started(&url).await, Start::NoLease(_)));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { while listener.accept().await.is_ok() {} });
+        assert!(matches!(started(&url).await, Start::Unknown(_)));
+    }
 }

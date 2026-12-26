@@ -19654,7 +19654,11 @@ mod tests {
         ApiClient::new(&url, Some(identity)).unwrap()
     }
 
-    fn job_json(state: JobState, steps: &[(&str, JobStepState)], result: Value) -> String {
+    pub(super) fn job_json(
+        state: JobState,
+        steps: &[(&str, JobStepState)],
+        result: Value,
+    ) -> String {
         let now = Utc::now();
         serde_json::to_string(&JobView {
             job_id: Uuid::nil(),
