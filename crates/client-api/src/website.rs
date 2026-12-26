@@ -773,6 +773,10 @@ pub struct AccountActivationTerms {
     /// servers.
     #[serde(default)]
     pub trial_credit_microusd: Option<u64>,
+    /// How old, in days, a GitHub account must be to bring the trial credit;
+    /// none without the credit, and from older servers.
+    #[serde(default)]
+    pub trial_github_minimum_age_days: Option<u32>,
 }
 
 mod activation_fee_decimal {
