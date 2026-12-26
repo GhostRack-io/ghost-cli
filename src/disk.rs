@@ -3,8 +3,7 @@
 
 use anyhow::Result;
 use ghostrack_client_api::root_disk::{
-    MAX_ROOT_DISK_MULTIPLE, instance_balance_reservation_microusd, maximum_root_disk,
-    root_disk_multiple,
+    MAX_ROOT_DISK_MULTIPLE, maximum_root_disk, root_disk_multiple,
 };
 use ghostrack_client_api::website::{InstanceUpgradeView, OfferingView};
 use uuid::Uuid;
@@ -140,48 +139,6 @@ pub(crate) fn upgrade_row<'a>(
                 (None, None) => true,
             }
     })
-}
-
-/// The entry of a resize to a `disk` the listing does not have: the nearest
-/// one of the size, its price and hold moved to `disk` by the `offering`'s
-/// rate. `None` without a listed size or a rate.
-pub(crate) fn custom_upgrade_row(
-    upgrades: &[InstanceUpgradeView],
-    offering: &OfferingView,
-    disk: u64,
-) -> Option<InstanceUpgradeView> {
-    let listed = || {
-        upgrades
-            .iter()
-            .filter(|row| row.offering_id == offering.offering_id && !row.downgrade)
-    };
-    // Room for a disk is room for every smaller one of the size.
-    let nearest = listed()
-        .filter(|row| row.root_disk_bytes >= disk)
-        .min_by_key(|row| row.root_disk_bytes)
-        .or_else(|| listed().max_by_key(|row| row.root_disk_bytes))?;
-    let before = offering.root_disk_extra(nearest.root_disk_bytes)?;
-    let after = offering.root_disk_extra(disk)?;
-    let moved = |price: u64| price.checked_sub(before)?.checked_add(after);
-    let mut row = nearest.clone();
-    row.root_disk_bytes = disk;
-    row.base_price_microusd_per_month = moved(nearest.base_price_microusd_per_month)?;
-    row.full_utilization_price_microusd_per_month =
-        moved(nearest.full_utilization_price_microusd_per_month)?;
-    let held = |base| {
-        Some(instance_balance_reservation_microusd(
-            offering.minimum_instance_reservation_microusd?,
-            offering.instance_reservation_days?,
-            base,
-        ))
-    };
-    row.balance_reservation_increase_microusd = nearest
-        .balance_reservation_increase_microusd
-        .saturating_add(held(row.base_price_microusd_per_month)?)
-        .saturating_sub(held(nearest.base_price_microusd_per_month)?);
-    row.available = nearest.available && nearest.root_disk_bytes >= disk
-        || offering.largest_root_disk(None) >= disk;
-    Some(row)
 }
 
 #[cfg(test)]
