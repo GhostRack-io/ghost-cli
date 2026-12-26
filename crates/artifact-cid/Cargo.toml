@@ -1,0 +1,19 @@
+[package]
+name = "ghostrack-artifact-cid"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# Radicle Artifact CIDs without the radicle crate: the artifact nodes,
+# ghost-admin and the builders' `ghost` compute them alike, with no
+# networking.
+[dependencies]
+blake3.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

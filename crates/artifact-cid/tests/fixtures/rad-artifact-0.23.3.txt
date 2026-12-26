@@ -1,0 +1,7 @@
+# CIDs computed by upstream rad-artifact 0.23.3 (crates.io radicle-artifact
+# =0.23.3, built with `cargo install --locked` outside this workspace) with
+# `rad-artifact cid <path>`, over the inputs tests/golden.rs writes.
+empty.bin bafkr4ifpcne3t5pzugtkaqcn5i3nzskjtpfslsnnyejlpte2spfoihzsmi
+mib.bin bafkr4iduzncb7uehozgktq3jjwtuf27dbs7lgbqkc4ajzkayexd2ruidim
+chunk.bin bafkr4ibpvnrnvl3zqokj33z74bnfa5exehcezgjalctlnjrt4tnzwurtr4
+tree bagaachraccrt4ozorjhi66tpfabmm6d2vd25z2ozyfsa42p7s3m7c7c4mzvq
