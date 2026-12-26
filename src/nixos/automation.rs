@@ -45,9 +45,9 @@ pub(crate) struct Settings {
     /// Also follow verified source events.
     #[arg(long)]
     events: bool,
-    /// The most builds events and tag prefixes may start for the target in
-    /// one UTC day. Schedules of a branch or an exact tag have no limit. If
-    /// omitted, the target keeps its limit, or starts with 10.
+    /// The most builds rules with --events may start for the target in one
+    /// UTC day. Rules with only a schedule have no limit. If omitted, the
+    /// target keeps its limit, or starts with 10.
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=100))]
     daily_limit: Option<u8>,
     /// Maximum build time in seconds.

@@ -36,7 +36,7 @@ pub struct SetRuleRequest {
     pub schedule: Option<Schedule>,
     #[serde(default)]
     pub events: bool,
-    /// The most builds events and tag prefixes start for the target in one
+    /// The most builds rules that follow events start for the target in one
     /// UTC day. Without it the target keeps its limit, or starts with 10.
     #[serde(default)]
     pub daily_limit: Option<u8>,
