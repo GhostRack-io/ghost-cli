@@ -1235,20 +1235,13 @@ pub struct RemoveAccountSshKeyRequest {
 
 /// The SHA-256 digest of the blob of the OpenSSH public key line
 /// `public_key` (its type, the standard-base64 blob and an optional
-/// comment, as [`valid_ssh_public_key`] takes it), or `None` for a line
+/// comment, as [`valid_guest_ssh_public_key`] takes it), or `None` for a line
 /// that is not one.
 #[must_use]
 pub fn ssh_key_sha256(public_key: &str) -> Option<[u8; 32]> {
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
     use sha2::{Digest as _, Sha256};
 
-    let public_key = public_key.trim();
-    if !valid_ssh_public_key(public_key) {
-        return None;
-    }
-    let blob = STANDARD
-        .decode(public_key.split_ascii_whitespace().nth(1)?)
-        .ok()?;
+    let (_, blob) = ssh_public_key_parts(public_key.trim())?;
     Some(Sha256::digest(blob).into())
 }
 
@@ -4427,7 +4420,7 @@ pub const MAX_INITIALIZATION_BODY_BYTES: usize = 1_200_000;
 /// The longest SSH public key line an instance request may carry.
 pub const MAX_SSH_PUBLIC_KEY_BYTES: usize = 16_384;
 
-/// The OpenSSH public key types a guest's `authorized_keys` takes.
+/// The OpenSSH public key types every guest's `authorized_keys` takes.
 pub const SSH_PUBLIC_KEY_TYPES: [&str; 7] = [
     "ssh-ed25519",
     "ssh-rsa",
@@ -4438,55 +4431,94 @@ pub const SSH_PUBLIC_KEY_TYPES: [&str; 7] = [
     "sk-ecdsa-sha2-nistp256@openssh.com",
 ];
 
+/// The OpenSSH public key types only some images' sshd takes (item 506):
+/// a guest gets a key of one only where its image lists the type
+/// ([`ImageView::extra_ssh_key_types`]), as an sshd that does not know a
+/// type skips its line without a word.
+pub const IMAGE_SSH_PUBLIC_KEY_TYPES: [&str; 1] = [SSH_MLDSA44_ED25519];
+
+const SSH_MLDSA44_ED25519: &str = "ssh-mldsa44-ed25519";
+
+/// The key of an `ssh-mldsa44-ed25519` blob: the ML-DSA-44 key (1312
+/// bytes) and the Ed25519 key (32) in one SSH string.
+const SSH_MLDSA44_ED25519_KEY_BYTES: usize = 1312 + 32;
+
 /// Whether `value` is one OpenSSH public key line without options:
 /// a type from [`SSH_PUBLIC_KEY_TYPES`], the standard-base64 key blob
 /// starting with that type, and an optional comment.
 #[must_use]
 pub fn valid_ssh_public_key(value: &str) -> bool {
+    ssh_public_key_parts(value)
+        .is_some_and(|(algorithm, _)| SSH_PUBLIC_KEY_TYPES.contains(&algorithm))
+}
+
+/// Whether `value` is a public key line as [`valid_ssh_public_key`] takes
+/// it, of a type every guest takes or of one only some images take
+/// ([`IMAGE_SSH_PUBLIC_KEY_TYPES`]).
+#[must_use]
+pub fn valid_guest_ssh_public_key(value: &str) -> bool {
+    ssh_public_key_parts(value).is_some()
+}
+
+/// The type of the public key line `value` when it is one only some images
+/// take ([`IMAGE_SSH_PUBLIC_KEY_TYPES`]).
+#[must_use]
+pub fn image_ssh_public_key_type(value: &str) -> Option<&'static str> {
+    let algorithm = value.split_ascii_whitespace().next()?;
+    IMAGE_SSH_PUBLIC_KEY_TYPES
+        .into_iter()
+        .find(|known| *known == algorithm)
+}
+
+/// The type and the key blob of the public key line `value`, of either
+/// list of types; `None` for a line that is not one.
+fn ssh_public_key_parts(value: &str) -> Option<(&str, Vec<u8>)> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
 
     if value.len() > MAX_SSH_PUBLIC_KEY_BYTES
         || value != value.trim()
         || value.contains(['\r', '\n'])
     {
-        return false;
-    }
-    let mut fields = value.split_ascii_whitespace();
-    let (Some(algorithm), Some(encoded)) = (fields.next(), fields.next()) else {
-        return false;
-    };
-    if !SSH_PUBLIC_KEY_TYPES.contains(&algorithm) {
-        return false;
-    }
-    let Ok(blob) = STANDARD.decode(encoded) else {
-        return false;
-    };
-    // The blob starts with the type again, as an SSH string: a big-endian
-    // u32 length and the name. The key itself must follow it.
-    let Some((length, rest)) = blob.split_first_chunk::<4>() else {
-        return false;
-    };
-    let algorithm_length = u32::from_be_bytes(*length) as usize;
-    rest.get(..algorithm_length) == Some(algorithm.as_bytes()) && rest.len() > algorithm_length
-}
-
-/// The type and the SHA-256 fingerprint of a public key line
-/// [`valid_ssh_public_key`] accepts, the fingerprint as `ssh-keygen -l`
-/// shows it (`SHA256:` and the unpadded base64 of the digest of the key
-/// blob); `None` for a line it does not accept.
-#[must_use]
-pub fn ssh_public_key_fingerprint(value: &str) -> Option<(String, String)> {
-    use base64::{
-        Engine as _, engine::general_purpose::STANDARD, engine::general_purpose::STANDARD_NO_PAD,
-    };
-    use sha2::{Digest as _, Sha256};
-
-    if !valid_ssh_public_key(value) {
         return None;
     }
     let mut fields = value.split_ascii_whitespace();
     let (algorithm, encoded) = (fields.next()?, fields.next()?);
+    if !SSH_PUBLIC_KEY_TYPES.contains(&algorithm)
+        && !IMAGE_SSH_PUBLIC_KEY_TYPES.contains(&algorithm)
+    {
+        return None;
+    }
     let blob = STANDARD.decode(encoded).ok()?;
+    // The blob starts with the type again, as an SSH string: a big-endian
+    // u32 length and the name. The key itself must follow it.
+    let (named, key) = ssh_string(&blob)?;
+    let whole = if algorithm == SSH_MLDSA44_ED25519 {
+        ssh_string(key).is_some_and(|(key, rest)| {
+            key.len() == SSH_MLDSA44_ED25519_KEY_BYTES && rest.is_empty()
+        })
+    } else {
+        !key.is_empty()
+    };
+    (named == algorithm.as_bytes() && whole).then_some((algorithm, blob))
+}
+
+/// The SSH string `bytes` starts with (a big-endian u32 length and as many
+/// bytes) and what follows it.
+fn ssh_string(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (length, rest) = bytes.split_first_chunk::<4>()?;
+    rest.split_at_checked(u32::from_be_bytes(*length) as usize)
+}
+
+/// The type and the SHA-256 fingerprint of a public key line
+/// [`valid_guest_ssh_public_key`] accepts, the fingerprint as `ssh-keygen
+/// -l` shows it (`SHA256:` and the unpadded base64 of the digest of the key
+/// blob); `None` for a line it does not accept.
+#[must_use]
+pub fn ssh_public_key_fingerprint(value: &str) -> Option<(String, String)> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
+    use sha2::{Digest as _, Sha256};
+
+    let (algorithm, blob) = ssh_public_key_parts(value)?;
     Some((
         algorithm.to_owned(),
         format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(&blob))),
@@ -5165,6 +5197,11 @@ pub struct ImageView {
     /// view, and from older backends, which is level 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x86_64_level: Option<u8>,
+    /// The SSH key types its sshd takes beside [`SSH_PUBLIC_KEY_TYPES`], of
+    /// [`IMAGE_SSH_PUBLIC_KEY_TYPES`]; every current build of the image does. In an
+    /// instance's view, its own build's. None from older backends.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_ssh_key_types: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -5768,6 +5805,11 @@ pub struct StockImage {
     /// [`ImageView::os_family`]; none in a configuration stored before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os_family: Option<String>,
+    /// The SSH key types its sshd takes beside [`SSH_PUBLIC_KEY_TYPES`], of
+    /// [`IMAGE_SSH_PUBLIC_KEY_TYPES`]; as measured in its release. None in a
+    /// configuration stored before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_ssh_key_types: Vec<String>,
 }
 
 /// A stock image a container instance may run (`ListContainerImages`).
@@ -5792,6 +5834,10 @@ pub struct ContainerImageView {
     /// older backends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os_family: Option<String>,
+    /// The SSH key types its sshd takes beside [`SSH_PUBLIC_KEY_TYPES`], of
+    /// [`IMAGE_SSH_PUBLIC_KEY_TYPES`]; none from older backends.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_ssh_key_types: Vec<String>,
 }
 
 impl From<&StockImage> for ContainerImageView {
@@ -5805,6 +5851,7 @@ impl From<&StockImage> for ContainerImageView {
             minimum_disk_bytes: image.minimum_disk_bytes,
             x86_64_level: image.x86_64_level,
             os_family: image.os_family.clone(),
+            extra_ssh_key_types: image.extra_ssh_key_types.clone(),
         }
     }
 }
@@ -10716,6 +10763,10 @@ pub struct StageImageBuildCandidateRequest {
     /// The file's size in bytes; required for a builder image's build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_bytes: Option<u64>,
+    /// The SSH key types its sshd takes beside [`SSH_PUBLIC_KEY_TYPES`], of
+    /// [`IMAGE_SSH_PUBLIC_KEY_TYPES`]; as the build's test boot measured them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_ssh_key_types: Vec<String>,
 }
 
 /// A staged VM image build ([`StageImageBuildCandidateRequest`]).
@@ -11087,8 +11138,67 @@ pub struct ImageRefreshRunRecordedView {
 #[cfg(test)]
 mod tests {
     use super::{
-        RecordImageRefreshRunRequest, TRAFFIC_PRICE_UNIT_BYTES, traffic_bytes_parts, traffic_charge,
+        MAX_SSH_PUBLIC_KEY_BYTES, RecordImageRefreshRunRequest, TRAFFIC_PRICE_UNIT_BYTES,
+        image_ssh_public_key_type, ssh_key_sha256, ssh_public_key_fingerprint, traffic_bytes_parts,
+        traffic_charge, valid_guest_ssh_public_key, valid_ssh_public_key,
     };
+
+    /// A key line of type `algorithm` whose blob holds `strings` as SSH
+    /// strings, then `tail`.
+    fn key_line(algorithm: &str, strings: &[&[u8]], tail: &[u8]) -> String {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let mut blob = Vec::new();
+        for string in strings {
+            blob.extend_from_slice(&u32::try_from(string.len()).unwrap().to_be_bytes());
+            blob.extend_from_slice(string);
+        }
+        blob.extend_from_slice(tail);
+        format!("{algorithm} {} renter@laptop", STANDARD.encode(blob))
+    }
+
+    /// An `ssh-mldsa44-ed25519` key (item 506) is one a guest may take, of
+    /// its exact length, and none anywhere else.
+    #[test]
+    fn an_mldsa44_ed25519_key_is_a_guests_alone() {
+        const TYPE: &str = "ssh-mldsa44-ed25519";
+        let key = key_line(TYPE, &[TYPE.as_bytes(), &[7; 1344]], &[]);
+        assert!(valid_guest_ssh_public_key(&key));
+        assert!(!valid_ssh_public_key(&key));
+        assert_eq!(image_ssh_public_key_type(&key), Some(TYPE));
+        assert!(key.len() < MAX_SSH_PUBLIC_KEY_BYTES);
+        let (kind, fingerprint) = ssh_public_key_fingerprint(&key).unwrap();
+        assert_eq!(kind, TYPE);
+        assert!(fingerprint.starts_with("SHA256:"));
+        assert!(ssh_key_sha256(&format!(" {key}\n")).is_some());
+
+        let old = "ssh-mldsa44-ed25519@openssh.com";
+        for refused in [
+            key_line(TYPE, &[TYPE.as_bytes(), &[7; 1343]], &[]),
+            key_line(TYPE, &[TYPE.as_bytes(), &[7; 1345]], &[]),
+            // The right length with a wrong inner one, and bytes after it.
+            key_line(TYPE, &[TYPE.as_bytes(), &[7; 1340]], &[7; 4]),
+            key_line(TYPE, &[TYPE.as_bytes(), &[7; 1344]], &[0]),
+            key_line(TYPE, &[TYPE.as_bytes()], &[7; 1344]),
+            key_line(TYPE, &[TYPE.as_bytes()], &[]),
+            key_line(TYPE, &[b"ssh-ed25519", &[7; 1344]], &[]),
+            key_line(old, &[old.as_bytes(), &[7; 1344]], &[]),
+            format!("restrict {key}"),
+            format!("{key}\n{key}"),
+        ] {
+            assert!(!valid_guest_ssh_public_key(&refused), "{refused}");
+            assert_eq!(ssh_public_key_fingerprint(&refused), None);
+            assert_eq!(ssh_key_sha256(&refused), None);
+        }
+        // The types every guest takes are read as before.
+        let ed25519 = key_line("ssh-ed25519", &[b"ssh-ed25519", &[7; 32]], &[]);
+        assert!(valid_ssh_public_key(&ed25519) && valid_guest_ssh_public_key(&ed25519));
+        assert_eq!(image_ssh_public_key_type(&ed25519), None);
+        assert!(!valid_guest_ssh_public_key(&key_line(
+            "ssh-ed25519",
+            &[b"ssh-ed25519"],
+            &[]
+        )));
+    }
 
     #[test]
     fn image_refresh_records_round_trip_freebsd_evidence() {

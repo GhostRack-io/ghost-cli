@@ -105,36 +105,37 @@ use ghostrack_client_api::{
         DepositLookupView, DiskChoice, DownloadBackupRequest, GatewayTier, GatewayTrafficView,
         GithubUnlinked, HandOverCloudIpPoolRequest, HostAgentUpdateView, HostBackupRecoveryView,
         HostEnrollmentToken, HostModeFilter, HostPrivacyView, HttpProxyEntry, HttpProxyEntryView,
-        HttpProxyProtocol, HttpProxyView, ImageView, InstanceConsoleLogView, InstanceEgressLevel,
-        InstanceKind, InstanceListQuery, InstanceMeshView, InstanceMovePreview,
-        InstanceProjectionView, InstanceSnapshotView, InstanceSnapshotsView, InstanceSort,
-        InstanceSource, InstanceState, InstanceStateFilter, InstanceTagView, InstanceUpgradeView,
-        InstanceView, IpChoice, Ipv6PrefixChangeRequest, Ipv6PrefixView, JobAccepted, JobEventView,
-        JobKind, JobPage, JobState, JobStateFilter, JobStepState, JobView, KindChoice, LedgerKind,
-        LocationView, LoginGrant, MAX_SSH_PUBLIC_KEYS, MemoryChoice, MeshHostsView,
-        MigrateAccountSeedRequest, MoveGatewayLocationRequest, MoveInstanceAccepted,
-        MoveInstanceRequest, OfferingView, PortForwardChange, PrivateRenterView,
-        ProviderAgentsView, ProviderBalanceView, ProviderConversionView, ProviderDisplayNameView,
-        ProviderHostDetailView, ProviderHostView, ProviderIncidentSeverity, ProviderIncidentState,
-        ProviderIncidentView, ProviderOutageDetailView, ProviderOutagePage,
-        ProviderPayoutAddressView, ProviderPayoutView, ProviderReliabilityView, ProviderUptimeView,
-        RecoverHostBackupRequest, RecoverHostBackupView, RedeployInstanceRequest, RedeploySetting,
-        ReinstallInstanceRequest, RenameInstanceRequest, RequestProviderDisplayNameRequest,
-        RescueInstanceRequest, ResetInstanceAccessRequest, RestoreBackupRequest,
-        RotateGatewayKeysRequest, SSH_PUBLIC_KEY_TYPES, SaveHttpProxyEntryRequest,
-        ScheduleHostRetirementRequest, ScheduleInstanceRetirementRequest, SessionRevocationView,
-        SetAgentUpdatePolicyRequest, SetBackupScheduleRequest, SetHostPrivateRequest,
-        SetHostRentalPauseRequest, SetHostUplinkRequest, SetInstanceBandwidthLimitRequest,
-        SetInstanceFirewallRequest, SetPortForwardsRequest, SetPowerStateRequest,
-        SetProviderIncidentStateRequest, SetProviderPayoutAddressRequest,
-        SetSupportTicketStateRequest, SetTagRedundantRequest, SetWebsitePasswordRequest, SortOrder,
-        StartAgentUpdateSequenceRequest, SupportTicketCategory, SupportTicketPriority,
-        SupportTicketResourceInput, SupportTicketState, SupportTicketSummaryView,
-        SupportTicketView, SupportWaitingOn, TAG_RULE, TagInstanceRequest, TrialClaimStatus,
-        TrialClaimStatusView, TrialClaimView, UpdateInstanceRequest, UpgradeInstanceRequest,
-        UserNotificationView, WebsitePasswordRemoved, WebsitePasswordView, backup_byte_charge,
-        readable_console_log, readable_console_output, valid_hostname, valid_ssh_public_key,
-        valid_tag,
+        HttpProxyProtocol, HttpProxyView, IMAGE_SSH_PUBLIC_KEY_TYPES, ImageView,
+        InstanceConsoleLogView, InstanceEgressLevel, InstanceKind, InstanceListQuery,
+        InstanceMeshView, InstanceMovePreview, InstanceProjectionView, InstanceSnapshotView,
+        InstanceSnapshotsView, InstanceSort, InstanceSource, InstanceState, InstanceStateFilter,
+        InstanceTagView, InstanceUpgradeView, InstanceView, IpChoice, Ipv6PrefixChangeRequest,
+        Ipv6PrefixView, JobAccepted, JobEventView, JobKind, JobPage, JobState, JobStateFilter,
+        JobStepState, JobView, KindChoice, LedgerKind, LocationView, LoginGrant,
+        MAX_SSH_PUBLIC_KEYS, MemoryChoice, MeshHostsView, MigrateAccountSeedRequest,
+        MoveGatewayLocationRequest, MoveInstanceAccepted, MoveInstanceRequest, OfferingView,
+        PortForwardChange, PrivateRenterView, ProviderAgentsView, ProviderBalanceView,
+        ProviderConversionView, ProviderDisplayNameView, ProviderHostDetailView, ProviderHostView,
+        ProviderIncidentSeverity, ProviderIncidentState, ProviderIncidentView,
+        ProviderOutageDetailView, ProviderOutagePage, ProviderPayoutAddressView,
+        ProviderPayoutView, ProviderReliabilityView, ProviderUptimeView, RecoverHostBackupRequest,
+        RecoverHostBackupView, RedeployInstanceRequest, RedeploySetting, ReinstallInstanceRequest,
+        RenameInstanceRequest, RequestProviderDisplayNameRequest, RescueInstanceRequest,
+        ResetInstanceAccessRequest, RestoreBackupRequest, RotateGatewayKeysRequest,
+        SSH_PUBLIC_KEY_TYPES, SaveHttpProxyEntryRequest, ScheduleHostRetirementRequest,
+        ScheduleInstanceRetirementRequest, SessionRevocationView, SetAgentUpdatePolicyRequest,
+        SetBackupScheduleRequest, SetHostPrivateRequest, SetHostRentalPauseRequest,
+        SetHostUplinkRequest, SetInstanceBandwidthLimitRequest, SetInstanceFirewallRequest,
+        SetPortForwardsRequest, SetPowerStateRequest, SetProviderIncidentStateRequest,
+        SetProviderPayoutAddressRequest, SetSupportTicketStateRequest, SetTagRedundantRequest,
+        SetWebsitePasswordRequest, SortOrder, StartAgentUpdateSequenceRequest,
+        SupportTicketCategory, SupportTicketPriority, SupportTicketResourceInput,
+        SupportTicketState, SupportTicketSummaryView, SupportTicketView, SupportWaitingOn,
+        TAG_RULE, TagInstanceRequest, TrialClaimStatus, TrialClaimStatusView, TrialClaimView,
+        UpdateInstanceRequest, UpgradeInstanceRequest, UserNotificationView,
+        WebsitePasswordRemoved, WebsitePasswordView, backup_byte_charge, image_ssh_public_key_type,
+        readable_console_log, readable_console_output, valid_guest_ssh_public_key, valid_hostname,
+        valid_ssh_public_key, valid_tag,
     },
     website_password,
 };
@@ -16207,7 +16208,7 @@ fn load_ssh_keys(literals: &[String], files: &[PathBuf]) -> Result<Vec<String>> 
                 "--ssh-key {position} is a private key, which must never leave this machine; pass the public key line from its .pub file"
             );
         }
-        if !valid_ssh_public_key(key) {
+        if !valid_guest_ssh_public_key(key) {
             let hint = refused_key_type_hint(key).unwrap_or_else(|| {
                 if Path::new(key).exists() {
                     "; to read a key file, use --ssh-key-file".to_owned()
@@ -16265,7 +16266,7 @@ fn public_keys_in_file(path: &Path, contents: &str) -> Result<Vec<String>> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if !valid_ssh_public_key(line) {
+        if !valid_guest_ssh_public_key(line) {
             let hint = if line.starts_with("---- BEGIN SSH2 PUBLIC KEY") {
                 "; convert this RFC 4716 key with `ssh-keygen -i -f FILE`".to_owned()
             } else if let Some(hint) = refused_key_type_hint(line) {
@@ -16273,7 +16274,7 @@ fn public_keys_in_file(path: &Path, contents: &str) -> Result<Vec<String>> {
             } else if line
                 .split_ascii_whitespace()
                 .skip(1)
-                .any(|field| SSH_PUBLIC_KEY_TYPES.contains(&field))
+                .any(|field| guest_ssh_key_types().any(|kind| kind == field))
             {
                 "; options before the key type are not supported".to_owned()
             } else {
@@ -16294,6 +16295,14 @@ fn public_keys_in_file(path: &Path, contents: &str) -> Result<Vec<String>> {
     Ok(keys)
 }
 
+/// Every SSH key type some guest takes: those every guest does, and those
+/// only some images do, which the backend holds the image to.
+fn guest_ssh_key_types() -> impl Iterator<Item = &'static str> {
+    SSH_PUBLIC_KEY_TYPES
+        .into_iter()
+        .chain(IMAGE_SSH_PUBLIC_KEY_TYPES)
+}
+
 /// The hint for a key of a type OpenSSH knows that a guest is not given:
 /// DSA, which current OpenSSH refuses, or a certificate.
 fn refused_key_type_hint(line: &str) -> Option<String> {
@@ -16301,7 +16310,7 @@ fn refused_key_type_hint(line: &str) -> Option<String> {
     (key_type == "ssh-dss" || key_type.ends_with("-cert-v01@openssh.com")).then(|| {
         format!(
             "; {key_type} keys are not accepted, only {}",
-            SSH_PUBLIC_KEY_TYPES.join(", ")
+            guest_ssh_key_types().collect::<Vec<_>>().join(", ")
         )
     })
 }
@@ -16334,12 +16343,11 @@ async fn require_login_material(
             "",
         )
         .await?
-        .len()
     } else {
-        0
+        Vec::new()
     };
-    if let Some(note) = login_material(ssh_public_keys, user_data, saved)? {
-        notice(&note);
+    if let Some(note) = login_material(ssh_public_keys, user_data, saved.len())? {
+        notice(&with_left_out_types(note, &saved));
     }
     Ok(())
 }
@@ -16391,9 +16399,8 @@ async fn require_stock_image_keys(api: &ApiClient, ssh_public_keys: &[String]) -
             &ghostrack_client_api::api::ListAccountSshKeys,
             "",
         )
-        .await?
-        .len();
-    notice(&stock_image_keys(saved)?);
+        .await?;
+    notice(&with_left_out_types(stock_image_keys(saved.len())?, &saved));
     Ok(())
 }
 
@@ -16454,6 +16461,26 @@ fn saved_keys_note(saved: usize) -> String {
         "Installing the {saved} SSH key{} saved in the account.\nTo see them: ghost account ssh-keys list\nTo install other keys: --ssh-key or --ssh-key-file",
         if saved == 1 { "" } else { "s" }
     )
+}
+
+/// `note` of the account's `saved` keys, saying which types the backend
+/// leaves out where the image does not take them, when a key is of one.
+fn with_left_out_types(
+    mut note: String,
+    saved: &[ghostrack_client_api::website::AccountSshKeyView],
+) -> String {
+    for kind in IMAGE_SSH_PUBLIC_KEY_TYPES {
+        if saved
+            .iter()
+            .any(|key| image_ssh_public_key_type(&key.public_key) == Some(kind))
+        {
+            let _ = write!(
+                note,
+                "\nLeft out where the image does not accept them: {kind} keys"
+            );
+        }
+    }
+    note
 }
 
 /// The options of `instance create` that are given, by their names.
@@ -21579,6 +21606,41 @@ mod tests {
             "{message}"
         );
         assert!(!message.contains("secret-looking-line"), "{message}");
+        // A type only some images take is one, options before it are named
+        // as options, and the experimental name of OpenSSH 10.4 is not one.
+        let mut blob = Vec::new();
+        for part in [b"ssh-mldsa44-ed25519".as_slice(), &[7; 1344]] {
+            blob.extend_from_slice(&u32::try_from(part.len()).unwrap().to_be_bytes());
+            blob.extend_from_slice(part);
+        }
+        let blob = base64::engine::general_purpose::STANDARD.encode(blob);
+        let mldsa = format!("ssh-mldsa44-ed25519 {blob} laptop");
+        let path = file("id_mldsa.pub", &mldsa);
+        assert_eq!(
+            load_ssh_keys(std::slice::from_ref(&mldsa), &[path]).unwrap(),
+            [mldsa.clone(), mldsa.clone()]
+        );
+        let path = file("mldsa-options", &format!("restrict {mldsa}\n"));
+        let message = format!("{:#}", load_ssh_keys(&[], &[path]).unwrap_err());
+        assert!(message.contains("options before the key type"), "{message}");
+        let old = format!("ssh-mldsa44-ed25519@openssh.com {blob}");
+        assert!(load_ssh_keys(&[old], &[]).is_err());
+        let saved = |public_key: &str| ghostrack_client_api::website::AccountSshKeyView {
+            ssh_key_id: Uuid::nil(),
+            label: "laptop".to_owned(),
+            public_key: public_key.to_owned(),
+            key_type: String::new(),
+            fingerprint: String::new(),
+            created_at: chrono::DateTime::UNIX_EPOCH,
+        };
+        assert_eq!(
+            with_left_out_types("note".to_owned(), &[saved(TEST_PUBLIC_KEY)]),
+            "note"
+        );
+        assert_eq!(
+            with_left_out_types("note".to_owned(), &[saved(TEST_PUBLIC_KEY), saved(&mldsa)]),
+            "note\nLeft out where the image does not accept them: ssh-mldsa44-ed25519 keys"
+        );
         let options = file(
             "options",
             &format!("from=\"192.0.2.1\" {TEST_PUBLIC_KEY}\n"),
