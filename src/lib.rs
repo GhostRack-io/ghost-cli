@@ -1905,6 +1905,8 @@ enum InstanceCommand {
     Create(Box<CreateInstanceArgs>),
     /// Enqueue a power transition.
     ///
+    /// `paused` keeps the memory, `running` resumes it.
+    ///
     /// A stopped instance keeps its capacity and address and still pays its
     /// base price and metered traffic, only no CPU time; delete it to stop
     /// paying.
@@ -5351,7 +5353,12 @@ impl Summary {
                         "state": if let Some(delete_at) = instance.delete_at {
                             json!(format!("deleting at {}", local_moment(delete_at, Utc::now())))
                         } else if instance.rescue.is_some()
-                            && matches!(instance.state, InstanceState::Running | InstanceState::Stopped)
+                            && matches!(
+                                instance.state,
+                                InstanceState::Running
+                                    | InstanceState::Stopped
+                                    | InstanceState::Paused
+                            )
                         {
                             json!("rescue")
                         } else {
@@ -13299,13 +13306,16 @@ fn replayed_job(answered: &Answered<JobAccepted>) -> Option<DateTime<Utc>> {
     (created < earliest).then_some(created)
 }
 
-/// What a reinstall of `instance` says first when the instance is stopped,
-/// or a stop of it has not finished: the backend starts it with the new
+/// What a reinstall of `instance` says first when the instance is stopped
+/// or paused, or a stop of it has not finished: the backend starts it with the new
 /// system, as `--help` says. One already being started needs no note.
 fn reinstall_start_note(instance: &InstanceView) -> Option<String> {
     let (now, start) = match (instance.state, instance.desired_power_state) {
         (InstanceState::Stopped, PowerState::Stopped) => ("stopped", "starts it"),
-        (InstanceState::Running, PowerState::Stopped) => ("stopping", "starts it again"),
+        (InstanceState::Paused, PowerState::Paused) => ("paused", "starts it"),
+        (InstanceState::Running | InstanceState::Paused, PowerState::Stopped) => {
+            ("stopping", "starts it again")
+        }
         _ => return None,
     };
     Some(format!(
@@ -15052,7 +15062,10 @@ fn upgrade_quote(
             "  To authorize the move to cash, pass --max-trial-hold-transfer-microusd {amount} with --yes."
         ));
     }
-    if instance.state == InstanceState::Running {
+    if matches!(
+        instance.state,
+        InstanceState::Running | InstanceState::Paused
+    ) {
         lines.push("  The instance restarts with the new size.".to_owned());
     }
     Ok(lines)
@@ -26116,6 +26129,12 @@ mod tests {
             format!("Instance {instance_id} is stopping. The reinstall starts it again.")
         );
         assert!(reinstall_start_note(&view("stopped", "running")).is_none());
+        assert_eq!(
+            reinstall_start_note(&view("paused", "paused")).unwrap(),
+            format!("Instance {instance_id} is paused. The reinstall starts it.")
+        );
+        assert!(reinstall_start_note(&view("paused", "stopped")).is_some());
+        assert!(reinstall_start_note(&view("paused", "running")).is_none());
         assert!(reinstall_start_note(&view("running", "running")).is_none());
 
         let accepted = json!({"job_id": job_id, "resource_id": instance_id,
