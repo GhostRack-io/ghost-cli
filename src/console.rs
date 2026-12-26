@@ -173,8 +173,8 @@ fn shell_word(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''").replace('%', "%%"))
 }
 
-/// The `ssh` options that check a server's key against `known_hosts` alone, under `alias`, and
-/// forward nothing.
+/// The `ssh` options that check a server's key against `known_hosts` alone, under `alias`,
+/// forward nothing and offer no key a console server cannot read.
 fn strict_options(alias: &str, known_hosts: &Path) -> Vec<String> {
     vec![
         format!("HostKeyAlias={alias}"),
@@ -187,6 +187,12 @@ fn strict_options(alias: &str, known_hosts: &Path) -> Vec<String> {
         "ForwardAgent=no".to_owned(),
         "ForwardX11=no".to_owned(),
         "ClearAllForwardings=yes".to_owned(),
+        // Both console servers end the connection of a client that offers a
+        // key of this type (russh 0.64.1 does not decode its name), so a
+        // key after it would never be tried. By the option's older name,
+        // which an ssh before 8.5 knows too; `-` takes a type this ssh does
+        // not know.
+        "PubkeyAcceptedKeyTypes=-ssh-mldsa44-ed25519".to_owned(),
     ]
 }
 
@@ -397,7 +403,7 @@ mod tests {
         let id = "00000000-0000-0000-0000-000000000007";
         let quoted_known = "'UserKnownHostsFile=/home/a/.local/share/ghost/console_known_hosts'";
         let proxy = format!(
-            "ProxyCommand=ssh -p 2222 -o 'HostKeyAlias=ghostrack-console' -o 'StrictHostKeyChecking=yes' -o 'UpdateHostKeys=no' -o 'GlobalKnownHostsFile=none' -o {quoted_known} -o 'CheckHostIP=no' -o 'ForwardAgent=no' -o 'ForwardX11=no' -o 'ClearAllForwardings=yes' -l {id} -W %h:%p -- 'console.ghostrack.io'"
+            "ProxyCommand=ssh -p 2222 -o 'HostKeyAlias=ghostrack-console' -o 'StrictHostKeyChecking=yes' -o 'UpdateHostKeys=no' -o 'GlobalKnownHostsFile=none' -o {quoted_known} -o 'CheckHostIP=no' -o 'ForwardAgent=no' -o 'ForwardX11=no' -o 'ClearAllForwardings=yes' -o 'PubkeyAcceptedKeyTypes=-ssh-mldsa44-ed25519' -l {id} -W %h:%p -- 'console.ghostrack.io'"
         );
         let known = format!("UserKnownHostsFile={}", known_hosts.display());
         let alias = format!("HostKeyAlias=ghostrack-instance-{id}");
@@ -424,6 +430,8 @@ mod tests {
             "ForwardX11=no",
             "-o",
             "ClearAllForwardings=yes",
+            "-o",
+            "PubkeyAcceptedKeyTypes=-ssh-mldsa44-ed25519",
             "-l",
             id,
             "--",
