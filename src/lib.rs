@@ -7737,10 +7737,10 @@ fn live_trial(trial: &AccountTrialView) -> bool {
     trial.ended_at.is_none() && trial.credit_left_microusd > 0 && trial.expires_at > Utc::now()
 }
 
-/// The account's trial in the result `fields`: the credit while it is live,
-/// and the limits while they hold.
+/// The account's trial in the result `fields`: the credit while it is live
+/// or part of it is held, and the limits while they hold.
 fn show_trial(fields: &mut serde_json::Map<String, Value>, trial: &AccountTrialView) -> Result<()> {
-    if live_trial(trial) {
+    if live_trial(trial) || trial.credit_held_microusd.is_some_and(|held| held > 0) {
         fields.insert("trial".to_owned(), to_value(trial)?);
     }
     if trial.limited {
@@ -31422,6 +31422,16 @@ mod tests {
         let shown = execute(&cli).await.unwrap();
         assert_eq!(shown["trial"]["credit_left_microusd"], 4_500_000);
         assert_eq!(shown["trial_note"], TRIAL_LIMITS);
+        // Credit that is held in full still shows.
+        let mut held = balance.clone();
+        held["trial"]["credit_left_microusd"] = json!(0);
+        held["trial"]["credit_held_microusd"] = json!(3_250_000);
+        let (url, _) = canned_server(vec![(200, held.to_string())]).await;
+        let cli = account_command(&url, &seed, &["account", "balance"]);
+        let shown = execute(&cli).await.unwrap();
+        assert_eq!(shown["trial"]["credit_held_microusd"], 3_250_000);
+        let text = render_result(&cli, &shown, Terminal::plain());
+        assert!(text.contains("$3.25"), "{text}");
 
         let refusal = json!({"code": "trial_limit", "message": "a trial account has at most 2 instances at once"});
         let api = canned_api(vec![(403, refusal.to_string())]).await;
