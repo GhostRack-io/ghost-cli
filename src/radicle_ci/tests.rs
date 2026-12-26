@@ -832,6 +832,7 @@ fn inode(path: &Path) -> u64 {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "stages on Linux builders only")]
 fn stage_follows_links_at_the_top_and_inside_and_hard_links_on_the_same_device() {
     use std::os::unix::fs::symlink;
 
@@ -912,6 +913,7 @@ fn stage_skips_dangling_links_and_other_kinds_inside_and_refuses_them_at_the_top
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "stages on Linux builders only")]
 fn stage_stops_at_a_cycle_a_fan_out_and_the_byte_cap() {
     use std::os::unix::fs::symlink;
 
@@ -977,6 +979,7 @@ fn stage_takes_what_the_limits_of_a_run_allow() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "stages on Linux builders only")]
 fn stage_counts_the_bytes_it_reads_not_the_size_a_file_reports() {
     use std::os::unix::fs::symlink;
 
@@ -1041,6 +1044,7 @@ fn stage_refuses_an_existing_destination_and_stops_at_its_deadline() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "stages on Linux builders only")]
 fn a_native_directory_is_staged_by_its_names_and_a_missing_one_stages_nothing() {
     use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::fs::symlink;
