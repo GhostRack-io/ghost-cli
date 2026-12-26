@@ -429,8 +429,8 @@ enum RadicleCiCommand {
         #[arg(long, value_name = "NAME")]
         tag: Option<String>,
         /// Builder tier.
-        #[arg(long, default_value = "4k", value_parser = ["2k", "4k", "8k", "16k", "32k"])]
-        tier: String,
+        #[arg(long, value_enum, default_value = "4k")]
+        tier: builder::Tier,
         /// The run's time limit, in place of the CI file's timeout: 90m, 2h,
         /// or minutes without a unit (at most 12h).
         #[arg(long, value_name = "TIME", value_parser = placement::parse_build_time_limit)]
@@ -4344,7 +4344,7 @@ async fn execute_command(cli: &Cli) -> Result<Value> {
                 },
         } => {
             let api = api_client(cli)?;
-            let mut body = json!({"rid": repo, "tier": tier});
+            let mut body = json!({"rid": repo, "tier": tier.key()});
             let named = [(RefKind::Branch, branch), (RefKind::Tag, tag)];
             for (kind, name) in named {
                 if let Some(name) = name {
@@ -19844,6 +19844,46 @@ mod tests {
             assert!(
                 Cli::try_parse_from(["ghost", "radicle-ci", "run", repo, "--tier", tier]).is_err()
             );
+        }
+    }
+
+    #[test]
+    fn every_tier_flag_takes_the_same_tiers() {
+        let id = "019b5f35-0000-7000-8000-000000000001";
+        let start = [
+            "builder",
+            "start",
+            "--kind",
+            "vm",
+            "--duration",
+            "600",
+            "--ssh-key-file",
+            "key.pub",
+        ];
+        let run = [
+            "builder",
+            "run",
+            "--kind",
+            "vm",
+            "--ssh-key-file",
+            "key.pub",
+            "--",
+            "true",
+        ];
+        let build = ["nixos", "build", id];
+        let deploy = ["nixos", "deploy", id];
+        let ci = ["radicle-ci", "run", "z3gqcJUoA1n9HaHKufZs5FCSGazv5"];
+        for command in [&start[..], &run, &build, &deploy, &ci] {
+            let parses = |tier| {
+                let flag = ["--tier", tier];
+                let (name, arguments) = command.split_at(2);
+                let words = ["ghost"].iter().chain(name).chain(&flag).chain(arguments);
+                Cli::try_parse_from(words).is_ok()
+            };
+            for tier in ["2k", "4k", "8k", "12k", "16k", "24k", "32k"] {
+                assert!(parses(tier), "{command:?} {tier}");
+            }
+            assert!(!parses("64k"), "{command:?}");
         }
     }
 

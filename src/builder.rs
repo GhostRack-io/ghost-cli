@@ -98,17 +98,31 @@ enum Kind {
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
-enum Tier {
+pub(crate) enum Tier {
     #[value(name = "2k")]
     K2,
     #[value(name = "4k")]
     K4,
     #[value(name = "8k")]
     K8,
+    #[value(name = "12k")]
+    K12,
     #[value(name = "16k")]
     K16,
+    #[value(name = "24k")]
+    K24,
     #[value(name = "32k")]
     K32,
+}
+
+impl Tier {
+    /// The tier as requests spell it: `4k`.
+    pub(crate) fn key(self) -> String {
+        self.to_possible_value()
+            .expect("builder tier")
+            .get_name()
+            .to_owned()
+    }
 }
 
 /// What a new lease asks for, apart from how long it runs.
@@ -569,7 +583,7 @@ async fn lease_body(cli: &Cli, args: &LeaseArgs, seconds: u64) -> Result<(Vec<u8
         bail!("--ssh-key-file must contain one OpenSSH public key");
     };
     let mut body = json!({
-        "tier": args.tier.to_possible_value().expect("builder tier").get_name(),
+        "tier": args.tier.key(),
         "kind": args.kind.to_possible_value().expect("builder kind").get_name(),
         "image": image,
         "sha256": args.sha256,
