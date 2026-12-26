@@ -18,6 +18,7 @@ use super::{BuildArgs, app_mutation, archive, build, derived_key, one_configurat
 use crate::{
     ApiClient, JobUnsuccessful,
     api::{is_transient, rejection, rejection_code},
+    builder::Tier,
     placement::{LeaseFilterArgs, parse_build_time_limit},
 };
 
@@ -31,10 +32,10 @@ const SOURCE_ATTEMPTS: u32 = 3;
 
 #[derive(Args, Clone, Default)]
 pub(crate) struct RemoteArgs {
-    /// Builder tier (2k, 4k, 8k, 16k or 32k); later builds of this
-    /// configuration start from it. Without it, the tier the last builds settled on.
-    #[arg(long, value_parser = ["2k", "4k", "8k", "16k", "32k"])]
-    tier: Option<String>,
+    /// Builder tier; later builds of this configuration start from it. Without
+    /// it, the tier the last builds settled on.
+    #[arg(long, value_enum)]
+    tier: Option<Tier>,
     /// The build's time limit: 90m, 2h, or minutes without a unit (default 2h,
     /// at most 12h).
     #[arg(long, value_name = "TIME", value_parser = parse_build_time_limit)]
@@ -173,16 +174,15 @@ impl Status {
     }
 }
 
+/// `≥ 12,000` for `12k`, whichever tiers the backend has; any other key as
+/// it is.
 fn tier_name(key: &str) -> String {
-    match key {
-        "2k" => "≥ 2,000",
-        "4k" => "≥ 4,000",
-        "8k" => "≥ 8,000",
-        "16k" => "≥ 16,000",
-        "32k" => "≥ 32,000",
-        other => other,
+    match key.strip_suffix('k') {
+        Some(digits) if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) => {
+            format!("≥ {digits},000")
+        }
+        _ => key.to_owned(),
     }
-    .to_owned()
 }
 
 /// A time limit as people read it: `2 h`, `90 min`.
@@ -304,8 +304,8 @@ pub(super) async fn build(
     wait: Option<Duration>,
 ) -> Result<(Outcome, Option<String>)> {
     let (mut body, bytes, revision) = create_body(instance, args).await?;
-    if let Some(tier) = &remote.tier {
-        body["tier"] = json!(tier);
+    if let Some(tier) = remote.tier {
+        body["tier"] = json!(tier.key());
     }
     if let Some(seconds) = remote.max_time {
         body["max_seconds"] = json!(seconds);
@@ -366,8 +366,8 @@ pub(super) async fn public_build(
 ) -> Result<Outcome> {
     let (reference, output) = public_target(text)?;
     let mut body = json!({ "flake_ref": reference, "output": output });
-    if let Some(tier) = &remote.tier {
-        body["tier"] = json!(tier);
+    if let Some(tier) = remote.tier {
+        body["tier"] = json!(tier.key());
     }
     if let Some(seconds) = remote.max_time {
         body["max_seconds"] = json!(seconds);
@@ -663,6 +663,21 @@ pub(super) async fn cancel(api: &ApiClient, build: Uuid) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tier_reads_as_its_score() {
+        for (key, name) in [
+            ("2k", "≥ 2,000"),
+            ("12k", "≥ 12,000"),
+            ("24k", "≥ 24,000"),
+            ("64k", "≥ 64,000"),
+            ("k", "k"),
+            ("large", "large"),
+            ("", ""),
+        ] {
+            assert_eq!(tier_name(key), name);
+        }
+    }
 
     #[test]
     fn a_public_build_names_its_release() {
