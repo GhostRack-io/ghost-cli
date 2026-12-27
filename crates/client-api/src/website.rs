@@ -409,6 +409,9 @@ pub struct ProviderRentalView {
     /// What its renter calls it now; empty from an older backend.
     #[serde(default)]
     pub name: String,
+    /// `vm`, `container` or `session_pool`; empty from an older backend.
+    #[serde(default)]
+    pub kind: String,
     pub state: String,
     pub vcpu_count: u32,
     pub memory_bytes: u64,
@@ -9422,6 +9425,9 @@ pub struct CloudIpAddressRentalView {
     pub host_id: Uuid,
     /// The rental's name or hostname, if it has one.
     pub name: String,
+    /// `vm`, `container` or `session_pool`; empty from an older backend.
+    #[serde(default)]
+    pub kind: String,
 }
 
 /// A pool's addresses counted, all of them, whichever an answer lists.
