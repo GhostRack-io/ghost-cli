@@ -2208,10 +2208,10 @@ struct CreateInstanceArgs {
     clone_host: Option<CloneHostArg>,
     #[command(flatten)]
     spec: ContainerArgs,
-    /// How the VM is reached: required for home offerings; for a cloud
-    /// offering omit it for an address of the VM's own, or give `shared-ip`
-    /// to share the host's address where the offering lists it.
+    /// How the instance is reached: by a shared address, unless another is given.
     ///
+    /// `dedicated-ip` is a cloud VM's public address of its own, from the
+    /// host's provider.
     /// `dedicated-ipv4` shares a gateway in one of a few central regions
     /// with other VMs and has a public address of its own, every port of
     /// which reaches the VM. `dedicated-gateway` has a gateway of its own in
@@ -2224,9 +2224,9 @@ struct CreateInstanceArgs {
     /// on port 22 (`ghost instance ports` changes where each goes), and its
     /// outgoing connections leave from a range of its own. No VM is faster
     /// than its home host's own connection, which its traffic also crosses.
-    #[arg(long, value_enum)]
-    gateway_tier: Option<GatewayTier>,
-    /// With `--gateway-tier shared-ip`: start with the firewall enabled,
+    #[arg(long, value_enum, default_value_t = GatewayTierArg::SharedIp)]
+    gateway_tier: GatewayTierArg,
+    /// With a shared IP: start with the firewall enabled,
     /// every public port but the one to SSH closed (`ghost instance
     /// firewall`).
     #[arg(long)]
@@ -3215,16 +3215,21 @@ struct RotateGatewayKeysArgs {
     mutation: MutationArgs,
 }
 
-/// What `ghost instance gateway --tier` takes: a home instance's gateway tiers, and a cloud
-/// instance's Dedicated IP, which is no wire tier.
+/// What `ghost instance create --gateway-tier` and `ghost instance gateway --tier` take: a home
+/// instance's gateway tiers, and a cloud instance's Dedicated IP, which is no wire tier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum GatewayTierArg {
+    /// A range of the ports of an address shared with other instances
     #[value(alias = "shared_ip")]
     SharedIp,
+    /// A home instance's own public address, on a shared gateway in one of a few central regions
     #[value(name = "dedicated-ipv4", aliases = ["dedicated_ipv4", "shared_bandwidth", "shared-bandwidth"])]
     SharedBandwidth,
+    /// A home instance's own gateway in the region nearest to its host
     #[value(name = "dedicated-gateway", aliases = ["dedicated_gateway", "high_bandwidth", "high-bandwidth"])]
     HighBandwidth,
+    /// A cloud instance's own public address
+    #[value(alias = "dedicated_ip")]
     DedicatedIp,
 }
 
@@ -6485,12 +6490,11 @@ fn bandwidth_text(bandwidth: ghostrack_client_api::website::BandwidthView) -> St
 /// An offering's traffic prices: the provider's for a cloud offering, and
 /// for a home offering each gateway tier's with the tier's monthly base.
 /// A cloud offering's shared IP is included in its host's fixed price, so
-/// `cloud` says "included" for it where a gateway's tier names a price.
-fn network_prices_text(
-    prices: &[ghostrack_client_api::website::NetworkPriceView],
-    cloud: bool,
-) -> String {
-    let rows = prices
+/// it says "included" for it where a gateway's tier names a price.
+fn network_prices_text(offering: &OfferingView) -> String {
+    let cloud = offering.host_mode == HostMode::CloudRouted;
+    let rows = offering
+        .network_prices
         .iter()
         .map(|price| {
             let traffic = format!("{}/TB", pretty::dollars(price.combined_microusd_per_tib));
@@ -6516,7 +6520,17 @@ fn network_prices_text(
                     };
                     (name, cost)
                 }
-                None => (String::new(), traffic),
+                None => (
+                    "Dedicated IP (--gateway-tier dedicated-ip)".to_owned(),
+                    if offering.address_microusd_per_month == 0 {
+                        traffic
+                    } else {
+                        format!(
+                            "{traffic} + {}/month",
+                            pretty::dollars(offering.address_microusd_per_month)
+                        )
+                    },
+                ),
             }
         })
         .collect::<Vec<_>>();
@@ -10044,7 +10058,7 @@ async fn approve_browser_operation(
                         clone: None,
                         clone_host: None,
                         spec: ContainerArgs::default(),
-                        gateway_tier,
+                        gateway_tier: gateway_tier_choice(gateway_tier)?,
                         gateway_location: None,
                         cloud_bandwidth: cloud_bandwidth.map(RentalBandwidth::Approved),
                         disk: root_disk_bytes.map(disk::DiskSize::Approved),
@@ -10985,6 +10999,7 @@ async fn execute_instance(
             } else {
                 None
             };
+            let gateway_tier = args.gateway_tier.wire();
             let approved_bandwidth = args.cloud_bandwidth.and_then(RentalBandwidth::approved);
             let needs_bandwidth_quote =
                 matches!(args.cloud_bandwidth, Some(RentalBandwidth::Terms(_)));
@@ -10997,7 +11012,7 @@ async fn execute_instance(
                 quote_offering(
                     api,
                     &args.offering,
-                    args.gateway_tier,
+                    gateway_tier,
                     selected_backup.as_ref(),
                     kind,
                     if show_progress {
@@ -11011,7 +11026,7 @@ async fn execute_instance(
                 .await?
             } else if args.gateway_option.is_none()
                 && matches!(
-                    args.gateway_tier,
+                    gateway_tier,
                     Some(GatewayTier::SharedIp | GatewayTier::SharedBandwidth)
                 )
             {
@@ -11033,7 +11048,7 @@ async fn execute_instance(
                 cloud_bandwidth,
                 root_disk_bytes,
             } = quote;
-            let selection = args.gateway_tier.and_then(|tier| {
+            let selection = gateway_tier.and_then(|tier| {
                 offering.as_ref().and_then(|offering| {
                     offering_gateway_selection(
                         offering,
@@ -11056,7 +11071,7 @@ async fn execute_instance(
                 offering_id: args.offering.clone(),
                 source,
                 container,
-                gateway_tier: args.gateway_tier,
+                gateway_tier,
                 gateway_location,
                 ssh_key_ids: named_keys_only(&ssh_public_keys),
                 ssh_public_keys,
@@ -14607,7 +14622,7 @@ async fn quote_offering(
                         .any(|price| price.gateway_tier == Some(*tier))
                 })
             {
-                notice(&unlisted_gateway_warning(offering_id, tier));
+                notice(&unlisted_gateway_warning(&offering, tier));
             }
             let local_host = backup
                 .filter(|backup| backup.destination == BackupDestinationKind::Local)
@@ -14694,23 +14709,24 @@ async fn quote_offering(
     }
 }
 
-/// What a quote warns when the offering `offering_id` lists no price for
+/// What a quote warns when `offering` lists no price for
 /// the gateway `tier` that was asked for, the tier as people say it.
-fn unlisted_gateway_warning(offering_id: &str, tier: GatewayTier) -> String {
+fn unlisted_gateway_warning(offering: &OfferingView, tier: GatewayTier) -> String {
     format!(
-        "offering {} lists no {} option right now, so its gateway charges are not known here; the backend decides whether it can still be rented",
-        escape_control(offering_id),
-        gateway_tier_words(tier)
+        "offering {} lists no {} option right now, so its network charges are not known here; the backend decides whether it can still be rented.\nTo choose another, give --gateway-tier{}",
+        escape_control(&offering.offering_id),
+        gateway_tier_words(tier),
+        tier_choices(offering)
     )
 }
 
 /// The prices to choose from after a refusal's "give --gateway-tier": a
 /// colon and the table, or nothing when no prices are listed.
-fn tier_choices(prices: &[ghostrack_client_api::website::NetworkPriceView], cloud: bool) -> String {
-    if prices.is_empty() {
+fn tier_choices(offering: &OfferingView) -> String {
+    if offering.network_prices.is_empty() {
         String::new()
     } else {
-        format!(":\n{}", network_prices_text(prices, cloud))
+        format!(":\n{}", network_prices_text(offering))
     }
 }
 
@@ -14730,15 +14746,13 @@ fn check_rental(
         (HostMode::HomeGateway, None) => refuse!(
             "invalid_request",
             "offering {id} is on a home host, which a hosted gateway connects.\nTo choose its tier, give --gateway-tier{}",
-            tier_choices(&offering.network_prices, false)
+            tier_choices(offering)
         ),
         (HostMode::CloudRouted, Some(tier)) if tier != GatewayTier::SharedIp => refuse!(
             "invalid_request",
-            "offering {id} is on a cloud host, which needs no gateway.\nTo rent it, leave out --gateway-tier {}.\nTo share the host's address instead: --gateway-tier shared-ip",
-            tier.to_possible_value().map_or_else(
-                || wire_name(tier),
-                |argument| argument.get_name().to_owned()
-            )
+            "offering {id} is on a cloud host, which has no {}.\nTo choose its address, give --gateway-tier{}",
+            gateway_tier_words(tier),
+            tier_choices(offering)
         ),
         (HostMode::CloudRouted, None)
             if offering
@@ -14753,7 +14767,7 @@ fn check_rental(
             refuse!(
                 "invalid_request",
                 "offering {id} has no address of the VM's own left on its host, which shares its own address instead.\nTo rent it, give --gateway-tier shared-ip{}",
-                tier_choices(&offering.network_prices, true)
+                tier_choices(offering)
             )
         }
         _ => {}
@@ -14889,6 +14903,21 @@ fn host_words(mode: HostMode) -> String {
         HostMode::CloudRouted => "cloud".to_owned(),
         HostMode::Unknown => wire_name(mode),
     }
+}
+
+/// The command line's choice that sends `tier`: none is a cloud instance's
+/// Dedicated IP.
+fn gateway_tier_choice(tier: Option<GatewayTier>) -> Result<GatewayTierArg> {
+    Ok(match tier {
+        None => GatewayTierArg::DedicatedIp,
+        Some(GatewayTier::SharedIp) => GatewayTierArg::SharedIp,
+        Some(GatewayTier::SharedBandwidth) => GatewayTierArg::SharedBandwidth,
+        Some(GatewayTier::HighBandwidth) => GatewayTierArg::HighBandwidth,
+        Some(GatewayTier::Unknown) => refuse!(
+            "invalid_request",
+            "this ghost does not know the network option asked for.\nUpdate ghost, then try again"
+        ),
+    })
 }
 
 /// A gateway tier as people say it.
@@ -19870,31 +19899,36 @@ mod tests {
         .unwrap()
     }
 
-    /// A shared IPv4: `--gateway-tier shared-ip` (or `shared_ip`), `ghost
-    /// instance ports ID` and `ghost instance ports ID set PUBLIC=GUEST…`,
+    /// A shared IPv4: the default of a creation, or `--gateway-tier shared-ip`
+    /// (or `shared_ip`), `ghost instance ports ID` and `ghost instance ports ID set PUBLIC=GUEST…`,
     /// and what they show of the instance.
     #[test]
     fn a_shared_ip_has_its_tier_and_its_ports() {
-        for tier in ["shared_ip", "shared-ip"] {
-            let cli = Cli::try_parse_from([
-                "ghost",
-                "instance",
-                "create",
-                "--offering",
-                "o",
-                "--image",
-                "debian-13",
-                "--gateway-tier",
-                tier,
-            ])
-            .unwrap();
+        for (tier, wire) in [
+            (&[][..], Some(GatewayTier::SharedIp)),
+            (
+                &["--gateway-tier", "shared_ip"],
+                Some(GatewayTier::SharedIp),
+            ),
+            (
+                &["--gateway-tier", "shared-ip"],
+                Some(GatewayTier::SharedIp),
+            ),
+            (&["--gateway-tier", "dedicated-ip"], None),
+            (&["--gateway-tier", "dedicated_ip"], None),
+        ] {
+            let line = ["ghost", "instance", "create", "--offering", "o"];
+            let source = ["--image", "debian-13"];
+            let cli = Cli::try_parse_from(line.iter().chain(&source).chain(tier).copied()).unwrap();
             let Command::Instance {
                 command: InstanceCommand::Create(args),
             } = cli.command
             else {
                 panic!("not instance create");
             };
-            assert_eq!(args.gateway_tier, Some(GatewayTier::SharedIp));
+            assert_eq!(args.gateway_tier.wire(), wire, "{tier:?}");
+            // A website request's tier keeps its meaning, none being an address of its own.
+            assert_eq!(gateway_tier_choice(wire).unwrap(), args.gateway_tier);
         }
         let id = Uuid::now_v7();
         let ports = |arguments: &[&str]| {
@@ -20715,6 +20749,8 @@ mod tests {
                 "create",
                 "--offering",
                 "offering",
+                "--gateway-tier",
+                "dedicated-ip",
                 "--backup",
                 &id,
             ][..],
@@ -20912,6 +20948,8 @@ mod tests {
             "create",
             "--offering",
             "offering",
+            "--gateway-tier",
+            "dedicated-ip",
             "--backup",
             &id,
         ];
@@ -21223,7 +21261,9 @@ mod tests {
             .map(|create| create.render_help().to_string())
             .unwrap();
         assert!(
-            help.contains("[possible values: dedicated-ipv4, dedicated-gateway, shared-ip]"),
+            help.contains(
+                "[default: shared-ip] [possible values: shared-ip, dedicated-ipv4, dedicated-gateway, dedicated-ip]"
+            ),
             "{help}"
         );
     }
@@ -25686,17 +25726,21 @@ mod tests {
             (GatewayTier::HighBandwidth, "Dedicated gateway"),
             (GatewayTier::SharedBandwidth, "Dedicated IPv4"),
         ] {
-            let warning = unlisted_gateway_warning("of2_abc", tier);
+            let mut offering = listed_offering(HostMode::CloudRouted);
+            offering.address_microusd_per_month = 3_000_000;
+            let warning = unlisted_gateway_warning(&offering, tier);
             assert_eq!(
                 warning,
                 format!(
-                    "offering of2_abc lists no {words} option right now, so its gateway charges are not known here; the backend decides whether it can still be rented"
+                    "offering of2_J7hnuv_uO8PmXACeyas4QY lists no {words} option right now, so its network charges are not known here; the backend decides whether it can still be rented.\nTo choose another, give --gateway-tier:\n  Dedicated IP (--gateway-tier dedicated-ip)  $0.24/TB + $3.00/month"
                 )
             );
             assert!(!warning.contains(&wire_name(tier)), "{warning}");
         }
         // An ID from the server is escaped.
-        assert!(unlisted_gateway_warning("o\x1bx", GatewayTier::SharedIp).contains("o\\u{1b}x"));
+        let mut offering = listed_offering(HostMode::CloudRouted);
+        offering.offering_id = "o\x1bx".to_owned();
+        assert!(unlisted_gateway_warning(&offering, GatewayTier::SharedIp).contains("o\\u{1b}x"));
     }
 
     /// A creation from a backup pays for the restore when it is accepted,
@@ -25885,6 +25929,8 @@ mod tests {
                     "create",
                     "--offering",
                     &offering.offering_id,
+                    "--gateway-tier",
+                    "dedicated-ip",
                     "--image",
                     &image,
                     "--ssh-key",
@@ -26380,10 +26426,11 @@ mod tests {
         assert_eq!(
             error,
             format!(
-                "offering {offering_id} is on a cloud host, which needs no gateway.\nTo rent it, leave out --gateway-tier dedicated-gateway.\nTo share the host's address instead: --gateway-tier shared-ip"
+                "offering {offering_id} is on a cloud host, which has no Dedicated gateway.\nTo choose its address, give --gateway-tier:\n  Dedicated IP (--gateway-tier dedicated-ip)  $0.24/TB"
             )
         );
-        let error = create(&key).await.unwrap_err().to_string();
+        let own_address = [&key[..], &["--gateway-tier", "dedicated-ip"]].concat();
+        let error = create(&own_address).await.unwrap_err().to_string();
         assert!(
             error.starts_with(&format!(
                 "offering {offering_id} is on a home host, which a hosted gateway connects.\nTo choose its tier, give --gateway-tier:\n  Dedicated IPv4 (--gateway-tier dedicated-ipv4)        $10.24/TB + $5.00/month\n  Dedicated gateway (--gateway-tier dedicated-gateway)"
@@ -26412,6 +26459,52 @@ mod tests {
                 "POST /api/mut/v1/instances".to_owned(),
             ]
         );
+    }
+
+    /// A creation without `--gateway-tier` asks for the shared IP, of a cloud
+    /// offering and of a home one, also where the offering lists none now, which
+    /// the backend decides; `dedicated-ip` sends no tier.
+    #[tokio::test]
+    async fn a_creation_shares_an_address_unless_told_otherwise() {
+        let directory = tempfile::tempdir().unwrap();
+        let seed = directory.path().join("account.seed");
+        keys::generate_seed(&seed).unwrap();
+        let image = Uuid::now_v7().to_string();
+        let offering_id = "of2_J7hnuv_uO8PmXACeyas4QY";
+        let job_id = Uuid::now_v7();
+        let accepted = json!({"job_id": job_id, "resource_id": Uuid::now_v7(),
+            "status_url": format!("/v1/jobs/{job_id}")});
+        let mut cloud = listed_offering(HostMode::CloudRouted);
+        let mut shared = cloud.network_prices[0].clone();
+        shared.gateway_tier = Some(GatewayTier::SharedIp);
+        let mut home = listed_offering(HostMode::HomeGateway);
+        home.network_prices.push(shared.clone());
+        let unlisted = serde_json::to_string(&cloud).unwrap();
+        cloud.network_prices.push(shared);
+        let cloud = serde_json::to_string(&cloud).unwrap();
+        let home = serde_json::to_string(&home).unwrap();
+        for (offering, extra, compact, tier) in [
+            (&cloud, &[][..], false, Some("shared_ip")),
+            (&cloud, &[], true, Some("shared_ip")),
+            (&home, &[], false, Some("shared_ip")),
+            (&unlisted, &[], false, Some("shared_ip")),
+            (&cloud, &["--gateway-tier", "dedicated-ip"], false, None),
+        ] {
+            let (url, received) =
+                canned_server(vec![(200, offering.clone()), (202, accepted.to_string())]).await;
+            let mut arguments = vec!["instance", "create", "--offering", offering_id];
+            arguments.extend(["--image", &image, "--ssh-key", TEST_PUBLIC_KEY]);
+            arguments.extend(extra);
+            if compact {
+                arguments.push("--compact");
+            }
+            execute(&account_command(&url, &seed, &arguments))
+                .await
+                .unwrap();
+            let received = received.lock().unwrap();
+            let body: Value = serde_json::from_slice(&received[1].1).unwrap();
+            assert_eq!(body["gateway_tier"].as_str(), tier, "{extra:?}");
+        }
     }
 
     /// A reinstall says first that it starts a stopped instance, and goes
@@ -31607,6 +31700,8 @@ mod tests {
             "create",
             "--offering",
             "o",
+            "--gateway-tier",
+            "dedicated-ip",
             "--image",
             &image,
             "--ssh-key",
@@ -31728,6 +31823,8 @@ mod tests {
                 "create",
                 "--offering",
                 "o",
+                "--gateway-tier",
+                "dedicated-ip",
                 "--container",
                 "nginx:1.27",
                 "--env-file",
@@ -32007,7 +32104,14 @@ mod tests {
         .await;
         let create = async |extra: &[&str]| {
             let mut arguments = vec!["--compact", "instance", "create", "--offering", "o"];
-            arguments.extend_from_slice(&["--stock-image", "debian-13", "--env", "TZ=UTC"]);
+            arguments.extend_from_slice(&[
+                "--stock-image",
+                "debian-13",
+                "--env",
+                "TZ=UTC",
+                "--gateway-tier",
+                "dedicated-ip",
+            ]);
             arguments.extend_from_slice(extra);
             execute(&account_command(&url, &seed, &arguments)).await
         };
@@ -32533,7 +32637,7 @@ mod tests {
     #[test]
     fn the_tier_prices_of_a_refusal_are_one_per_line() {
         let offering = listed_offering(HostMode::HomeGateway);
-        let text = network_prices_text(&offering.network_prices, false);
+        let text = network_prices_text(&offering);
         assert!(
             text.lines().all(|line| line.starts_with("  ")) && !text.contains(';'),
             "{text}"
