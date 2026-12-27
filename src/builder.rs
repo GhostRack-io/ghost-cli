@@ -386,9 +386,9 @@ impl BuilderApi {
             (StatusCode::PAYMENT_REQUIRED, _) => {
                 format!("insufficient available balance for the builder reservation ({status})")
             }
-            (StatusCode::CONFLICT, _) => format!(
-                "the idempotency key was reused for a different request or a lease limit was reached ({status})"
-            ),
+            (StatusCode::CONFLICT, _) => {
+                format!("{} ({status})", conflict_message(code.as_deref()))
+            }
             _ => format!("builder API returned {status}"),
         };
         status_error(
@@ -499,6 +499,23 @@ impl BuilderApi {
             .await
             .map_err(reqwest::Error::without_url)
             .context("decode the builder SSH endpoint")
+    }
+}
+
+/// What a builder request's 409 says, by its code.
+fn conflict_message(code: Option<&str>) -> &'static str {
+    match code {
+        Some("idempotency_key_reused") => {
+            "the idempotency key was already used for a different request"
+        }
+        Some("renter_builder_lease_conflict") => {
+            "too many builders are open on this account; stop one or wait for one to end"
+        }
+        Some("renter_builder_daily_limit") => {
+            "this account has started its maximum number of builders for 24 hours"
+        }
+        Some("admission_lost") => "this builder's reservation has ended; start another one",
+        _ => "the builder request conflicts with its current state",
     }
 }
 

@@ -773,6 +773,46 @@ cat > "$XDG_CONFIG_HOME/stdin"; printf out; exit 7"#;
     }
 
     #[tokio::test]
+    async fn a_conflict_says_what_it_is() -> anyhow::Result<()> {
+        for (code, says) in [
+            (
+                "idempotency_key_reused",
+                "the idempotency key was already used for a different request",
+            ),
+            (
+                "renter_builder_lease_conflict",
+                "too many builders are open on this account; stop one or wait for one to end",
+            ),
+            (
+                "renter_builder_daily_limit",
+                "this account has started its maximum number of builders for 24 hours",
+            ),
+            (
+                "admission_lost",
+                "this builder's reservation has ended; start another one",
+            ),
+            (
+                "something_new",
+                "the builder request conflicts with its current state",
+            ),
+        ] {
+            let directory = tempfile::tempdir()?;
+            let config = directory.path();
+            let (url, calls) =
+                backend(move |_, _| Answer::Reply("409 Conflict", json!({ "code": code }))).await?;
+            let child = run_command(config, &url, RAN, &[]).await?.spawn()?;
+            let (output, stderr) = finish(child).await?;
+            assert_eq!(output.status.code(), Some(255), "{stderr}");
+            assert!(
+                stderr.contains(&format!("{says} (409 Conflict)")),
+                "{stderr}"
+            );
+            assert_eq!(lines(&calls), [START]);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn run_asks_again_when_the_starts_answer_is_lost() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let config = directory.path();
