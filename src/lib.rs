@@ -588,12 +588,12 @@ struct OfferingFilters {
     /// public addresses.
     #[arg(long, value_enum)]
     mode: Option<HostMode>,
-    /// Which address the list prices, orders by and offers: `dedicated`
-    /// (an address of the instance's own; the default) or `shared` (a
-    /// slice of a shared address, for instances that need no address of
-    /// their own). An offering without that address is not listed.
-    #[arg(long, value_enum)]
-    ip: Option<IpChoice>,
+    /// Which address the list prices, orders by and offers: `shared` (a
+    /// slice of a shared address, as `ghost instance create` takes unless
+    /// told otherwise) or `dedicated` (an address of the instance's own).
+    /// An offering without that address is not listed.
+    #[arg(long, value_enum, default_value_t = IpChoice::Shared)]
+    ip: IpChoice,
     /// Only the offerings that can be rented as this: `vm`, `container`
     /// (a container instance), or `any`, the default (or, with
     /// `--for-backup`, the backup's kind).
@@ -663,9 +663,8 @@ struct OfferingFilters {
     #[arg(long, value_parser = clap::value_parser!(u16).range(1..=500))]
     limit: Option<u16>,
     /// The next page: the offerings after this one, as a full page names
-    /// it on standard error (its listed price, the base price plus a home
-    /// offering's default gateway's base price or, with `--ip shared`, the
-    /// shared IP's, and its ID, joined by a dot).
+    /// it on standard error (its listed price, the base price plus the
+    /// address's, and its ID, joined by a dot).
     #[arg(long, value_name = "PRICE.OFFERING_ID")]
     after: Option<String>,
 }
@@ -5341,11 +5340,11 @@ impl Summary {
             Command::Catalog {
                 command: None,
                 offerings: filters,
-            } => parsed(output).map(|offerings| Self::offerings(offerings, filters.ip())),
+            } => parsed(output).map(|offerings| Self::offerings(offerings, filters.ip)),
             Command::Catalog {
                 command: Some(CatalogCommand::Offerings(filters)),
                 ..
-            } => parsed(output).map(|offerings| Self::offerings(offerings, filters.ip())),
+            } => parsed(output).map(|offerings| Self::offerings(offerings, filters.ip)),
             Command::Catalog {
                 command: Some(CatalogCommand::Locations(_)),
                 ..
@@ -5808,10 +5807,9 @@ impl Summary {
                             None => memory,
                         },
                         "disk": disk_text(&offering),
-                        // As the website lists it: the base price alone (a
-                        // home offering's with its default gateway's), as
-                        // the price at full CPU still leaves out traffic.
-                        // With `--ip shared` it is the shared IP's.
+                        // As the website lists it: the base price with the
+                        // address's, as the price at full CPU still leaves
+                        // out traffic.
                         "price_per_month": offering.price_for(ip).map(pretty::dollars),
                         // As the website lists it: a home offering's
                         // through its default gateway, with no "from".
@@ -9495,7 +9493,7 @@ async fn execute_account(cli: &Cli, api: &ApiClient, command: &AccountCommand) -
             if status.trial_credit {
                 github_credit_notice(&status);
                 notice(&trial_limit_lines(true));
-                notice("To see what a trial can rent: ghost catalog offerings --ip shared");
+                notice("To see what a trial can rent: ghost catalog offerings");
             } else {
                 notice(&signup_without_credit(&status, &summary.deposit_memo));
             }
@@ -18010,11 +18008,6 @@ impl LocationFilters {
 }
 
 impl OfferingFilters {
-    /// The address the list prices: dedicated unless `--ip shared`.
-    fn ip(&self) -> IpChoice {
-        self.ip.unwrap_or_default()
-    }
-
     /// The smallest root disk an offering may have: what --min-disk asks
     /// for, and what an instance from the --for-backup `backup` needs.
     fn minimum_root_disk_bytes(&self, backup: Option<&BackupView>) -> Option<u64> {
@@ -18031,7 +18024,7 @@ impl OfferingFilters {
         let last = offerings.last().filter(|_| offerings.len() >= limit)?;
         Some(format!(
             "{}.{}",
-            last.price_for(self.ip())
+            last.price_for(self.ip)
                 .unwrap_or_else(|| last.listed_price_microusd_per_month()),
             last.offering_id
         ))
@@ -18080,7 +18073,7 @@ impl OfferingFilters {
         let mut query = url.query_pairs_mut();
         for (name, value) in [
             ("mode", self.mode.map(wire_name)),
-            ("ip", self.ip.map(wire_name)),
+            ("ip", Some(wire_name(self.ip))),
             // Every kind unless one is asked for, or the backup's: the API
             // lists only a VM's offerings where a request names none, as
             // releases of before ask.
@@ -18979,17 +18972,17 @@ mod tests {
                 "--after",
                 "3100000.of2_F95QS_EuMsVz4IG5EulOew",
             ]),
-            "mode=home_gateway&kind=any&location=pl-warsaw&country=PL&continent=EU&provider=gh-examples&minimum_vcpus=4&host_id=0199a1b2-0000-7000-8000-000000000001&lan_mesh=0199a1b2-0000-4000-8000-0000000000aa&minimum_memory_bytes=8589934592&minimum_root_disk_bytes=107374182400&minimum_available=3&limit=50&after=3100000.of2_F95QS_EuMsVz4IG5EulOew"
+            "mode=home_gateway&ip=shared&kind=any&location=pl-warsaw&country=PL&continent=EU&provider=gh-examples&minimum_vcpus=4&host_id=0199a1b2-0000-7000-8000-000000000001&lan_mesh=0199a1b2-0000-4000-8000-0000000000aa&minimum_memory_bytes=8589934592&minimum_root_disk_bytes=107374182400&minimum_available=3&limit=50&after=3100000.of2_F95QS_EuMsVz4IG5EulOew"
         );
         assert_eq!(
             query(&["--minimum-vcpus", "2"]),
-            "kind=any&minimum_vcpus=2",
+            "ip=shared&kind=any&minimum_vcpus=2",
             "the old name still works"
         );
-        // Every kind unless one is asked for.
-        assert_eq!(query(&[]), "kind=any");
-        assert_eq!(query(&["--kind", "vm"]), "kind=vm");
-        assert_eq!(query(&["--kind", "container"]), "kind=container");
+        // Every kind unless one is asked for, at a shared address.
+        assert_eq!(query(&[]), "ip=shared&kind=any");
+        assert_eq!(query(&["--kind", "vm"]), "ip=shared&kind=vm");
+        assert_eq!(query(&["--kind", "container"]), "ip=shared&kind=container");
         assert!(
             Cli::try_parse_from(["ghost", "catalog", "offerings", "--kind", "unknown"]).is_err()
         );
@@ -19005,10 +18998,13 @@ mod tests {
                 "nvme",
                 "--redundant-disks",
             ]),
-            "kind=any&cpu_model=AMD+EPYC+7543&minimum_x86_64_level=3&memory=ecc&disk=nvme&redundant_disks=true"
+            "ip=shared&kind=any&cpu_model=AMD+EPYC+7543&minimum_x86_64_level=3&memory=ecc&disk=nvme&redundant_disks=true"
         );
-        assert_eq!(query(&["--memory", "ddr5"]), "kind=any&memory=ddr5");
-        assert_eq!(query(&["--disk", "raid"]), "kind=any&disk=raid");
+        assert_eq!(
+            query(&["--memory", "ddr5"]),
+            "ip=shared&kind=any&memory=ddr5"
+        );
+        assert_eq!(query(&["--disk", "raid"]), "ip=shared&kind=any&disk=raid");
         for refused in [
             ["--min-x86-64-level", "5"],
             ["--min-x86-64-level", "0"],
@@ -24604,7 +24600,10 @@ mod tests {
         else {
             panic!("not the catalog alone");
         };
-        assert_eq!(offerings.query(None).unwrap(), "kind=any&minimum_vcpus=4");
+        assert_eq!(
+            offerings.query(None).unwrap(),
+            "ip=shared&kind=any&minimum_vcpus=4"
+        );
         assert!(parse(&["catalog", "--min-vcpu", "4", "images"]).is_err());
         let offerings = json!([listed_offering(HostMode::CloudRouted)]);
         assert_eq!(
@@ -24639,7 +24638,7 @@ mod tests {
             json_output.contains("\"available_instances\": 12"),
             "{json_output}"
         );
-        // `--ip shared` prices the shared IP, and a page's cursor is that
+        // The list prices the shared IP by default, and a page's cursor is that
         // price; an offering without it has no price in the list.
         let mut shared = listed_offering(HostMode::CloudRouted);
         shared.network_prices.push(
@@ -24651,9 +24650,9 @@ mod tests {
             .unwrap(),
         );
         let output = json!([shared.clone()]);
-        let dedicated = render_result(&parse(&["catalog"]).unwrap(), &output, Terminal::plain());
-        let sharing = render_result(
-            &parse(&["catalog", "--ip", "shared"]).unwrap(),
+        let sharing = render_result(&parse(&["catalog"]).unwrap(), &output, Terminal::plain());
+        let dedicated = render_result(
+            &parse(&["catalog", "--ip", "dedicated"]).unwrap(),
             &output,
             Terminal::plain(),
         );
@@ -24663,9 +24662,7 @@ mod tests {
             "{sharing}"
         );
         let Command::Catalog { offerings, .. } =
-            parse(&["catalog", "--ip", "shared", "--limit", "1"])
-                .unwrap()
-                .command
+            parse(&["catalog", "--limit", "1"]).unwrap().command
         else {
             panic!("not the catalog alone");
         };
@@ -25020,7 +25017,7 @@ mod tests {
         home.hardware_profiles.clear();
         home.software_raid_levels = vec!["raid1".to_owned()];
         let offerings = json!([home, listed_offering(HostMode::CloudRouted)]);
-        let offering = read(&["catalog", "offerings"], &offerings);
+        let offering = read(&["catalog", "offerings", "--ip", "dedicated"], &offerings);
         let lines = words(&offering);
         assert_eq!(
             lines[0],
@@ -25074,7 +25071,11 @@ mod tests {
                 colors: false,
                 width,
             };
-            render_result(&cli(&["catalog", "offerings"]), &offerings, terminal)
+            render_result(
+                &cli(&["catalog", "offerings", "--ip", "dedicated"]),
+                &offerings,
+                terminal,
+            )
         };
         let table = at(185);
         assert!(table.starts_with("  OFFERING_ID"), "{table}");
@@ -25216,7 +25217,7 @@ mod tests {
         let home = limited(home_offering_with_locations());
         let cloud = limited(listed_offering(HostMode::CloudRouted));
         let listed = render_result(
-            &cli(&["catalog", "offerings"]),
+            &cli(&["catalog", "offerings", "--ip", "dedicated"]),
             &json!([home, cloud]),
             Terminal::plain(),
         );
@@ -28664,8 +28665,8 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "GET /v1/catalog/offerings?mode=home_gateway&kind=any&location=warsaw",
-                "GET /v1/catalog/offerings?mode=home_gateway&kind=any&location=pl-warsaw",
+                "GET /v1/catalog/offerings?mode=home_gateway&ip=shared&kind=any&location=warsaw",
+                "GET /v1/catalog/offerings?mode=home_gateway&ip=shared&kind=any&location=pl-warsaw",
             ]
         );
     }
@@ -30393,7 +30394,7 @@ mod tests {
             .unwrap();
         let filtered = |host: Uuid| {
             format!(
-                "GET /v1/catalog/offerings?kind=vm&host_id={host}&minimum_root_disk_bytes={disk}"
+                "GET /v1/catalog/offerings?ip=shared&kind=vm&host_id={host}&minimum_root_disk_bytes={disk}"
             )
         };
         assert_eq!(
@@ -30463,7 +30464,9 @@ mod tests {
         );
         listed(&["--for-backup", &backup]).await.unwrap();
         let filtered = |kind: &str| {
-            format!("GET /v1/catalog/offerings?kind={kind}&minimum_root_disk_bytes={disk}")
+            format!(
+                "GET /v1/catalog/offerings?ip=shared&kind={kind}&minimum_root_disk_bytes={disk}"
+            )
         };
         assert_eq!(
             request_lines(&received),
@@ -31471,7 +31474,7 @@ mod tests {
         assert_eq!(output, offerings, "--json is the API's list");
         assert_eq!(
             request_lines(&received),
-            ["GET /v1/catalog/offerings?kind=any"]
+            ["GET /v1/catalog/offerings?ip=shared&kind=any"]
         );
         let text = render_result(&cli, &output, Terminal::plain());
         let lines = words(&text);
