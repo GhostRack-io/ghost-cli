@@ -52,20 +52,21 @@ use clap::{Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand, V
 use ghostrack_client_api::{
     account_auth::{SeedMigrationInput, canonical_seed_migration},
     api::{
-        AccountDeposits, AccountHistory, AccountSlaCredits, ActivateAccount, AddIpAddresses,
-        AddPrivateRenter, AddTicketMessage, ApproveHostAgentUpdate, AuthorizeBackupRestore,
-        CancelBackup, CancelHostAgentUpdate, CancelInstanceDelete, ChangeGateway,
-        ChangeHostIpv6Prefix, CheckHostPublicPath, CheckIpAddress, CompleteOperationIntent,
-        CreateBackup, CreateGithubLink, CreateGithubSignup, CreateHostEnrollmentToken,
-        CreateInstance, CreateInstanceSnapshot, CreateIpPool, CreateLoginGrant, CreatePayout,
-        CreateTicket, DeclareHostEmergency, DeleteBackup, DeleteInstance, DeleteInstanceSnapshot,
-        DeleteIpPool, DownloadBackup, EndInstanceRescue, GetAccount, GetAccountBalance,
-        GetActivationTerms, GetBackup, GetBackupPricing, GetBackupSchedule, GetDepositLookup,
-        GetGithubClaim, GetHostAgentUpdate, GetHostNetworkTests, GetHostPricing, GetHostPrivacy,
-        GetHttpProxy, GetIncident, GetInstance, GetInstanceConsoleLog, GetInstanceGatewayTraffic,
-        GetInstanceLogs, GetInstanceMesh, GetInstanceMeshUsage, GetInstanceMovePreview,
-        GetInstanceUsage, GetJob, GetOffering, GetOperationIntent, GetProviderAgents,
-        GetProviderBalance, GetProviderDisplayName, GetProviderHost, GetProviderHostInstanceUsage,
+        AccountDeposits, AccountHistory, AccountSlaCredits, ActivateAccount, AddInstanceIpv6,
+        AddIpAddresses, AddPrivateRenter, AddTicketMessage, ApproveHostAgentUpdate,
+        AuthorizeBackupRestore, CancelBackup, CancelHostAgentUpdate, CancelInstanceDelete,
+        ChangeGateway, ChangeHostIpv6Prefix, CheckHostPublicPath, CheckIpAddress,
+        CompleteOperationIntent, CreateBackup, CreateGithubLink, CreateGithubSignup,
+        CreateHostEnrollmentToken, CreateInstance, CreateInstanceSnapshot, CreateIpPool,
+        CreateLoginGrant, CreatePayout, CreateTicket, DeclareHostEmergency, DeleteBackup,
+        DeleteInstance, DeleteInstanceSnapshot, DeleteIpPool, DownloadBackup, EndInstanceRescue,
+        GetAccount, GetAccountBalance, GetActivationTerms, GetBackup, GetBackupPricing,
+        GetBackupSchedule, GetDepositLookup, GetGithubClaim, GetHostAgentUpdate,
+        GetHostNetworkTests, GetHostPricing, GetHostPrivacy, GetHttpProxy, GetIncident,
+        GetInstance, GetInstanceConsoleLog, GetInstanceGatewayTraffic, GetInstanceLogs,
+        GetInstanceMesh, GetInstanceMeshUsage, GetInstanceMovePreview, GetInstanceUsage, GetJob,
+        GetOffering, GetOperationIntent, GetProviderAgents, GetProviderBalance,
+        GetProviderDisplayName, GetProviderHost, GetProviderHostInstanceUsage,
         GetProviderHostMetrics, GetProviderOutage, GetProviderReliability, GetProviderUptime,
         GetTicket, HandOverIpPool, KeepBackup, ListAuthKeys, ListBackupMeshHosts, ListBackups,
         ListContainerImages, ListHostIpv6Prefixes, ListImages, ListIncidents,
@@ -658,6 +659,9 @@ struct OfferingFilters {
     /// drive's loss (RAID 1, 5, 6, 10, 50, 60 and the like; not RAID 0).
     #[arg(long)]
     redundant_disks: bool,
+    /// Only offerings whose instances get a public IPv6 address.
+    #[arg(long)]
+    ipv6: bool,
     #[command(flatten)]
     placement: OfferingPlacementFilters,
     /// List at most this many offerings, 1 to 500; 500 when left out.
@@ -1954,6 +1958,14 @@ enum InstanceCommand {
     /// --ssh-key-file names others. A container instance is redeployed
     /// instead.
     ResetAccess(ResetAccessArgs),
+    /// Give an instance that has no public IPv6 address one, where its host
+    /// and network offer it.
+    ///
+    /// The guest is configured with the address: a running instance
+    /// restarts, a stopped one stays stopped. It costs nothing, and incoming
+    /// connections reach it as they do over IPv4. `ghost instance get` shows
+    /// the address as `public_ipv6` once the guest is configured with it.
+    AddIpv6(AddIpv6Args),
     /// Boot a VM into the platform's rescue system, with its own disk
     /// attached, for a guest that does not boot or cannot be reached; or
     /// end the rescue with --exit.
@@ -2466,6 +2478,15 @@ struct ReinstallArgs {
     /// Confirm destruction of the current root filesystem.
     #[arg(long)]
     yes: bool,
+    #[command(flatten)]
+    mutation: MutationArgs,
+}
+
+#[derive(Args)]
+struct AddIpv6Args {
+    /// Instance ID or name, from `ghost instance list`.
+    #[arg(value_name = "INSTANCE", value_parser = parse_instance_reference)]
+    instance_id: InstanceReference,
     #[command(flatten)]
     mutation: MutationArgs,
 }
@@ -4715,6 +4736,7 @@ const INSTANCE_GROUPS: [&[&str]; 8] = [
     ],
     &[
         "public_ipv4",
+        "public_ipv6",
         "host_mode",
         "gateway_tier",
         "bandwidth",
@@ -11289,6 +11311,17 @@ async fn execute_instance(
                         ssh_public_keys,
                         firewall: args.firewall,
                     },
+                    &retried_by_id(args.mutation.key(), &args.instance_id, instance_id),
+                )
+                .await?;
+            mutation_result(api, accepted, &args.mutation, show_progress).await
+        }
+        InstanceCommand::AddIpv6(args) => {
+            let instance_id = resolve_instance(api, &args.instance_id, InstanceUse::Change).await?;
+            let accepted: JobAccepted = api
+                .write_retryable(
+                    &AddInstanceIpv6 { instance_id },
+                    &(),
                     &retried_by_id(args.mutation.key(), &args.instance_id, instance_id),
                 )
                 .await?;
@@ -18153,6 +18186,7 @@ impl OfferingFilters {
                 "redundant_disks",
                 self.redundant_disks.then(|| "true".to_owned()),
             ),
+            ("ipv6", self.ipv6.then(|| "true".to_owned())),
             ("limit", self.limit.map(|limit| limit.to_string())),
             ("after", self.after.clone()),
         ] {
@@ -19028,6 +19062,7 @@ mod tests {
         );
         // Every kind unless one is asked for, at a shared address.
         assert_eq!(query(&[]), "ip=shared&kind=any");
+        assert_eq!(query(&["--ipv6"]), "ip=shared&kind=any&ipv6=true");
         assert_eq!(query(&["--kind", "vm"]), "ip=shared&kind=vm");
         assert_eq!(query(&["--kind", "container"]), "ip=shared&kind=container");
         assert!(
@@ -27738,6 +27773,37 @@ mod tests {
         let summary = Summary::instances(vec![rescued, own]);
         assert_eq!(summary.rows[0]["state"], "rescue");
         assert_eq!(summary.rows[1]["state"], "running");
+    }
+
+    /// `instance add-ipv6` posts the empty request, and the capacity
+    /// listing's --ipv6 keeps the offerings with IPv6.
+    #[tokio::test]
+    async fn add_ipv6_posts_and_the_listing_filters_by_ipv6() {
+        let directory = tempfile::tempdir().unwrap();
+        let seed = directory.path().join("account.seed");
+        keys::generate_seed(&seed).unwrap();
+        let (instance_id, job_id) = (Uuid::now_v7(), Uuid::now_v7());
+        let accepted = json!({"job_id": job_id, "resource_id": instance_id,
+            "status_url": format!("/v1/jobs/{job_id}")});
+        let (url, received) = canned_server(vec![(202, accepted.to_string())]).await;
+        let id = instance_id.to_string();
+        let added = execute(&account_command(
+            &url,
+            &seed,
+            &["instance", "add-ipv6", &id],
+        ))
+        .await
+        .unwrap();
+        assert_eq!(added["job_id"], job_id.to_string());
+        assert_eq!(
+            request_lines(&received),
+            [format!("POST /api/mut/v1/instances/{id}/ipv6")]
+        );
+        assert!(
+            INSTANCE_GROUPS
+                .iter()
+                .any(|group| group.contains(&"public_ipv6"))
+        );
     }
 
     /// `instance reset-access` sends the keys given with --ssh-key, and
