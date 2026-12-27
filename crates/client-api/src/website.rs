@@ -2872,6 +2872,10 @@ pub struct OfferingHostStorage {
     /// from older backends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_disk_max_bytes: Option<u64>,
+    /// Whether the host can shrink a copy onto a disk smaller than its
+    /// source's. Absent (false) where not, and from older backends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shrinks_copies: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -4901,6 +4905,10 @@ pub struct InstanceMovePreview {
     /// of before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub balance_reservation_microusd: Option<u64>,
+    /// The disk the guest is shrunk to, when the move's is smaller than its
+    /// own; none when it is not, and from a backend of before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shrinks_disk_to_bytes: Option<u64>,
 }
 
 /// The query of `GetInstanceMovePreview`: the backend ignores a parameter
@@ -5780,6 +5788,11 @@ pub struct InstanceView {
     /// it. Absent before the first measuring, and from older backends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_used_bytes: Option<u64>,
+    /// The smallest disk a clone or a move of the instance can have, where
+    /// its host can shrink the copy: what its data and its image need. None
+    /// where a copy needs the instance's own disk, and from older backends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_minimum_disk_bytes: Option<u64>,
     /// What the instance's snapshots hold on its host beyond its disk's own
     /// data, measured with [`Self::disk_used_bytes`]; they may hold more
     /// than the reserve while the guest has not written its disk.
@@ -6941,6 +6954,12 @@ pub struct JobAccepted {
     /// stop's. Absent for every other answer, and from older backends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delete_at: Option<DateTime<Utc>>,
+    /// The disk a new instance's guest gets, when it is smaller than the one
+    /// it is copied from (`CreateInstance` from an instance or a backup, and
+    /// `MoveInstance`): the copy is shrunk to it. Absent for every other
+    /// answer, and from older backends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shrinks_disk_to_bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -10000,10 +10019,16 @@ pub struct BackupView {
     /// The location of a local backup's host. Absent for a hosted backup.
     #[serde(default)]
     pub location: Option<String>,
-    /// The backed-up root disk's size: the smallest root a restore or a new
-    /// instance from this backup needs.
+    /// The backed-up root disk's size: the smallest root a restore into an
+    /// existing instance needs, and a new instance from this backup unless
+    /// [`Self::copy_minimum_disk_bytes`] names less.
     #[serde(default)]
     pub disk_bytes: Option<u64>,
+    /// The smallest disk a new instance from this backup can have, where
+    /// its host can shrink the copy: what its data and its image need. None
+    /// where it needs [`Self::disk_bytes`], and from older backends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_minimum_disk_bytes: Option<u64>,
     /// The firmware the backed-up system boots with.
     #[serde(default)]
     pub firmware: Option<GuestFirmware>,

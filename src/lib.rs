@@ -683,10 +683,10 @@ struct OfferingPlacementFilters {
     /// clone or a backup's copy.
     #[arg(long, value_name = "HOST_ID")]
     host: Option<Uuid>,
-    /// Only offerings that can create an instance from this backup: a root
-    /// at least as large as the backup's disk, the backup's kind (VM or
-    /// container) and, for a local backup, its host, or the host --host
-    /// names of its LAN mesh, where it is copied (`ghost backup
+    /// Only offerings that can create an instance from this backup: of the
+    /// backup's kind (VM or container), with a root as large as the
+    /// backup's disk, or as what a host can shrink it to, and, for a local
+    /// backup, on its host or one it can be copied to (`ghost backup
     /// mesh-hosts`).
     #[arg(long, value_name = "BACKUP_ID")]
     for_backup: Option<Uuid>,
@@ -9987,6 +9987,7 @@ async fn approve_browser_operation(
             resource_id: job.resource_id,
             status_url: format!("/v1/jobs/{job_id}"),
             delete_at: None,
+            shrinks_disk_to_bytes: None,
         };
         let restore = match &intent.operation {
             BrowserOperation::RestoreBackup {
@@ -11134,6 +11135,9 @@ async fn execute_instance(
                     .await?,
                 show_progress,
             );
+            if show_progress && let Some(bytes) = accepted.shrinks_disk_to_bytes {
+                notice(&disk_shrinks_line(bytes));
+            }
             // A cached name that stood for another instance now is this
             // one's too.
             #[cfg(unix)]
@@ -14663,7 +14667,7 @@ async fn quote_offering(
             if let Some(kind) = kind {
                 check_kind(&offering, kind)?;
             }
-            check_rental(&offering, gateway_tier, backup)?;
+            check_rental(&offering, gateway_tier)?;
             if print
                 && let Some(tier) = gateway_tier.filter(|tier| {
                     !offering
@@ -14784,13 +14788,9 @@ fn tier_choices(offering: &OfferingView) -> String {
 /// invalid request: a home offering without a gateway tier, a cloud
 /// offering with one but the shared IP, or without it where the offering
 /// lists the shared IP alone (its hosts have no address of the VM's own
-/// left), or a root disk smaller than the disk of the `backup` it would be
-/// created from.
-fn check_rental(
-    offering: &OfferingView,
-    gateway_tier: Option<GatewayTier>,
-    backup: Option<&BackupView>,
-) -> Result<()> {
+/// left). Whether its root disk takes a backup or a clone is the
+/// backend's to say: a host can shrink the copy (item 299).
+fn check_rental(offering: &OfferingView, gateway_tier: Option<GatewayTier>) -> Result<()> {
     let id = escape_control(&offering.offering_id);
     match (offering.host_mode, gateway_tier) {
         (HostMode::HomeGateway, None) => refuse!(
@@ -14821,19 +14821,6 @@ fn check_rental(
             )
         }
         _ => {}
-    }
-    if let Some(backup) = backup
-        && let Some(disk_bytes) = backup.disk_bytes
-        && offering.root_disk_bytes < disk_bytes
-    {
-        refuse!(
-            "invalid_request",
-            "offering {id} has a {} root disk, smaller than the {} disk of backup {}; find an offering that can take it with `ghost catalog offerings --for-backup {}`",
-            pretty::binary_size(offering.root_disk_bytes),
-            pretty::binary_size(disk_bytes),
-            backup.backup_id,
-            backup.backup_id
-        );
     }
     Ok(())
 }
@@ -15368,10 +15355,19 @@ fn move_quote(
     if let Some(line) = move_snapshot_space(instance, preview, named) {
         lines.push(format!("  {line}"));
     }
+    if let Some(bytes) = preview.shrinks_disk_to_bytes {
+        lines.push(format!("  {}", disk_shrinks_line(bytes)));
+    }
     if !keeps_identity {
         lines.push(format!("  {MOVE_NEW_IDENTITY}"));
     }
     lines
+}
+
+/// What a copy onto a smaller disk (item 299) shrinks the disk to, as the
+/// website says it.
+fn disk_shrinks_line(bytes: u64) -> String {
+    format!("Disk shrinks to {}.", pretty::binary_size(bytes))
 }
 
 /// The snapshot space the moved instance gets, as the preview read it
@@ -18088,15 +18084,6 @@ impl LocationFilters {
 }
 
 impl OfferingFilters {
-    /// The smallest root disk an offering may have: what --min-disk asks
-    /// for, and what an instance from the --for-backup `backup` needs.
-    fn minimum_root_disk_bytes(&self, backup: Option<&BackupView>) -> Option<u64> {
-        self.min_disk
-            .into_iter()
-            .chain(backup.and_then(|backup| backup.disk_bytes))
-            .max()
-    }
-
     /// Where the next page starts, when `offerings` fill this one: after
     /// its last offering, by listed price and ID, the catalog's order.
     fn next_page(&self, offerings: &[OfferingView]) -> Option<String> {
@@ -18111,14 +18098,11 @@ impl OfferingFilters {
     }
 
     /// The filters as the catalog's query string. `backup` is the one
-    /// --for-backup names: an instance created from it needs a root as large
-    /// as its disk and, for a local backup, runs on the backup's host, or on
-    /// the host --host names of its LAN mesh, where it is copied (item
-    /// 295a). The backend still checks the backup's architecture, which
-    /// offerings do not show, and that the host is of the mesh.
+    /// --for-backup names: the backend keeps to the hosts that can take it
+    /// and to the disks it can have there (`restore_of`, item 299). It
+    /// still checks the backup's architecture at the creation, which
+    /// offerings do not show.
     fn query(&self, backup: Option<&BackupView>) -> Result<String> {
-        let backup_host = backup.and_then(|backup| backup.host_id);
-        let host = self.placement.host.or(backup_host);
         // An instance from a backup is of the backup's kind: only the
         // offerings that take that kind.
         let backup_kind = match backup.map(|backup| backup.kind) {
@@ -18163,7 +18147,11 @@ impl OfferingFilters {
             ("continent", self.continent.clone()),
             ("provider", self.provider.as_ref().map(ToString::to_string)),
             ("minimum_vcpus", self.min_vcpu.map(|n| n.to_string())),
-            ("host_id", host.map(|host| host.to_string())),
+            ("host_id", self.placement.host.map(|host| host.to_string())),
+            (
+                "restore_of",
+                backup.map(|backup| backup.backup_id.to_string()),
+            ),
             ("lan_mesh", self.lan_mesh.map(|mesh| mesh.to_string())),
             (
                 "minimum_memory_bytes",
@@ -18171,8 +18159,7 @@ impl OfferingFilters {
             ),
             (
                 "minimum_root_disk_bytes",
-                self.minimum_root_disk_bytes(backup)
-                    .map(|bytes| bytes.to_string()),
+                self.min_disk.map(|bytes| bytes.to_string()),
             ),
             ("minimum_available", self.available.map(|n| n.to_string())),
             ("cpu_model", self.cpu_model.clone()),
@@ -19333,7 +19320,7 @@ mod tests {
     #[test]
     fn a_multi_line_error_prints_its_lines_and_still_escapes_the_rest() {
         let home = listed_offering(HostMode::HomeGateway);
-        let error = check_rental(&home, None, None).unwrap_err();
+        let error = check_rental(&home, None).unwrap_err();
         assert_eq!(
             render_error(&error, Terminal::plain()),
             concat!(
@@ -22416,7 +22403,7 @@ mod tests {
     #[tokio::test]
     async fn local_refusals_carry_the_backends_codes() {
         let code = |error: anyhow::Error| error_output(&error)["error"]["code"].clone();
-        let mut backup: BackupView = serde_json::from_value(backup_json(
+        let backup: BackupView = serde_json::from_value(backup_json(
             Uuid::now_v7(),
             Uuid::now_v7(),
             "local",
@@ -22427,8 +22414,6 @@ mod tests {
             code(ensure_backup_available(&backup, "restored").unwrap_err()),
             "backup_not_available"
         );
-        backup.status = ghostrack_client_api::website::BackupState::Available;
-        backup.disk_bytes = Some(96 << 30);
         let (home, cloud) = (
             listed_offering(HostMode::HomeGateway),
             listed_offering(HostMode::CloudRouted),
@@ -22443,9 +22428,8 @@ mod tests {
         };
         let id = Uuid::nil().to_string();
         for refused in [
-            check_rental(&home, None, None).unwrap_err(),
-            check_rental(&cloud, Some(GatewayTier::SharedBandwidth), None).unwrap_err(),
-            check_rental(&cloud, None, Some(&backup)).unwrap_err(),
+            check_rental(&home, None).unwrap_err(),
+            check_rental(&cloud, Some(GatewayTier::SharedBandwidth)).unwrap_err(),
             load_ssh_keys(&["not a key".to_owned()], &[]).unwrap_err(),
             load_ssh_keys(&[private_key], &[]).unwrap_err(),
             load_ssh_keys(&too_many, &[]).unwrap_err(),
@@ -22510,6 +22494,7 @@ mod tests {
                 resource_id: Uuid::nil(),
                 status_url: String::new(),
                 delete_at: None,
+                shrinks_disk_to_bytes: None,
             },
             server_date,
             elapsed,
@@ -22591,6 +22576,7 @@ mod tests {
         let seed = seed.to_str().unwrap().to_owned();
         let instance_id = Uuid::now_v7();
         let instance = InstanceView {
+            copy_minimum_disk_bytes: None,
             host_uplink_mbit: None,
             gateway_bandwidth: None,
             cloud_bandwidth: None,
@@ -22732,6 +22718,7 @@ mod tests {
             resource_id: instance_id,
             status_url: format!("/v1/jobs/{job_id}"),
             delete_at: None,
+            shrinks_disk_to_bytes: None,
         };
         let (second_url, second_requests) =
             canned_server(vec![(202, serde_json::to_string(&accepted).unwrap())]).await;
@@ -22776,6 +22763,7 @@ mod tests {
         };
         let backup = |destination| {
             serde_json::to_string(&BackupView {
+                copy_minimum_disk_bytes: None,
                 restore_key_rewrap_required: false,
                 backup_id,
                 instance_id: Uuid::now_v7(),
@@ -23182,6 +23170,7 @@ mod tests {
             resource_id: instance_id,
             status_url: format!("/v1/jobs/{job_id}"),
             delete_at: None,
+            shrinks_disk_to_bytes: None,
         })
         .unwrap();
         let (approved, received, heads) = approve(
@@ -23481,6 +23470,7 @@ mod tests {
             "offer_expires_at": Utc::now() + chrono::Duration::minutes(10),
         }});
         let backup = serde_json::to_string(&BackupView {
+            copy_minimum_disk_bytes: None,
             restore_key_rewrap_required,
             backup_id,
             instance_id: source_instance_id,
@@ -25742,22 +25732,20 @@ mod tests {
                 "  Held       $7.00  while the instance exists"
             )
         );
-        assert!(check_rental(&addressed, Some(GatewayTier::SharedIp), None).is_ok());
-        assert!(check_rental(&addressed, None, None).is_ok());
+        assert!(check_rental(&addressed, Some(GatewayTier::SharedIp)).is_ok());
+        assert!(check_rental(&addressed, None).is_ok());
         // Where its hosts have no address of the VM's own left, it lists the
         // shared IP alone, which a rental must ask for.
         let mut shared_only = addressed.clone();
         shared_only.network_prices.remove(0);
-        let refused = check_rental(&shared_only, None, None)
-            .unwrap_err()
-            .to_string();
+        let refused = check_rental(&shared_only, None).unwrap_err().to_string();
         assert!(
             refused.contains(
                 "To rent it, give --gateway-tier shared-ip:\n  Shared IPv4 (--gateway-tier shared-ip)  $0.24/TB, included"
             ),
             "{refused}"
         );
-        assert!(check_rental(&shared_only, Some(GatewayTier::SharedIp), None).is_ok());
+        assert!(check_rental(&shared_only, Some(GatewayTier::SharedIp)).is_ok());
         let rows = network_option_rows(&network_options(&addressed), true);
         let pretty::Section::Rows(_, rows) = rows else {
             panic!("the options are rows");
@@ -26622,10 +26610,10 @@ mod tests {
         assert_eq!(table.rows[0]["redundant"], "yes");
     }
 
-    /// A gateway tier a listed offering cannot take, or a backup larger
-    /// than its root disk, is refused before its charges are printed and
-    /// before anything is rented; a tier it does not list now is only
-    /// warned about.
+    /// A gateway tier a listed offering cannot take is refused before its
+    /// charges are printed and before anything is rented; a tier it does
+    /// not list now is only warned about, and a backup larger than its
+    /// root disk is sent.
     #[tokio::test]
     async fn rental_mistakes_are_refused_before_the_charges() {
         let directory = tempfile::tempdir().unwrap();
@@ -26650,6 +26638,12 @@ mod tests {
             (
                 200,
                 serde_json::to_string(&listed_offering(HostMode::CloudRouted)).unwrap(),
+            ),
+            (
+                409,
+                json!({"code": "copy_data_does_not_fit",
+                    "message": "It needs a disk of 60 GiB or more, and this offering has 48 GiB."})
+                .to_string(),
             ),
             (200, serde_json::to_string(&shared_only).unwrap()),
             (202, accepted.to_string()),
@@ -26677,13 +26671,15 @@ mod tests {
             )),
             "{error}"
         );
+        // Whether a backup larger than its root disk fits is the backend's
+        // to say (item 299).
         let backup_text = backup_id.to_string();
         let error = create(&["--backup", &backup_text]).await.unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            format!(
-                "offering {offering_id} has a 48 GiB root disk, smaller than the 96 GiB disk of backup {backup_id}; find an offering that can take it with `ghost catalog offerings --for-backup {backup_id}`"
-            )
+        assert!(
+            error
+                .to_string()
+                .contains("It needs a disk of 60 GiB or more, and this offering has 48 GiB."),
+            "{error}"
         );
         let created = create(&tiered).await.unwrap();
         assert_eq!(created["job_id"], job_id.to_string());
@@ -26695,6 +26691,7 @@ mod tests {
                 offering.clone(),
                 format!("GET /v1/backups/{backup_id}"),
                 offering.clone(),
+                "POST /api/mut/v1/instances".to_owned(),
                 offering,
                 "POST /api/mut/v1/instances".to_owned(),
             ]
@@ -30650,8 +30647,8 @@ mod tests {
             execute(&account_command(&url, &seed, &line)).await
         };
         let backup = backup_id.to_string();
-        // The server filters before it caps the list, so ghost asks it for
-        // a local backup's host and every backup's disk size.
+        // The server filters before it caps the list, so ghost names it the
+        // backup, whose hosts and disks it knows.
         let listed_offerings = listed(&["--for-backup", &backup]).await.unwrap();
         assert_eq!(listed_offerings.as_array().unwrap().len(), 1);
         listed(&["--for-backup", &backup, "--host", &other.to_string()])
@@ -30667,14 +30664,16 @@ mod tests {
             .unwrap();
         let filtered = |host: Uuid| {
             format!(
-                "GET /v1/catalog/offerings?ip=shared&kind=vm&host_id={host}&minimum_root_disk_bytes={disk}"
+                "GET /v1/catalog/offerings?ip=shared&kind=vm&host_id={host}&restore_of={backup_id}"
             )
         };
+        let of_backup =
+            format!("GET /v1/catalog/offerings?ip=shared&kind=vm&restore_of={backup_id}");
         assert_eq!(
             request_lines(&received),
             [
                 format!("GET /v1/backups/{backup_id}"),
-                filtered(home),
+                of_backup,
                 format!("GET /v1/backups/{backup_id}"),
                 filtered(other),
                 format!("GET /v1/backups/{backup_id}"),
@@ -30737,9 +30736,7 @@ mod tests {
         );
         listed(&["--for-backup", &backup]).await.unwrap();
         let filtered = |kind: &str| {
-            format!(
-                "GET /v1/catalog/offerings?ip=shared&kind={kind}&minimum_root_disk_bytes={disk}"
-            )
+            format!("GET /v1/catalog/offerings?ip=shared&kind={kind}&restore_of={backup_id}")
         };
         assert_eq!(
             request_lines(&received),
@@ -33074,6 +33071,32 @@ mod tests {
                 "gateway_base_microusd_per_month": 500_000}});
         }
         serde_json::from_value(view).unwrap()
+    }
+
+    #[test]
+    fn a_copy_onto_a_smaller_disk_says_what_it_shrinks_to() {
+        assert_eq!(disk_shrinks_line(76 << 30), "Disk shrinks to 76 GiB.");
+        let preview: InstanceMovePreview = serde_json::from_value(json!({
+            "keeps_guest_identity": true, "snapshots_supported": true,
+            "shrinks_disk_to_bytes": 38_u64 << 30}))
+        .unwrap();
+        let quote = |preview: &InstanceMovePreview| {
+            move_quote(
+                &quoted_instance(false),
+                &listed_offering(HostMode::HomeGateway),
+                preview,
+                false,
+                None,
+                false,
+            )
+            .join("\n")
+        };
+        assert!(quote(&preview).contains("\n  Disk shrinks to 38 GiB."));
+        let whole = InstanceMovePreview {
+            shrinks_disk_to_bytes: None,
+            ..preview
+        };
+        assert!(!quote(&whole).contains("shrinks"));
     }
 
     /// A move's quote names the snapshot space the instance gets.

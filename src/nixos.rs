@@ -981,6 +981,7 @@ mod tests {
             resource_id: resource,
             status_url: String::new(),
             delete_at: None,
+            shrinks_disk_to_bytes: None,
         };
         let (url, _) = canned_server(vec![
             (202, serde_json::to_string(&accepted).unwrap()),
