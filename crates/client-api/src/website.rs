@@ -3596,6 +3596,75 @@ impl OfferingView {
         }
     }
 
+    /// Where a shared IP of a home offering is placed without a choice: the
+    /// closest location with a free slice whose path crosses no bottleneck.
+    /// None where the tier is not sold, or no listed location is such a one
+    /// (the backend places it then, at the tier's price).
+    #[must_use]
+    pub fn shared_ip_default_location(&self) -> Option<&GatewayLocationView> {
+        self.shared_ip_price()?;
+        self.gateway_locations
+            .iter()
+            .find(|place| !place.shared_ip_full && !place.bottleneck)
+    }
+
+    /// The host's own traffic rate per TB under a shared IP, which a
+    /// gateway's rate is added to: the shared IP's combined rate less the
+    /// gateway's rate at [`Self::shared_ip_default_location`]. None without
+    /// such a location or its prices, or where the two do not fit together.
+    #[must_use]
+    pub fn shared_ip_provider_traffic_microusd_per_tib(&self) -> Option<u64> {
+        let place = self
+            .shared_ip_default_location()
+            .filter(|place| place.has_shared_ip_prices())?;
+        self.shared_ip_price()?
+            .combined_microusd_per_tib
+            .checked_sub(place.shared_ip_network_microusd_per_tib)
+    }
+
+    /// The shared IP prices with room at [`Self::shared_ip_default_location`]
+    /// besides the one taken there without a choice, in the location's order.
+    /// None where the offering's shared IP price is not that location's, so
+    /// that the host's own rate is not known.
+    pub fn shared_ip_options(&self) -> impl Iterator<Item = SharedIpOption<'_>> {
+        let place = self.shared_ip_default_location().filter(|place| {
+            self.shared_ip_price().is_some_and(|price| {
+                price.gateway_base_charge_microusd_per_month
+                    == place.shared_ip_base_charge_microusd_per_month
+            })
+        });
+        place
+            .zip(self.shared_ip_provider_traffic_microusd_per_tib())
+            .into_iter()
+            .flat_map(move |(place, provider)| {
+                place
+                    .gateway_options
+                    .iter()
+                    .filter(|option| {
+                        option.tier == GatewayTier::SharedIp
+                            && option.room
+                            && (
+                                option.base_microusd_per_month,
+                                option.traffic_microusd_per_tib,
+                            ) != (
+                                place.shared_ip_base_charge_microusd_per_month,
+                                place.shared_ip_network_microusd_per_tib,
+                            )
+                    })
+                    .filter_map(move |option| {
+                        Some(SharedIpOption {
+                            location: &place.location,
+                            option,
+                            full_price_microusd_per_month: self
+                                .full_utilization_price_microusd_per_month
+                                .checked_add(option.base_microusd_per_month)?,
+                            combined_microusd_per_tib: provider
+                                .checked_add(option.traffic_microusd_per_tib)?,
+                        })
+                    })
+            })
+    }
+
     /// The traffic price per TB a list shows: a cloud offering's own
     /// (its price without a gateway tier, else its first), a home
     /// offering's through the gateway it takes without a choice
@@ -3621,6 +3690,19 @@ impl OfferingView {
             crate::hypervisor::HostMode::Unknown => None,
         }
     }
+}
+
+/// A shared IP price of a home offering that is taken only when chosen
+/// ([`OfferingView::shared_ip_options`]).
+#[derive(Clone, Copy, Debug)]
+pub struct SharedIpOption<'a> {
+    /// The location's code, which a request names beside the option.
+    pub location: &'a str,
+    pub option: &'a GatewayPriceOption,
+    /// The offering's monthly price at full CPU with the option's base.
+    pub full_price_microusd_per_month: u64,
+    /// The option's traffic rate per TB with the host's own.
+    pub combined_microusd_per_tib: u64,
 }
 
 /// The gateway a new instance of a home offering takes without a choice
@@ -3916,6 +3998,18 @@ const fn shared_bandwidth_offered_default() -> bool {
 }
 
 impl GatewayLocationView {
+    /// Whether the location says what a shared IP costs there: an older
+    /// backend sends none (0, and not full).
+    #[must_use]
+    pub fn has_shared_ip_prices(&self) -> bool {
+        self.gateway_options
+            .iter()
+            .any(|option| option.tier == GatewayTier::SharedIp)
+            || self.shared_ip_base_charge_microusd_per_month > 0
+            || self.shared_ip_network_microusd_per_tib > 0
+            || self.shared_ip_full
+    }
+
     /// Dedicated IPv4 can be placed here now: offered and not full.
     #[must_use]
     pub const fn shared_bandwidth_room(&self) -> bool {
@@ -11425,9 +11519,9 @@ pub struct ImageRefreshRunRecordedView {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_SSH_PUBLIC_KEY_BYTES, RecordImageRefreshRunRequest, TRAFFIC_PRICE_UNIT_BYTES,
-        image_ssh_public_key_type, refused_ssh_public_key_type, ssh_key_sha256,
-        ssh_public_key_fingerprint, traffic_bytes_parts, traffic_charge,
+        MAX_SSH_PUBLIC_KEY_BYTES, OfferingView, RecordImageRefreshRunRequest,
+        TRAFFIC_PRICE_UNIT_BYTES, image_ssh_public_key_type, refused_ssh_public_key_type,
+        ssh_key_sha256, ssh_public_key_fingerprint, traffic_bytes_parts, traffic_charge,
         valid_guest_ssh_public_key, valid_ssh_public_key,
     };
 
@@ -11490,6 +11584,131 @@ mod tests {
             &[b"ssh-ed25519"],
             &[]
         )));
+    }
+
+    /// A home offering whose shared IP costs `base` a month and `combined`
+    /// per TB, at `locations`.
+    fn home_offering(base: u64, combined: u64, locations: &serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "offering_id": "of2_home", "provider_id": "0193a000-0000-7000-8000-000000000001",
+            "provider_name": "Example", "host_mode": "home_gateway",
+            "location": "gb-london", "location_name": "London", "country_code": "GB",
+            "continent_code": "EU", "measured_latency_ms": null,
+            "cpu_model": "AMD Ryzen 9 7950X", "cpu_tier": "shared_1x", "vcpu_count": 8,
+            "memory_bytes": 16_u64 << 30, "root_disk_bytes": 100_u64 << 30,
+            "root_storage_backend": "lvm_thin", "software_raid_levels": [],
+            "storage_devices": [], "kinds": ["vm"],
+            "base_price_microusd_per_month": 5_000_000,
+            "full_utilization_price_microusd_per_month": 10_000_000,
+            "network_prices": [{
+                "gateway_tier": "shared_ip", "gateway_base_charge_microusd_per_month": base,
+                "combined_microusd_per_tib": combined,
+            }],
+            "gateway_locations": locations,
+            "sla_target_basis_points": 9_900, "sla_credit_multiplier": 1,
+            "available_hosts": 1, "available_instances": 1,
+        })
+    }
+
+    fn gateway_option(tier: &str, base: u64, traffic: u64, room: bool) -> serde_json::Value {
+        serde_json::json!({
+            "tier": tier, "base_microusd_per_month": base,
+            "traffic_microusd_per_tib": traffic, "room": room, "base_bandwidth_mbit": 1_000,
+        })
+    }
+
+    /// A location whose default shared IP costs `base` and `traffic`.
+    fn gateway_location(
+        code: &str,
+        base: u64,
+        traffic: u64,
+        options: &[serde_json::Value],
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "location": code, "location_name": code, "country_code": "GB", "distance_km": 0,
+            "bottleneck": false, "preselected": true,
+            "shared_ip_base_charge_microusd_per_month": base,
+            "shared_ip_network_microusd_per_tib": traffic, "gateway_options": options,
+        })
+    }
+
+    /// Each option's location, base, full monthly price and combined rate.
+    fn shared_ip_options(offering: serde_json::Value) -> Vec<(String, u64, u64, u64)> {
+        let offering: OfferingView = serde_json::from_value(offering).unwrap();
+        offering
+            .shared_ip_options()
+            .map(|choice| {
+                (
+                    choice.location.to_owned(),
+                    choice.option.base_microusd_per_month,
+                    choice.full_price_microusd_per_month,
+                    choice.combined_microusd_per_tib,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn shared_ip_options_are_the_default_locations_other_prices() {
+        let london = |room| {
+            gateway_location(
+                "gb-london",
+                200_000,
+                3_000_000,
+                &[
+                    gateway_option("shared_bandwidth", 800_000, 1_000_000, true),
+                    gateway_option("shared_ip", 200_000, 3_000_000, true),
+                    gateway_option("shared_ip", 500_000, 2_000_000, room),
+                ],
+            )
+        };
+        let paris = gateway_location(
+            "fr-paris",
+            200_000,
+            1_000_000,
+            &[gateway_option("shared_ip", 300_000, 500_000, true)],
+        );
+        let both = serde_json::json!([london(true), paris]);
+        assert_eq!(
+            shared_ip_options(home_offering(200_000, 3_000_000, &both)),
+            [("gb-london".to_owned(), 500_000, 10_500_000, 2_000_000)]
+        );
+        // The host's own $0.50 per TB stays in the option's rate.
+        assert_eq!(
+            shared_ip_options(home_offering(200_000, 3_500_000, &both)),
+            [("gb-london".to_owned(), 500_000, 10_500_000, 2_500_000)]
+        );
+        let bangkok = serde_json::json!([gateway_location(
+            "sg-singapore",
+            200_000,
+            9_000_000,
+            &[
+                gateway_option("shared_ip", 200_000, 9_000_000, true),
+                gateway_option("shared_ip", 500_000, 2_000_000, true),
+            ],
+        )]);
+        assert_eq!(
+            shared_ip_options(home_offering(200_000, 9_000_000, &bangkok)),
+            [("sg-singapore".to_owned(), 500_000, 10_500_000, 2_000_000)]
+        );
+
+        // An option without room; an offering's price of another location,
+        // by its base or with a rate below the gateway's own.
+        let full = serde_json::json!([london(false)]);
+        assert!(shared_ip_options(home_offering(200_000, 3_000_000, &full)).is_empty());
+        assert!(shared_ip_options(home_offering(100_000, 3_000_000, &both)).is_empty());
+        assert!(shared_ip_options(home_offering(200_000, 2_999_999, &both)).is_empty());
+        // A location that is full or behind a bottleneck is not the default.
+        for flag in ["shared_ip_full", "bottleneck"] {
+            let mut place = london(true);
+            place[flag] = true.into();
+            let only = serde_json::json!([place]);
+            assert!(shared_ip_options(home_offering(200_000, 3_000_000, &only)).is_empty());
+        }
+        // A cloud offering has no gateway location.
+        let mut cloud = home_offering(0, 1_000_000, &serde_json::json!([]));
+        cloud["host_mode"] = "cloud_routed".into();
+        assert!(shared_ip_options(cloud).is_empty());
     }
 
     #[test]
