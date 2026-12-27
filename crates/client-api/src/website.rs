@@ -7674,7 +7674,7 @@ pub struct ProviderHostView {
     /// projected as a renter's monthly spending is
     /// ([`InstanceProjectionView`]): each current rental's base and address
     /// at their earnings now ([`RentalEarningsView`]), and its CPU above the
-    /// base, a cloud host's traffic and its LAN mesh traffic averaged over
+    /// base, a cloud host's traffic and the mesh traffic it earns averaged over
     /// the past 30 days. Absent from a backend of before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rentals_earnings_microusd_per_month: Option<u64>,
