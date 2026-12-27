@@ -23208,6 +23208,9 @@ mod tests {
     #[tokio::test]
     async fn an_instance_action_s_screen_shows_the_saved_keys_its_system_takes() {
         const TYPE: &str = "ssh-mldsa44-ed25519";
+        let directory = tempfile::tempdir().unwrap();
+        let seed = directory.path().join("account.seed");
+        keys::generate_seed(&seed).unwrap();
         let id = Uuid::now_v7();
         let instance_id = Uuid::now_v7();
         let image_id = Uuid::now_v7();
@@ -23241,9 +23244,7 @@ mod tests {
             .collect();
             let (url, _, _) = canned_server_recording_heads(responses).await;
             let intent = id.to_string();
-            let cli =
-                Cli::try_parse_from(["ghost", "--api-url", &url, "account", "approve", &intent])
-                    .unwrap();
+            let cli = account_command(&url, &seed, &["account", "approve", &intent]);
             let shown = execute(&cli).await.unwrap();
             shown["review"]
                 .as_array()
