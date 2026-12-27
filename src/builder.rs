@@ -32,6 +32,7 @@ use crate::{
     },
     keys::AuthenticationIdentity,
     placement::{LeaseFilterArgs, parse_time_limit},
+    pretty::dollars,
 };
 
 mod run;
@@ -39,6 +40,7 @@ pub use run::run_builder_run;
 
 pub(crate) const BUILD_KEY_ENV: &str = "GHOST_BUILD_KEY";
 const LEASES: &str = "v1/builders/leases";
+const TIERS: &str = "v1/builders/tiers";
 const DIRECT_LEASES: &str = "api/mut/v1/builders/direct-leases";
 const MUTATE_LEASES: &str = "api/mut/v1/builders/leases";
 const VM_IMAGE: &str = "ghostrack-renter-builder";
@@ -56,6 +58,14 @@ pub(crate) enum BuilderCommand {
     /// to standard error, and its own failures exit 255. Standard input goes
     /// to the command.
     Run(run::RunArgs),
+    /// What each builder size costs and reserves now.
+    ///
+    /// Reserved is what a start holds of your balance for a time limit of
+    /// 12 hours. A shorter one can reserve less.
+    Tiers {
+        #[command(flatten)]
+        filter: LeaseFilterArgs,
+    },
     /// List leases for your account key or selected Build key.
     List {
         /// Maximum leases to return.
@@ -248,6 +258,69 @@ impl BuilderCredential {
 struct ErrorFields {
     code: Option<String>,
     request_id: Option<String>,
+    /// The numbers of a refusal for money.
+    reservation_microusd: Option<u64>,
+    missing_microusd: Option<u64>,
+    protected_microusd: Option<u64>,
+}
+
+/// What a refused start asked for, as its refusal names it.
+#[derive(Clone, Copy)]
+struct Asked {
+    tier: Tier,
+    /// Whether it named providers or locations.
+    filtered: bool,
+}
+
+impl Asked {
+    fn of(args: &LeaseArgs) -> Self {
+        Self {
+            tier: args.tier,
+            filtered: !(args.filter.providers.is_empty() && args.filter.locations.is_empty()),
+        }
+    }
+
+    /// What the start reserves and what is missing, when the refusal says.
+    fn funds(self, fields: &ErrorFields) -> Option<String> {
+        let (reservation, missing) = (fields.reservation_microusd?, fields.missing_microusd?);
+        let protected = fields
+            .protected_microusd
+            .filter(|&protected| protected > 0)
+            .map(|protected| format!(", {} of which is protected", cents(protected)))
+            .unwrap_or_default();
+        Some(format!(
+            "A {} builder reserves {}. Add {} to your balance{protected}",
+            self.tier.key(),
+            cents(reservation),
+            cents(missing)
+        ))
+    }
+}
+
+/// Micro-dollars in whole cents, rounded up: a deposit of it is enough.
+fn cents(microusd: u64) -> String {
+    let cents = microusd.div_ceil(10_000);
+    format!("${}.{:02}", cents / 100, cents % 100)
+}
+
+/// The rows and the note `ghost builder tiers` shows for reading.
+pub(crate) fn tier_rows(tiers: &Value) -> Option<(Vec<Value>, Option<String>)> {
+    let rows = tiers["items"]
+        .as_array()?
+        .iter()
+        .map(|tier| {
+            json!({
+                "tier": tier["tier"],
+                "up_to_per_hour": tier["ceiling_microusd_per_hour"].as_u64().map(dollars),
+                "reserved": tier["reservation_microusd"]
+                    .as_u64()
+                    .map_or_else(|| "none now".to_owned(), cents),
+            })
+        })
+        .collect();
+    let creation = tiers["creation_charge_microusd"].as_u64();
+    let note = creation.map(|charge| format!("Creation: {} once", dollars(charge)));
+    Some((rows, note))
 }
 
 impl ErrorFields {
@@ -352,7 +425,12 @@ impl BuilderApi {
             && !self.contains_build_key(code)
     }
 
-    async fn refusal(&self, mut response: Response, ssh_lease: Option<Uuid>) -> anyhow::Error {
+    async fn refusal(
+        &self,
+        mut response: Response,
+        ssh_lease: Option<Uuid>,
+        asked: Option<Asked>,
+    ) -> anyhow::Error {
         let status = response.status();
         let fields = ErrorFields::read(&mut response).await.unwrap_or_default();
         let request_id = fields
@@ -363,6 +441,7 @@ impl BuilderApi {
                 let value = response.headers().get("x-request-id")?.to_str().ok()?;
                 Uuid::try_parse(value).ok()
             });
+        let funds = asked.and_then(|asked| asked.funds(&fields));
         let code = fields.code.filter(|code| self.safe_error_code(code));
         let message = match (status, ssh_lease) {
             (StatusCode::CONFLICT, Some(id)) if code.as_deref() == Some("builder_ssh_legacy") => {
@@ -381,11 +460,19 @@ impl BuilderApi {
                 format!("builder API rejected {credential} ({status})")
             }
             (StatusCode::BAD_REQUEST, _) if code.as_deref() == Some("no_matching_offering") => {
-                format!("no builder is available from these providers and locations now ({status})")
+                let places = if asked.is_some_and(|asked| !asked.filtered) {
+                    ""
+                } else {
+                    " from these providers and locations"
+                };
+                format!("no builder is available{places} now ({status})")
             }
-            (StatusCode::PAYMENT_REQUIRED, _) => {
-                format!("insufficient available balance for the builder reservation ({status})")
-            }
+            (StatusCode::PAYMENT_REQUIRED, _) => match funds {
+                Some(funds) => format!("{funds} ({status})"),
+                None => {
+                    format!("insufficient available balance for the builder reservation ({status})")
+                }
+            },
             (StatusCode::CONFLICT, _) => {
                 format!("{} ({status})", conflict_message(code.as_deref()))
             }
@@ -401,13 +488,21 @@ impl BuilderApi {
     }
 
     async fn receive(&self, request: reqwest::RequestBuilder) -> Result<Value> {
+        self.receive_asked(request, None).await
+    }
+
+    async fn receive_asked(
+        &self,
+        request: reqwest::RequestBuilder,
+        asked: Option<Asked>,
+    ) -> Result<Value> {
         let response = request
             .send()
             .await
             .map_err(reqwest::Error::without_url)
             .context("send builder API request")?;
         if !response.status().is_success() {
-            return Err(self.refusal(response, None).await);
+            return Err(self.refusal(response, None, asked).await);
         }
         if response
             .headers()
@@ -425,14 +520,10 @@ impl BuilderApi {
     }
 
     /// Ask once for a lease of `body` under `key`.
-    async fn start(&self, body: Vec<u8>, key: &str) -> Result<Value> {
-        self.receive(self.encoded_request(
-            &Method::POST,
-            &self.base.join(DIRECT_LEASES)?,
-            Some(body),
-            Some(key),
-        ))
-        .await
+    async fn start(&self, body: Vec<u8>, key: &str, asked: Asked) -> Result<Value> {
+        let url = self.base.join(DIRECT_LEASES)?;
+        let request = self.encoded_request(&Method::POST, &url, Some(body), Some(key));
+        self.receive_asked(request, Some(asked)).await
     }
 
     async fn delete(&self, id: Uuid) -> Result<Value> {
@@ -492,7 +583,7 @@ impl BuilderApi {
             .map_err(reqwest::Error::without_url)
             .context("look up the builder SSH endpoint")?;
         if !response.status().is_success() {
-            return Err(self.refusal(response, Some(id)).await);
+            return Err(self.refusal(response, Some(id), None).await);
         }
         response
             .json()
@@ -544,7 +635,7 @@ pub(crate) async fn execute(cli: &Cli, command: &BuilderCommand) -> Result<Value
                 "use an idempotency key separate from GHOST_BUILD_KEY"
             );
             let mut lease = api
-                .start(body, &idempotency_key)
+                .start(body, &idempotency_key, Asked::of(&args.lease))
                 .await
                 .map_err(|error| args.lease.filter.explain(error))
                 .with_context(|| {
@@ -558,6 +649,21 @@ pub(crate) async fn execute(cli: &Cli, command: &BuilderCommand) -> Result<Value
                 .context("builder API result must be an object")?
                 .insert("idempotency_key".to_owned(), json!(idempotency_key));
             Ok(lease)
+        }
+        BuilderCommand::Tiers { filter } => {
+            let mut lists = json!({});
+            filter
+                .add_to(&cli.globals.api_client()?, false, &mut lists)
+                .await?;
+            let mut url = api.base.join(TIERS)?;
+            for name in ["providers", "locations"] {
+                if let Some(entries) = lists[name].as_array() {
+                    let entries: Vec<_> = entries.iter().filter_map(Value::as_str).collect();
+                    url.query_pairs_mut().append_pair(name, &entries.join(","));
+                }
+            }
+            api.receive(api.encoded_request(&Method::GET, &url, None, None))
+                .await
         }
         BuilderCommand::List { limit, cursor } => {
             let mut url = api.base.join(LEASES)?;
@@ -774,6 +880,54 @@ mod tests {
     use clap::Parser as _;
 
     use super::*;
+
+    #[test]
+    fn a_refusal_for_money_names_its_numbers() {
+        let said = |body: Value| {
+            let asked = Asked {
+                tier: Tier::K24,
+                filtered: false,
+            };
+            asked.funds(&serde_json::from_value(body).unwrap())
+        };
+        assert_eq!(
+            said(json!({
+                "reservation_microusd": 17_600_000, "missing_microusd": 3_240_001,
+                "protected_microusd": 5_000_000,
+            }))
+            .unwrap(),
+            "A 24k builder reserves $17.60. Add $3.25 to your balance, $5.00 of which is protected"
+        );
+        assert_eq!(
+            said(json!({
+                "reservation_microusd": 17_600_000, "missing_microusd": 3_250_000,
+                "protected_microusd": 0,
+            }))
+            .unwrap(),
+            "A 24k builder reserves $17.60. Add $3.25 to your balance"
+        );
+        assert_eq!(said(json!({"code": "insufficient_balance"})), None);
+    }
+
+    #[test]
+    fn the_tiers_are_a_table() {
+        let tiers = json!({
+            "creation_charge_microusd": 10_000,
+            "items": [
+                {"tier": "2k", "ceiling_microusd_per_hour": 30_000, "reservation_microusd": 2_760_000},
+                {"tier": "32k", "ceiling_microusd_per_hour": 600_000, "reservation_microusd": null},
+            ],
+        });
+        let cli = Cli::try_parse_from(["ghost", "builder", "tiers", "--location", "DE"]).unwrap();
+        assert_eq!(
+            crate::render_result(&cli, &tiers, Terminal::plain()),
+            "  TIER  UP_TO_PER_HOUR  RESERVED
+  2k    $0.03           $2.76
+  32k   $0.60           none now
+
+  Creation: $0.01 once"
+        );
+    }
 
     #[test]
     fn a_start_takes_max_time_or_the_older_duration_in_seconds() {

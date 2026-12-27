@@ -250,6 +250,17 @@ mod requests {
         )?;
         assert!(list.body.is_empty());
 
+        let provider = "01900000-0000-7000-8000-0000000000aa";
+        let mut tiers = ghost(config);
+        tiers
+            .args(["--json", "builder", "tiers", "--provider", provider])
+            .args(["--location", "eu-fra,DE"]);
+        capture(tiers, "200 OK").await?.verify(
+            &key["keys"],
+            "GET",
+            &format!("/v1/builders/tiers?providers={provider}&locations=eu-fra%2CDE"),
+        )?;
+
         let selected_seed = config.join("selected.seed");
         let selected = generate(config, Some(&selected_seed)).await?;
         let ssh = config.join("ssh.pub");
@@ -809,6 +820,33 @@ cat > "$XDG_CONFIG_HOME/stdin"; printf out; exit 7"#;
             );
             assert_eq!(lines(&calls), [START]);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_names_what_the_balance_lacks() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let config = directory.path();
+        let (url, calls) = backend(|_, _| {
+            Answer::Reply(
+                "402 Payment Required",
+                json!({"code": "insufficient_balance", "message": "not shown",
+                       "reservation_microusd": 2_760_000, "missing_microusd": 500_000,
+                       "protected_microusd": 5_000_000}),
+            )
+        })
+        .await?;
+        let child = run_command(config, &url, RAN, &[]).await?.spawn()?;
+        let (output, stderr) = finish(child).await?;
+        assert_eq!(output.status.code(), Some(255), "{stderr}");
+        assert!(
+            stderr.contains(
+                "A 2k builder reserves $2.76. Add $0.50 to your balance, $5.00 of which is protected"
+            ),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("not shown"), "{stderr}");
+        assert_eq!(lines(&calls), [START]);
         Ok(())
     }
 

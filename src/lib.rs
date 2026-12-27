@@ -5342,6 +5342,17 @@ impl Summary {
                 next_cursor: output["next_cursor"].as_str().map(str::to_owned),
                 note: None,
             }),
+            Command::Builder {
+                command: builder::BuilderCommand::Tiers { .. },
+            } => {
+                let (rows, note) = builder::tier_rows(output)?;
+                Some(Self {
+                    columns: vec!["tier", "up_to_per_hour", "reserved"],
+                    rows,
+                    next_cursor: None,
+                    note,
+                })
+            }
             Command::Instance {
                 command: InstanceCommand::List { .. },
             } => parsed(output).map(Self::instances),

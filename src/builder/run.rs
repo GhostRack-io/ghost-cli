@@ -13,7 +13,7 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{
-    BuilderApi, BuilderCommand, LeaseArgs, READINESS_POLL_INTERVAL, SshEndpoint, Tty,
+    Asked, BuilderApi, BuilderCommand, LeaseArgs, READINESS_POLL_INTERVAL, SshEndpoint, Tty,
     checked_identity, lease_body, pinned_ssh,
 };
 use crate::{
@@ -117,6 +117,7 @@ async fn start(
     api: &BuilderApi,
     body: &[u8],
     key: &str,
+    asked: Asked,
     delays: &[u64],
     signals: &mut Signals,
 ) -> (Start, Option<u8>) {
@@ -124,7 +125,7 @@ async fn start(
     let mut interrupted = None;
     let mut reached = false;
     loop {
-        let attempt = api.start(body.to_vec(), key);
+        let attempt = api.start(body.to_vec(), key, asked);
         tokio::pin!(attempt);
         let answer = loop {
             tokio::select! {
@@ -312,7 +313,15 @@ async fn run(cli: &Cli, args: &RunArgs) -> Result<u8> {
     let (body, providers) = lease_body(cli, &args.lease, u64::from(args.max_time)).await?;
     let key = crate::fresh_idempotency_key();
     let mut signals = Signals::listen()?;
-    let (started, interrupted) = start(&api, &body, &key, &LOST_ANSWER_DELAYS, &mut signals).await;
+    let (started, interrupted) = start(
+        &api,
+        &body,
+        &key,
+        Asked::of(&args.lease),
+        &LOST_ANSWER_DELAYS,
+        &mut signals,
+    )
+    .await;
     let id = match started {
         Start::Lease(id) => id,
         Start::NoLease(error) => {
@@ -383,7 +392,13 @@ mod tests {
         };
         let mut signals = Signals::listen().unwrap();
         let key = "a-test-start-key";
-        start(&api, b"{}", key, &[0, 0], &mut signals).await.0
+        let asked = Asked {
+            tier: crate::builder::Tier::K2,
+            filtered: false,
+        };
+        start(&api, b"{}", key, asked, &[0, 0], &mut signals)
+            .await
+            .0
     }
 
     #[tokio::test]
