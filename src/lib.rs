@@ -17115,7 +17115,7 @@ fn redeploy_confirmation(
             .map(|container| container.volumes.as_slice()),
     });
     let kept = match own {
-        Some(paths) if paths.is_empty() => {
+        Some([]) => {
             "the VOLUME paths of the current and the new image; no path of the instance's own"
                 .to_owned()
         }
