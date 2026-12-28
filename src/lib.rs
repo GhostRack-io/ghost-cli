@@ -89,6 +89,7 @@ use ghostrack_client_api::{
     },
     flake_ref::{RefKind, exact_ref},
     hypervisor::{GuestInitializationStatus, HostMode, PowerState, RestartPolicy},
+    root_disk::RootDiskAdjustment,
     website::{
         AcceptedCharge, AccessResetState, AccountActivationTerms, AccountAuthKeyView,
         AccountBackupListQuery, AccountBalanceView, AccountGithubView, AccountProjectionView,
@@ -10428,6 +10429,7 @@ async fn quote_operation(
                 RentalQuoteDisplay::Approval,
                 cloud_bandwidth.map(RentalBandwidth::Approved),
                 root_disk_bytes.map(disk::DiskSize::Approved),
+                false,
             )
             .await?;
         }
@@ -11077,6 +11079,7 @@ async fn execute_instance(
                     },
                     args.cloud_bandwidth,
                     args.disk,
+                    args.mutation.idempotency.has_key(),
                 )
                 .await?
             } else if args.gateway_option.is_none()
@@ -11585,7 +11588,12 @@ async fn execute_instance(
                         .map_err(|error| {
                             error.context("could not read the offering's root disk")
                         })?;
-                    let disk = disk::rental_disk(&offering, size, None)?;
+                    let disk = disk::rental_disk(
+                        &offering,
+                        size,
+                        None,
+                        args.yes && args.mutation.idempotency.has_key(),
+                    )?;
                     Some(disk.bytes).filter(|bytes| *bytes != offering.root_disk_bytes)
                 }
                 None => None,
@@ -14662,6 +14670,7 @@ async fn quote_offering(
     display: RentalQuoteDisplay,
     bandwidth: Option<RentalBandwidth>,
     disk: Option<disk::DiskSize>,
+    keyed_submission: bool,
 ) -> Result<RentalQuote> {
     check_offering_id(offering_id)?;
     let print = display != RentalQuoteDisplay::Quiet;
@@ -14723,7 +14732,14 @@ async fn quote_offering(
                 }
                 _ => None,
             };
-            let rented = match disk.map(|size| disk::rental_disk(&offering, size, local_host)) {
+            let rented = match disk.map(|size| {
+                disk::rental_disk(
+                    &offering,
+                    size,
+                    local_host,
+                    keyed_submission && !matches!(size, disk::DiskSize::Approved(_)),
+                )
+            }) {
                 Some(Err(error)) if matches!(disk, Some(disk::DiskSize::Approved(_))) => {
                     notice(&format!(
                         "{error}. The backend will check it before renting."
@@ -14732,8 +14748,10 @@ async fn quote_offering(
                 }
                 rented => rented.transpose()?,
             };
-            if let (Some(rented), Some(kind)) =
-                (rented, kind.or_else(|| backup.map(|backup| backup.kind)))
+            if !keyed_submission
+                && !matches!(disk, Some(disk::DiskSize::Approved(_)))
+                && let (Some(rented), Some(kind)) =
+                    (rented, kind.or_else(|| backup.map(|backup| backup.kind)))
                 && offered_disk_too_small(&offering, rented.bytes, kind)
             {
                 refuse!(
@@ -15049,19 +15067,14 @@ fn offering_quote(
         .saturating_add(address)
         .saturating_add(gateway.as_ref().map_or(0, |(base, _)| *base));
     let bandwidth_price = bandwidth.map_or(0, |offer| offer.extra_microusd_per_month);
-    let with_disk = |price| {
-        disk.and_then(|disk| disk.adjustment.apply(price))
-            .unwrap_or(price)
-    };
     let base = offering.base_price_microusd_per_month;
-    // Keep the address and gateway portion and replace just the compute hold.
-    let hold = offering
-        .compute_reservation(base, 0)
-        .zip(offering.compute_reservation(with_disk(base), bandwidth_price))
-        .map_or_else(
-            || hold.saturating_add(bandwidth.map_or(0, |offer| offer.extra_reservation_microusd)),
-            |(before, after)| hold.saturating_sub(before).saturating_add(after),
-        );
+    let prices = disk
+        .map_or(Some(RootDiskAdjustment::Extra(0)), |disk| disk.adjustment)
+        .and_then(|adjustment| {
+            adjustment
+                .apply(base)
+                .zip(adjustment.apply(offering.full_utilization_price_microusd_per_month))
+        });
     let shared_ip_included = cloud && gateway_tier == Some(GatewayTier::SharedIp);
 
     let location = if offering.location_name.is_empty() {
@@ -15139,25 +15152,29 @@ fn offering_quote(
             "backup restore".to_owned(),
         ));
     }
-    rows.push(QuoteRow::Money(
-        "Monthly",
-        pretty::dollars(with_disk(base).saturating_add(bandwidth_price)),
-        format!(
-            "base, up to {} at full CPU",
-            pretty::dollars(
-                with_disk(offering.full_utilization_price_microusd_per_month)
-                    .saturating_add(bandwidth_price)
-            )
-        ),
-    ));
+    if let Some((adjusted_base, adjusted_full)) = prices {
+        rows.push(QuoteRow::Money(
+            "Monthly",
+            pretty::dollars(adjusted_base.saturating_add(bandwidth_price)),
+            format!(
+                "base, up to {} at full CPU",
+                pretty::dollars(adjusted_full.saturating_add(bandwidth_price))
+            ),
+        ));
+    }
+    let monthly = if prices.is_some() { "" } else { "Monthly" };
     if let Some((base, tier)) = &gateway {
-        rows.push(QuoteRow::Money("", pretty::dollars(*base), tier.clone()));
+        rows.push(QuoteRow::Money(
+            monthly,
+            pretty::dollars(*base),
+            tier.clone(),
+        ));
     }
     // A cloud offering's address, which its balance hold includes a month
     // of: its own, or its shared IP, which the host's fixed price includes.
     if !shared_ip_included && address > 0 {
         rows.push(QuoteRow::Money(
-            "",
+            if gateway.is_some() { "" } else { monthly },
             pretty::dollars(address),
             "address".to_owned(),
         ));
@@ -15169,11 +15186,25 @@ fn offering_quote(
             "per TB".to_owned(),
         ));
     }
-    rows.push(QuoteRow::Money(
-        "Held",
-        pretty::dollars(hold),
-        "while the instance exists".to_owned(),
-    ));
+    if let Some((adjusted_base, _)) = prices {
+        // Replace the compute hold and keep the address and gateway portion.
+        let hold = offering
+            .compute_reservation(base, 0)
+            .zip(offering.compute_reservation(adjusted_base, bandwidth_price))
+            .map_or_else(
+                || {
+                    hold.saturating_add(
+                        bandwidth.map_or(0, |offer| offer.extra_reservation_microusd),
+                    )
+                },
+                |(before, after)| hold.saturating_sub(before).saturating_add(after),
+            );
+        rows.push(QuoteRow::Money(
+            "Held",
+            pretty::dollars(hold),
+            "while the instance exists".to_owned(),
+        ));
+    }
     quote_block(&rows, colors)
 }
 
@@ -15331,12 +15362,6 @@ fn move_quote(
 ) -> Vec<String> {
     let keeps_identity = preview.keeps_guest_identity;
     let root_disk_bytes = root_disk_bytes.unwrap_or(offering.root_disk_bytes);
-    let adjustment = offering.root_disk_adjustment(root_disk_bytes);
-    let with_disk = |price| {
-        adjustment
-            .and_then(|adjustment| adjustment.apply(price))
-            .unwrap_or(price)
-    };
     let new_size = size_text(offering.vcpu_count, offering.memory_bytes, root_disk_bytes);
     let size = if instance.vcpu_count == 0 {
         new_size
@@ -15356,29 +15381,40 @@ fn move_quote(
         escape_control(&offering.location_name).into_owned()
     };
     let current = instance.pricing.as_ref().map(|pricing| &pricing.current);
-    let rows = vec![
+    let mut rows = vec![
         QuoteRow::Fact(
             "Host",
             format!("{}, {place}", escape_control(&offering.provider_name)),
         ),
         QuoteRow::Fact("Size", size),
-        QuoteRow::Money(
-            "Monthly",
-            price_change(
-                current.map(|prices| prices.base_price_microusd_per_month),
-                with_disk(offering.base_price_microusd_per_month),
-            ),
-            "base".to_owned(),
-        ),
-        QuoteRow::Money(
-            "",
-            price_change(
-                current.map(|prices| prices.full_utilization_price_microusd_per_month),
-                with_disk(offering.full_utilization_price_microusd_per_month),
-            ),
-            "at full CPU".to_owned(),
-        ),
     ];
+    let prices = offering
+        .root_disk_adjustment(root_disk_bytes)
+        .and_then(|adjustment| {
+            adjustment
+                .apply(offering.base_price_microusd_per_month)
+                .zip(adjustment.apply(offering.full_utilization_price_microusd_per_month))
+        });
+    if let Some((base, full)) = prices {
+        rows.extend([
+            QuoteRow::Money(
+                "Monthly",
+                price_change(
+                    current.map(|prices| prices.base_price_microusd_per_month),
+                    base,
+                ),
+                "base".to_owned(),
+            ),
+            QuoteRow::Money(
+                "",
+                price_change(
+                    current.map(|prices| prices.full_utilization_price_microusd_per_month),
+                    full,
+                ),
+                "at full CPU".to_owned(),
+            ),
+        ]);
+    }
     let mut lines = vec![format!(
         "Moving {} ({}):",
         escape_control(instance.display_name()),
@@ -25539,11 +25575,14 @@ mod tests {
     #[test]
     fn a_larger_disk_is_quoted_with_its_price_and_reserve() {
         let offering = offering_with_larger_disks();
-        let size = |size| disk::rental_disk(&offering, size, None);
+        let size = |size| disk::rental_disk(&offering, size, None, false);
         let rented = size(disk::DiskSize::Multiple(2)).unwrap();
         assert_eq!(
-            (rented.bytes, rented.adjustment.extra()),
-            (96 << 30, 1_500_000)
+            (
+                rented.bytes,
+                rented.adjustment.map(RootDiskAdjustment::extra)
+            ),
+            (96 << 30, Some(1_500_000))
         );
         let quote = offering_quote(&offering, None, None, None, Some(rented), false).join("\n");
         assert!(quote.contains("5.5 GiB RAM, 96 GiB disk"), "{quote}");
@@ -25562,7 +25601,13 @@ mod tests {
             assert_eq!(error.downcast_ref::<Refusal>().unwrap().code, code);
         }
         assert!(
-            disk::rental_disk(&offering, disk::DiskSize::Multiple(2), Some(Uuid::max())).is_err()
+            disk::rental_disk(
+                &offering,
+                disk::DiskSize::Multiple(2),
+                Some(Uuid::max()),
+                false
+            )
+            .is_err()
         );
     }
 
@@ -25574,8 +25619,12 @@ mod tests {
             vm: Some(8 << 30),
             container: None,
         });
-        let disk = disk::rental_disk(&offering, disk::DiskSize::Bytes(24 << 30), None).unwrap();
-        assert_eq!(disk.adjustment.discount(), 750_000);
+        let disk =
+            disk::rental_disk(&offering, disk::DiskSize::Bytes(24 << 30), None, false).unwrap();
+        assert_eq!(
+            disk.adjustment.map(RootDiskAdjustment::discount),
+            Some(750_000)
+        );
         let quote = offering_quote(&offering, None, None, None, Some(disk), false).join("\n");
         assert!(quote.contains("5.5 GiB RAM, 24 GiB disk"), "{quote}");
         assert!(
@@ -25628,6 +25677,270 @@ mod tests {
         let refused = execute(&create("4x")).await.unwrap_err();
         assert!(refused.to_string().contains("144 GiB"), "{refused}");
         assert_eq!(received.lock().unwrap().len(), 3);
+    }
+
+    /// The catalog's second quote when only the standard root disk fits.
+    fn only_standard_disk_fits(offering: &OfferingView) -> OfferingView {
+        let mut offering = offering.clone();
+        for storage in &mut offering.host_storage_devices {
+            storage.root_disk_max_bytes = Some(offering.root_disk_bytes);
+        }
+        offering.root_disk_options.clear();
+        offering.root_disk_rate = None;
+        offering
+    }
+
+    fn posted_disk_requests(received: &Received, heads: &Heads) -> Vec<(Vec<u8>, String)> {
+        let received = received.lock().unwrap();
+        let heads = heads.lock().unwrap();
+        received
+            .iter()
+            .zip(heads.iter())
+            .filter(|((line, _), _)| line.starts_with("POST "))
+            .map(|((_, body), head)| {
+                let key = head
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+                    .unwrap()
+                    .1
+                    .trim();
+                (body.clone(), key.to_owned())
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn keyed_instance_create_replays_the_disk_after_spare_capacity_falls() {
+        use ghostrack_client_api::website::RootDiskFloors;
+        let directory = tempfile::tempdir().unwrap();
+        let seed = directory.path().join("account.seed");
+        keys::generate_seed(&seed).unwrap();
+        let image = Uuid::now_v7().to_string();
+        let job_id = Uuid::now_v7();
+        let accepted = json!({"job_id": job_id, "resource_id": Uuid::now_v7(), "status_url": format!("/v1/jobs/{job_id}")});
+        let mut offering = offering_with_larger_disks();
+        offering.root_disk_floors = Some(RootDiskFloors {
+            vm: Some(8 << 30),
+            container: None,
+        });
+        let mut depleted = only_standard_disk_fits(&offering);
+        depleted.root_disk_floors = Some(RootDiskFloors {
+            vm: Some(48 << 30),
+            container: None,
+        });
+        let listed = serde_json::to_string(&offering).unwrap();
+        let unavailable = serde_json::to_string(&depleted).unwrap();
+        let refused = json!({
+            "code": "capacity_unavailable",
+            "message": "server refusal: no room"
+        })
+        .to_string();
+        let key = "disk-creation-retry";
+        for (disk, bytes, compact) in [
+            ("96GiB", json!(96_u64 << 30), true),
+            ("2x", json!(96_u64 << 30), false),
+            ("24GiB", json!(24_u64 << 30), false),
+            ("48GiB", Value::Null, false),
+        ] {
+            let (url, received, heads) = canned_server_recording_heads(vec![
+                (200, String::new(), listed.clone()),
+                (202, String::new(), accepted.to_string()),
+                (200, String::new(), unavailable.clone()),
+                (202, String::new(), accepted.to_string()),
+            ])
+            .await;
+            let mut args = vec![
+                "instance",
+                "create",
+                "--offering",
+                &offering.offering_id,
+                "--image",
+                &image,
+                "--ssh-key",
+                TEST_PUBLIC_KEY,
+                "--disk",
+                disk,
+                "--idempotency-key",
+                key,
+            ];
+            if compact {
+                args.insert(0, "--compact");
+            }
+            let cli = account_command(&url, &seed, &args);
+            let first = execute(&cli).await.unwrap();
+            let second = execute(&cli).await.unwrap();
+            assert_eq!(first, second);
+            let posted = posted_disk_requests(&received, &heads);
+            assert_eq!(posted.len(), 2);
+            assert_eq!(posted[0], posted[1]);
+            assert_eq!(posted[0].1, key);
+            let body: Value = serde_json::from_slice(&posted[0].0).unwrap();
+            assert_eq!(body["root_disk_bytes"], bytes);
+            if bytes.is_null() {
+                assert!(body.get("root_disk_bytes").is_none());
+            }
+        }
+
+        let (url, received) = canned_server(vec![
+            (200, unavailable.clone()),
+            (409, refused),
+            (200, unavailable.clone()),
+            (200, unavailable),
+        ])
+        .await;
+        let create = |disk, key| {
+            let mut args = vec![
+                "--compact",
+                "instance",
+                "create",
+                "--offering",
+                &offering.offering_id,
+                "--image",
+                &image,
+                "--ssh-key",
+                TEST_PUBLIC_KEY,
+                "--disk",
+                disk,
+            ];
+            if let Some(key) = key {
+                args.extend(["--idempotency-key", key]);
+            }
+            account_command(&url, &seed, &args)
+        };
+        let server = execute(&create("2x", Some("fresh-explicit-disk-key")))
+            .await
+            .unwrap_err();
+        assert_eq!(api::rejection_code(&server), Some("capacity_unavailable"));
+        assert!(server.to_string().contains("server refusal"), "{server}");
+        let local = execute(&create("2x", None)).await.unwrap_err();
+        assert_eq!(
+            local.downcast_ref::<Refusal>().unwrap().code,
+            "capacity_unavailable"
+        );
+        let invalid = execute(&create("193GiB", Some("invalid-explicit-disk-key")))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            invalid.downcast_ref::<Refusal>().unwrap().code,
+            "invalid_request"
+        );
+        assert_eq!(request_lines(&received).len(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_keyed_move_replays_its_disk_but_a_preview_checks_room() {
+        let directory = tempfile::tempdir().unwrap();
+        let seed = directory.path().join("account.seed");
+        keys::generate_seed(&seed).unwrap();
+        let id = Uuid::nil().to_string();
+        let job_id = Uuid::now_v7();
+        let accepted = json!({"job_id": job_id, "resource_id": Uuid::now_v7(),
+            "status_url": format!("/v1/jobs/{job_id}"), "keeps_guest_identity": true});
+        let mut offering = offering_with_larger_disks();
+        offering.host_mode = HostMode::HomeGateway;
+        let depleted = only_standard_disk_fits(&offering);
+        let listed = serde_json::to_string(&offering).unwrap();
+        let unavailable = serde_json::to_string(&depleted).unwrap();
+        let instance = serde_json::to_string(&quoted_instance(true)).unwrap();
+        let preview: InstanceMovePreview = serde_json::from_value(json!({
+            "keeps_guest_identity": true, "snapshots_supported": true
+        }))
+        .unwrap();
+        let preview_body = serde_json::to_string(&preview).unwrap();
+        let (url, received, heads) = canned_server_recording_heads(vec![
+            (200, String::new(), listed.clone()),
+            (200, String::new(), instance.clone()),
+            (200, String::new(), listed),
+            (200, String::new(), preview_body.clone()),
+            (202, String::new(), accepted.to_string()),
+            (200, String::new(), unavailable.clone()),
+            (200, String::new(), instance),
+            (200, String::new(), unavailable.clone()),
+            (200, String::new(), preview_body),
+            (202, String::new(), accepted.to_string()),
+            (200, String::new(), unavailable),
+        ])
+        .await;
+        let key = "disk-move-replay-key";
+        let command = |disk, submit| {
+            let mut args = vec![
+                "instance",
+                "move",
+                &id,
+                "--offering",
+                &offering.offering_id,
+                "--disk",
+                disk,
+                "--host",
+                "other",
+                "--idempotency-key",
+                key,
+            ];
+            if submit {
+                args.push("--yes");
+            }
+            account_command(&url, &seed, &args)
+        };
+        let first = execute(&command("2x", true)).await.unwrap();
+        let second = execute(&command("96GiB", true)).await.unwrap();
+        assert_eq!(first, second);
+        let refused = execute(&command("2x", false)).await.unwrap_err();
+        assert_eq!(
+            refused.downcast_ref::<Refusal>().unwrap().code,
+            "capacity_unavailable"
+        );
+        let posted = posted_disk_requests(&received, &heads);
+        assert_eq!(posted.len(), 2);
+        assert_eq!(posted[0], posted[1]);
+        assert_eq!(posted[0].1, key);
+        let body: Value = serde_json::from_slice(&posted[0].0).unwrap();
+        assert_eq!(
+            body,
+            json!({"offering_id": offering.offering_id, "host": "other", "root_disk_bytes": 96_u64 << 30})
+        );
+        let quote = move_quote(
+            &quoted_instance(true),
+            &depleted,
+            &preview,
+            false,
+            Some(96 << 30),
+            false,
+        )
+        .join("\n");
+        assert!(quote.contains("96 GiB disk"), "{quote}");
+        assert!(!quote.contains("Monthly"), "{quote}");
+    }
+
+    #[test]
+    fn an_offering_quote_labels_recurring_charges_without_a_disk_rate() {
+        let home = listed_offering(HostMode::HomeGateway);
+        let mut cloud = listed_offering(HostMode::CloudRouted);
+        cloud.address_microusd_per_month = 3_000_000;
+        for (offering, tier, charge) in [
+            (
+                home,
+                Some(GatewayTier::HighBandwidth),
+                "$15.00  Dedicated gateway",
+            ),
+            (cloud, None, "$3.00  address"),
+        ] {
+            let offering = only_standard_disk_fits(&offering);
+            let disk =
+                disk::rental_disk(&offering, disk::DiskSize::Multiple(2), None, true).unwrap();
+            assert_eq!(disk.adjustment, None);
+            let lines = offering_quote(&offering, tier, None, None, Some(disk), false);
+            let monthly = lines
+                .iter()
+                .filter_map(|line| line.trim_start().strip_prefix("Monthly"))
+                .map(str::trim_start)
+                .collect::<Vec<_>>();
+            assert_eq!(monthly, [charge], "{lines:#?}");
+            assert!(
+                !lines.iter().any(|line| line.contains("at full CPU")),
+                "{lines:#?}"
+            );
+        }
     }
 
     #[test]

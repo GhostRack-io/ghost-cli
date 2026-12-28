@@ -50,7 +50,7 @@ pub(crate) fn disk_flag(bytes: u64) -> String {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct RentalDisk {
     pub(crate) bytes: u64,
-    pub(crate) adjustment: RootDiskAdjustment,
+    pub(crate) adjustment: Option<RootDiskAdjustment>,
 }
 
 /// The disk `size` names of a size whose standard disk is `standard`,
@@ -76,26 +76,28 @@ fn within_range(size: DiskSize, standard: u64) -> Result<u64> {
         })
 }
 
-/// The disk `size` names on `offering`, on `host` alone where the rental is
-/// bound to one, with its price; refused before anything is sent when no
-/// host has room for it.
+/// Resolve the named disk, checking current capacity unless the backend
+/// can replay an explicitly keyed submission before checking its capacity.
 pub(crate) fn rental_disk(
     offering: &OfferingView,
     size: DiskSize,
     host: Option<Uuid>,
+    keyed_submission: bool,
 ) -> Result<RentalDisk> {
     let bytes = within_range(size, offering.root_disk_bytes)?;
     let largest = offering.largest_root_disk(host);
-    match offering.root_disk_adjustment(bytes) {
-        Some(adjustment) if bytes <= largest => Ok(RentalDisk { bytes, adjustment }),
-        _ => Err(typed_refusal(
+    let adjustment = offering.root_disk_adjustment(bytes);
+    if keyed_submission || (bytes <= largest && adjustment.is_some()) {
+        Ok(RentalDisk { bytes, adjustment })
+    } else {
+        Err(typed_refusal(
             "capacity_unavailable",
             format!(
                 "no host of this offering has room for a {} root disk now; the largest is {}",
                 pretty::binary_size(bytes),
                 pretty::binary_size(largest)
             ),
-        )),
+        ))
     }
 }
 
