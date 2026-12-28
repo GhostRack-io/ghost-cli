@@ -2630,7 +2630,11 @@ struct UpdateArgs {
 struct RedeployArgs {
     /// Application template slug, from `ghost catalog templates`. With --yes,
     /// replaces any existing automatic deployment rule.
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = [
+        "container", "stock_image", "env", "env_files", "entrypoint", "command",
+        "user", "workdir", "stop_timeout", "restart", "volumes", "no_volumes",
+        "reset", "clear", "candidate_run"
+    ])]
     template: Option<String>,
     /// Instance ID or name, from `ghost instance list`.
     #[arg(value_name = "INSTANCE", value_parser = parse_instance_reference)]
@@ -11467,12 +11471,20 @@ async fn execute_instance(
             // private key given by mistake is refused before anything is
             // sent.
             let request = redeploy_request(args)?;
-            let stock_template = rental_template(api, args.template.as_deref())
-                .await
-                .is_some_and(|template| template.stock_image.is_some());
+            let template = rental_template(api, args.template.as_deref()).await;
+            let stock_template = template
+                .as_ref()
+                .is_some_and(|recipe| recipe.stock_image.is_some());
             if !args.yes {
+                if args.template.is_some() && template.is_none() {
+                    refuse!("template_unavailable", "the rental template is unavailable");
+                }
                 let (instance_id, instance) = preview_instance(api, &args.instance_id).await?;
-                let sentence = redeploy_confirmation(&request, instance.as_ref());
+                let sentence = redeploy_confirmation(
+                    &request,
+                    instance.as_ref(),
+                    template.as_ref().map(|recipe| recipe.kept_paths.as_slice()),
+                );
                 // Its snapshots go with its disk (item 298).
                 let dropped = snapshots_dropped_line(api, instance.as_ref()).await;
                 let keys = if request.stock_image.is_some() || stock_template {
@@ -17093,14 +17105,15 @@ fn update_confirmation() -> &'static str {
 fn redeploy_confirmation(
     request: &RedeployInstanceRequest,
     instance: Option<&InstanceView>,
+    template_paths: Option<&[String]>,
 ) -> String {
-    let own: Option<Vec<String>> = match (&request.volumes, request.reset) {
-        (Some(volumes), _) => Some(volumes.clone()),
-        (None, true) => Some(Vec::new()),
+    let own = template_paths.or_else(|| match (&request.volumes, request.reset) {
+        (Some(volumes), _) => Some(volumes.as_slice()),
+        (None, true) => Some(&[]),
         (None, false) => instance
             .and_then(|instance| instance.container.as_ref())
-            .map(|container| container.volumes.clone()),
-    };
+            .map(|container| container.volumes.as_slice()),
+    });
     let kept = match own {
         Some(paths) if paths.is_empty() => {
             "the VOLUME paths of the current and the new image; no path of the instance's own"
@@ -18302,6 +18315,41 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn redeploy_template_keeps_recipe_paths_and_rejects_path_flags() {
+        let base = [
+            "ghost",
+            "instance",
+            "redeploy",
+            "web",
+            "--template",
+            "radicle-node",
+        ];
+        for extra in [
+            &["--reset"][..],
+            &["--no-volumes"],
+            &["--volume", "/srv/data"],
+        ] {
+            let error = Cli::try_parse_from(base.into_iter().chain(extra.iter().copied()))
+                .err()
+                .expect("template rejects editable settings");
+            assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
+        let request = RedeployInstanceRequest {
+            template: Some("radicle-node".into()),
+            ..RedeployInstanceRequest::default()
+        };
+        let paths = [
+            "/var/lib/radicle".into(),
+            "/var/lib/radicle-identity".into(),
+        ];
+        let notice = redeploy_confirmation(&request, None, Some(&paths));
+        for path in paths {
+            assert!(notice.contains(&path));
+        }
+        assert!(notice.contains("replaces everything on the instance's root disk"));
+    }
 
     #[test]
     fn gateway_price_quotes_keep_exact_amounts() {

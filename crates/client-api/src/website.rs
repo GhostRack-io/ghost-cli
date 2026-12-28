@@ -4532,9 +4532,10 @@ impl UpdateInstanceRequest {
 
 /// Redeploy a container instance (`RedeployInstance`): it moves to another image, or another
 /// version of its image, on its own root disk. Everything on the root but the kept paths is
-/// replaced: the renter's `volumes` and the `VOLUME` paths of the image it runs and of the new one.
+/// replaced: the configured kept paths and the `VOLUME` paths of the image it runs and of the new one.
 /// The host snapshots the root first and rolls back to it if the redeploy fails. Exactly one of
-/// `image` and `stock_image`.  Each of the image's settings (`env` to `volumes`) keeps the
+/// `image`, `stock_image` and `template`. A template specifies its own kept paths and settings.
+/// For an image choice, each setting (`env` to `volumes`) keeps the
 /// instance's current value when absent and replaces it when given (an empty list clears a list);
 /// with `reset` an absent one takes a creation's default instead, and `clear` drops one of the
 /// entrypoint, command, user and workdir alone for the new image's own. A stock image takes no
@@ -4649,9 +4650,11 @@ impl RedeployInstanceRequest {
                 || self.workdir.is_some()
                 || self.stop_timeout_seconds.is_some()
                 || self.restart_policy.is_some()
+                || self.volumes.is_some()
+                || self.reset
                 || !self.clear.is_empty()
             {
-                return Err("a template takes no environment or container overrides".into());
+                return Err("a template sets its own kept paths and container settings".into());
             }
         } else if self.replace_automation_rule {
             return Err("automatic deployment replacement confirmation requires a template".into());
@@ -6231,7 +6234,7 @@ pub struct StockImage {
     pub extra_ssh_key_types: Vec<String>,
 }
 
-/// A preconfigured application for a container instance.
+/// A preconfigured application available as a rental.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RentalTemplateView {
     pub slug: String,
@@ -6244,6 +6247,9 @@ pub struct RentalTemplateView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stock_image: Option<String>,
     pub guest_ports: Vec<u16>,
+    /// The recipe's configured kept paths, used on rent and redeploy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_paths: Vec<String>,
 }
 
 /// A stock image a container instance may run (`ListContainerImages`).
