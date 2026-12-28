@@ -784,6 +784,31 @@ cat > "$XDG_CONFIG_HOME/stdin"; printf out; exit 7"#;
     }
 
     #[tokio::test]
+    async fn a_trial_s_limit_says_what_lifts_it() -> anyhow::Result<()> {
+        for (body, says) in [
+            (
+                json!({"code":"trial_limit"}),
+                "too many builders at once for a trial; a deposit lifts the trial's limits (403 Forbidden)",
+            ),
+            (
+                json!({"code":"forbidden"}),
+                "builder API returned 403 Forbidden",
+            ),
+        ] {
+            let directory = tempfile::tempdir()?;
+            let config = directory.path();
+            let (url, calls) =
+                backend(move |_, _| Answer::Reply("403 Forbidden", body.clone())).await?;
+            let child = run_command(config, &url, RAN, &[]).await?.spawn()?;
+            let (output, stderr) = finish(child).await?;
+            assert_eq!(output.status.code(), Some(255), "{stderr}");
+            assert!(stderr.contains(says), "{stderr}");
+            assert_eq!(lines(&calls), [START]);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_conflict_says_what_it_is() -> anyhow::Result<()> {
         for (code, says) in [
             (
