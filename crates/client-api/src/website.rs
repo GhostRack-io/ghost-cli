@@ -4902,17 +4902,18 @@ pub struct SetPowerStateRequest {
 pub struct UpgradeInstanceRequest {
     /// A size of the instance's host, as listed by `ListInstanceUpgrades`.
     pub offering_id: String,
-    /// Whether the target must be a same-disk downgrade.
+    /// Whether the target must be a downgrade, of the compute, the disk or
+    /// both.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub downgrade: bool,
     /// The most of the existing trial hold that may move to cash at enqueue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_trial_hold_transfer_microusd: Option<u64>,
-    /// The root disk the instance has afterwards, never smaller than now:
-    /// its present one, the target size's standard one, or a whole number
-    /// of GiB, at most [`crate::root_disk::MAX_ROOT_DISK_MULTIPLE`] times
-    /// the standard one. Absent, the larger of the first two. A backend
-    /// before it refuses the field.
+    /// The root disk the instance has afterwards: its present one, the
+    /// target size's standard one, or a whole number of GiB, at most
+    /// [`crate::root_disk::MAX_ROOT_DISK_MULTIPLE`] times the standard one.
+    /// A smaller one than now needs `downgrade`. Absent, the larger of the
+    /// first two. A backend before it refuses the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_disk_bytes: Option<u64>,
 }
@@ -5036,11 +5037,11 @@ pub struct MovePreviewQuery {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstanceUpgradeQuery {
-    /// Include eligible same-disk downgrades.
+    /// Include eligible downgrades.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_downgrades: bool,
-    /// Include each size's larger root disks, one entry for each, and the
-    /// present size's. Without it a size has one entry, at the disk a
+    /// Include each size's other root disks, one entry for each, and the
+    /// present size's; the smaller ones with `include_downgrades`. Without it a size has one entry, at the disk a
     /// resize that names none gives.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_disk: bool,
@@ -5078,7 +5079,7 @@ pub struct InstanceUpgradeView {
     /// The existing trial hold that would move to cash at enqueue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trial_hold_transfer_microusd: Option<u64>,
-    /// Whether the resize is a same-disk compute downgrade.
+    /// Whether the resize is a downgrade, of the compute, the disk or both.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub downgrade: bool,
     /// Whether its host has room for the size on the instance's root pool
