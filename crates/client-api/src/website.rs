@@ -4029,14 +4029,16 @@ impl GatewayLocationView {
 pub struct CreateInstanceRequest {
     pub offering_id: String,
     /// What a VM's root disk holds at first: an image or a backup. Exactly
-    /// one of it and `container` is given; a request of before always
-    /// names it.
+    /// one of `source`, `container` and `template` is given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<InstanceSource>,
     /// A container instance's image and how it runs: given instead of `source`, on an offering that
     /// lists `container` in its kinds. It takes no SSH keys, cloud-init or startup command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container: Option<CreateContainerRequest>,
+    /// A catalog template slug, given instead of `source` or `container`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
     /// Required for home-hosted instances. For a cloud-routed instance,
     /// absent for an address of its own, or `shared_ip` to share its host's
     /// address (a slice of its ports) where the offering lists that tier.
@@ -4541,6 +4543,12 @@ impl UpdateInstanceRequest {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RedeployInstanceRequest {
+    /// A catalog template slug, given instead of `image` or `stock_image`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// Consent to replace any existing automatic deployment rule for this target.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replace_automation_rule: bool,
     /// As [`CreateContainerRequest::image`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
@@ -4623,12 +4631,31 @@ impl RedeploySetting {
 }
 
 impl RedeployInstanceRequest {
-    /// Refuse a setting both given and cleared.
+    /// Check template exclusivity and refuse a setting both given and cleared.
     ///
     /// # Errors
     ///
     /// The refusal's words, which name the setting.
     pub fn validate(&self) -> Result<(), String> {
+        if self.template.is_some() {
+            if self.image.is_some() || self.stock_image.is_some() || self.candidate_run_id.is_some()
+            {
+                return Err("a template is selected instead of an image".into());
+            }
+            if self.env.is_some()
+                || self.entrypoint.is_some()
+                || self.command.is_some()
+                || self.user.is_some()
+                || self.workdir.is_some()
+                || self.stop_timeout_seconds.is_some()
+                || self.restart_policy.is_some()
+                || !self.clear.is_empty()
+            {
+                return Err("a template takes no environment or container overrides".into());
+            }
+        } else if self.replace_automation_rule {
+            return Err("automatic deployment replacement confirmation requires a template".into());
+        }
         for setting in &self.clear {
             let given = match setting {
                 RedeploySetting::Entrypoint => self.entrypoint.is_some(),
@@ -5589,6 +5616,10 @@ pub struct ImageView {
     reason = "independent facts of the API's instance view"
 )]
 pub struct InstanceView {
+    /// The installed rental template, when the root was created from one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+
     pub instance_id: Uuid,
     pub offering_id: String,
     /// The backup this VM was created from, if any; an in-place restore
@@ -6198,6 +6229,21 @@ pub struct StockImage {
     /// configuration stored before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_ssh_key_types: Vec<String>,
+}
+
+/// A preconfigured application for a container instance.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RentalTemplateView {
+    pub slug: String,
+    pub display_name: String,
+    /// The instance type the template installs on.
+    pub kind: InstanceKind,
+    /// The underpinning VM image, when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_image: Option<String>,
+    pub guest_ports: Vec<u16>,
 }
 
 /// A stock image a container instance may run (`ListContainerImages`).

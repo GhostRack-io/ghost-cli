@@ -1795,6 +1795,7 @@ mod tests {
         // As `ghost account approve` makes it from a `create_from_backup`
         // request: no SSH keys, cloud-init, name or startup command.
         let create_body = serde_json::to_string(&CreateInstanceRequest {
+            template: None,
             cloud_bandwidth: None,
             root_disk_bytes: None,
             gateway_option: None,

@@ -319,6 +319,7 @@ fn exit_codes_map_as_a_shell_does() {
 
 fn instance_fixture() -> InstanceView {
     InstanceView {
+        template: None,
         copy_minimum_disk_bytes: None,
         host_uplink_mbit: None,
         gateway_bandwidth: None,

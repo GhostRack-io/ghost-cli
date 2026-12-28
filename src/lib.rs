@@ -74,18 +74,19 @@ use ghostrack_client_api::{
         ListInstanceSnapshots, ListInstanceTags, ListInstanceUpgrades, ListInstances, ListIpPools,
         ListJobs, ListLocations, ListNotifications, ListOfferings, ListPayouts, ListPrivateRenters,
         ListProviderConversions, ListProviderHosts, ListProviderOutages, ListProviderReviews,
-        ListSessions, ListTickets, MigrateAccountSeed, MoveGatewayLocation, MoveInstance,
-        ProviderHostBackupRecovery, RecoverHostBackup, RedeployInstance, ReinstallInstance,
-        RemoveHttpProxyEntry, RemoveIpAddress, RemovePrivateRenter, RemoveWebsitePassword,
-        RenameInstance, RequestProviderDisplayName, RescueInstance, ResetInstanceAccess,
-        ResetInstanceSnapshot, RestoreBackup, RetireHost, RetryHostAgentUpdate, RevokeSession,
-        RevokeSessions, RotateGatewayKeys, SaveHttpProxyEntry, ScheduleHostRetirement,
-        ScheduleInstanceRetirement, SetBackupSchedule, SetHostAgentUpdatePolicy, SetHostPrivate,
-        SetHostRentalAdmission, SetHostUplink, SetIncidentState, SetInstanceBandwidthLimit,
-        SetInstanceFirewall, SetInstancePower, SetPayoutAddress, SetPortForwards, SetTagRedundant,
-        SetTicketState, SetWebsitePassword, StartAgentUpdateSequence, StopAgentUpdateSequence,
-        TagInstance, UnlinkGithub, UpdateHostPricing, UpdateInstance, UpgradeInstance,
-        WithdrawProviderDisplayName, WriteProviderReview,
+        ListRentalTemplates, ListSessions, ListTickets, MigrateAccountSeed, MoveGatewayLocation,
+        MoveInstance, ProviderHostBackupRecovery, RecoverHostBackup, RedeployInstance,
+        ReinstallInstance, RemoveHttpProxyEntry, RemoveIpAddress, RemovePrivateRenter,
+        RemoveWebsitePassword, RenameInstance, RequestProviderDisplayName, RescueInstance,
+        ResetInstanceAccess, ResetInstanceSnapshot, RestoreBackup, RetireHost,
+        RetryHostAgentUpdate, RevokeSession, RevokeSessions, RotateGatewayKeys, SaveHttpProxyEntry,
+        ScheduleHostRetirement, ScheduleInstanceRetirement, SetBackupSchedule,
+        SetHostAgentUpdatePolicy, SetHostPrivate, SetHostRentalAdmission, SetHostUplink,
+        SetIncidentState, SetInstanceBandwidthLimit, SetInstanceFirewall, SetInstancePower,
+        SetPayoutAddress, SetPortForwards, SetTagRedundant, SetTicketState, SetWebsitePassword,
+        StartAgentUpdateSequence, StopAgentUpdateSequence, TagInstance, UnlinkGithub,
+        UpdateHostPricing, UpdateInstance, UpgradeInstance, WithdrawProviderDisplayName,
+        WriteProviderReview,
     },
     flake_ref::{RefKind, exact_ref},
     hypervisor::{GuestInitializationStatus, HostMode, PowerState, RestartPolicy},
@@ -552,6 +553,8 @@ enum CatalogCommand {
     /// (`instance create --stock-image`): distributions that run their own
     /// init system and answer SSH with the account's keys, as a VM does.
     ContainerImages,
+    /// List applications available as rental templates.
+    Templates,
     /// Show a provider: its name, rating, completed-day uptime and
     /// abandonment record, and where it lists offerings.
     #[command(alias = "provider-reliability")]
@@ -2187,16 +2190,19 @@ impl From<CloneHostArg> for CloneHost {
     }
 }
 
-// What the instance runs is given explicitly, one of the four: no source
+// What the instance runs is given explicitly: no source
 // is guessed, whichever kind its offering is offered as by default, and the
 // usage error of none names them all.
 #[derive(Args)]
 #[command(group(
     clap::ArgGroup::new("source")
         .required(true)
-        .args(["image", "backup", "clone", "container", "stock_image"])
+        .args(["image", "backup", "clone", "container", "stock_image", "template"])
 ))]
 struct CreateInstanceArgs {
+    /// Application template slug, from `ghost catalog templates`.
+    #[arg(long, conflicts_with_all = ["cloud_init_file", "startup_command", "startup_command_file"])]
+    template: Option<String>,
     /// Offering ID, from `ghost catalog offerings`.
     #[arg(long)]
     offering: String,
@@ -2219,7 +2225,7 @@ struct CreateInstanceArgs {
     clone: Option<InstanceReference>,
     /// same: on the instance's host; other: on any other host; default:
     /// its host when it has room.
-    #[arg(long, value_name = "HOST", value_enum, conflicts_with_all = ["image", "backup", "container", "stock_image"])]
+    #[arg(long, value_name = "HOST", value_enum, conflicts_with_all = ["image", "backup", "container", "stock_image", "template"])]
     clone_host: Option<CloneHostArg>,
     #[command(flatten)]
     spec: ContainerArgs,
@@ -2619,9 +2625,13 @@ struct UpdateArgs {
 #[command(group(
     clap::ArgGroup::new("redeploy_image")
         .required(true)
-        .args(["container", "stock_image"])
+        .args(["container", "stock_image", "template"])
 ))]
 struct RedeployArgs {
+    /// Application template slug, from `ghost catalog templates`. With --yes,
+    /// replaces any existing automatic deployment rule.
+    #[arg(long)]
+    template: Option<String>,
     /// Instance ID or name, from `ghost instance list`.
     #[arg(value_name = "INSTANCE", value_parser = parse_instance_reference)]
     instance_id: InstanceReference,
@@ -8053,6 +8063,10 @@ async fn execute_catalog(api: &ApiClient, command: &CatalogCommand) -> Result<Va
             let images: Vec<ImageView> = api.read(&ListImages, "").await?;
             to_value(images)
         }
+        CatalogCommand::Templates => {
+            let templates = api.read(&ListRentalTemplates, "").await?;
+            to_value(templates)
+        }
         CatalogCommand::ContainerImages => {
             let images: Vec<ContainerImageView> = api.read(&ListContainerImages, "").await?;
             to_value(images)
@@ -10089,6 +10103,7 @@ async fn approve_browser_operation(
                     cli,
                     api,
                     &InstanceCommand::Create(Box::new(CreateInstanceArgs {
+                        template: None,
                         offering: offering_id,
                         image: None,
                         backup: Some(backup_id),
@@ -11008,8 +11023,20 @@ async fn execute_instance(
                 )
                 .await?;
             }
-            if args.spec.stock_image.is_some() {
+            // A catalog read can be slightly stale. Admission checks the recipe, and
+            // a retried request can replay even when the template is no longer listed.
+            let template = rental_template(api, args.template.as_deref()).await;
+            if args.spec.stock_image.is_some()
+                || template
+                    .as_ref()
+                    .is_some_and(|template| template.stock_image.is_some())
+            {
                 require_stock_image_keys(api, &ssh_public_keys).await?;
+            } else if template
+                .as_ref()
+                .is_some_and(|template| template.kind == InstanceKind::Vm)
+            {
+                require_login_material(api, &ssh_public_keys, None).await?;
             }
             // A restored system keeps its keys and sshd settings, which the
             // platform's key and command parts would reset; the renter's own
@@ -11064,7 +11091,10 @@ async fn execute_instance(
                 Some(disk::DiskSize::Multiple(_) | disk::DiskSize::Bytes(_))
             );
             let quote = if show_progress || needs_bandwidth_quote || needs_disk_quote {
-                let kind = quoted_kind(container.is_some(), args.image.is_some());
+                let kind = template
+                    .as_ref()
+                    .map(|template| template.kind)
+                    .or_else(|| quoted_kind(container.is_some(), args.image.is_some()));
                 quote_offering(
                     api,
                     &args.offering,
@@ -11128,6 +11158,7 @@ async fn execute_instance(
                 offering_id: args.offering.clone(),
                 source,
                 container,
+                template: args.template.clone(),
                 gateway_tier,
                 gateway_location,
                 ssh_key_ids: named_keys_only(&ssh_public_keys),
@@ -11436,12 +11467,15 @@ async fn execute_instance(
             // private key given by mistake is refused before anything is
             // sent.
             let request = redeploy_request(args)?;
+            let stock_template = rental_template(api, args.template.as_deref())
+                .await
+                .is_some_and(|template| template.stock_image.is_some());
             if !args.yes {
                 let (instance_id, instance) = preview_instance(api, &args.instance_id).await?;
                 let sentence = redeploy_confirmation(&request, instance.as_ref());
                 // Its snapshots go with its disk (item 298).
                 let dropped = snapshots_dropped_line(api, instance.as_ref()).await;
-                let keys = if request.stock_image.is_some() {
+                let keys = if request.stock_image.is_some() || stock_template {
                     login_keys_preview(
                         api,
                         &args.ssh_keys,
@@ -11455,7 +11489,8 @@ async fn execute_instance(
                 let becomes = request
                     .image
                     .clone()
-                    .or_else(|| request.stock_image.clone());
+                    .or_else(|| request.stock_image.clone())
+                    .or_else(|| request.template.clone());
                 return Err(Preview::new(
                     instance_preview_title(
                         "Redeploy",
@@ -11479,7 +11514,7 @@ async fn execute_instance(
             // Read as before the command had a preview, which now takes
             // the words; the backend refuses what it must.
             let _: Option<InstanceView> = api.read(&GetInstance { instance_id }, "").await.ok();
-            if args.spec.stock_image.is_some() {
+            if args.spec.stock_image.is_some() || stock_template {
                 require_stock_image_keys(api, &request.ssh_public_keys).await?;
             }
             let accepted: JobAccepted = api
@@ -16924,6 +16959,18 @@ impl ContainerArgs {
     }
 }
 
+async fn rental_template(
+    api: &ApiClient,
+    slug: Option<&str>,
+) -> Option<ghostrack_client_api::website::RentalTemplateView> {
+    let slug = slug?;
+    api.read(&ListRentalTemplates, "")
+        .await
+        .ok()?
+        .into_iter()
+        .find(|template| template.slug == slug)
+}
+
 /// The container instance `instance create` asks for, `None` for a VM; or
 /// the refusal, before anything is sent, of what does not fit: a
 /// container's options without a container, a stock image's overrides of
@@ -17006,6 +17053,8 @@ fn redeploy_request(args: &RedeployArgs) -> Result<RedeployInstanceRequest> {
         .into());
     }
     let request = RedeployInstanceRequest {
+        template: args.template.clone(),
+        replace_automation_rule: args.template.is_some() && args.yes,
         image: spec.container.clone(),
         stock_image: spec.stock_image.clone(),
         env,
@@ -17070,8 +17119,13 @@ fn redeploy_confirmation(
         None => "the instance's volumes and the VOLUME paths of the current and the new image"
             .to_owned(),
     };
+    let automation = if request.template.is_some() {
+        ". This replaces any existing automatic deployment rule. Repeat with --yes"
+    } else {
+        "; repeat with --yes"
+    };
     format!(
-        "a redeploy replaces everything on the instance's root disk but the paths it keeps: {kept}. The instance is stopped meanwhile, and rolled back to how it was if the redeploy fails; repeat with --yes"
+        "a redeploy replaces everything on the instance's root disk but the paths it keeps: {kept}. The instance is stopped meanwhile, and rolled back to how it was if the redeploy fails{automation}"
     )
 }
 
@@ -22618,6 +22672,7 @@ mod tests {
         let seed = seed.to_str().unwrap().to_owned();
         let instance_id = Uuid::now_v7();
         let instance = InstanceView {
+            template: None,
             copy_minimum_disk_bytes: None,
             host_uplink_mbit: None,
             gateway_bandwidth: None,
