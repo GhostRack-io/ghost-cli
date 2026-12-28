@@ -14460,6 +14460,8 @@ fn job_step_words(key: &str) -> String {
         "delete_local_backup" => "deleting the local backup",
         "verify_backup" => "verifying the backup",
         "verify_backup_pool" => "verifying the backup pool",
+        "ensure_pool" => "preparing the pool",
+        "configure_pool_router" => "starting the pool's router",
         "provision_gateway" => "setting up the gateway",
         "prepare_gateway_tunnel" => "preparing the gateway tunnel",
         "rebind_gateway_tunnel" => "rebinding the gateway tunnel",
