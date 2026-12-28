@@ -49,6 +49,10 @@ pub enum CpuTier {
     #[serde(rename = "shared_8x")]
     #[cfg_attr(feature = "clap", value(name = "shared_8x"))]
     Shared8x,
+    /// Sixteen vCPUs to a logical CPU, for container instances only.
+    #[serde(rename = "shared_16x")]
+    #[cfg_attr(feature = "clap", value(name = "shared_16x"))]
+    Shared16x,
     /// A variant of a newer release, which this one does not know.
     #[serde(other)]
     #[cfg_attr(feature = "clap", value(skip))]
@@ -56,9 +60,7 @@ pub enum CpuTier {
 }
 
 impl CpuTier {
-    /// Whether a VM may have the tier: every tier but [`Self::Shared8x`],
-    /// which is for container instances only, and a tier of a newer
-    /// release.
+    /// Whether a VM may have this tier.
     #[must_use]
     pub const fn takes_vms(self) -> bool {
         matches!(self, Self::Shared1x | Self::Shared2x | Self::Shared4x)
@@ -72,9 +74,40 @@ impl CpuTier {
             Self::Shared2x => Some(2),
             Self::Shared4x => Some(4),
             Self::Shared8x => Some(8),
+            Self::Shared16x => Some(16),
             Self::Unknown => None,
         }
     }
+    /// The thousandths of a logical CPU to reserve, rounded up so fractional
+    /// shares cannot overfill a CPU cap. Unknown tiers have no share ratio.
+    #[must_use]
+    pub fn reserved_cpu_millis(self, vcpu_count: u32) -> Option<u64> {
+        Some((u64::from(vcpu_count) * 1000).div_ceil(u64::from(self.share_ratio()?)))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn shared_16x_reserves_rounded_cpu_and_takes_only_containers() {
+    let tier = CpuTier::Shared16x;
+    assert_eq!(tier.share_ratio(), Some(16));
+    assert_eq!(tier.reserved_cpu_millis(1), Some(63));
+    assert_eq!(tier.reserved_cpu_millis(2), Some(125));
+    assert!(!tier.takes_vms());
+    assert_eq!(serde_json::to_string(&tier).unwrap(), "\"shared_16x\"");
+    assert_eq!(
+        serde_json::from_str::<CpuTier>("\"shared_16x\"").unwrap(),
+        tier
+    );
+    assert_eq!(
+        serde_json::from_str::<CpuTier>("\"shared_future\"").unwrap(),
+        CpuTier::Unknown
+    );
+    #[cfg(feature = "clap")]
+    assert_eq!(
+        <CpuTier as clap::ValueEnum>::from_str("shared_16x", false),
+        Ok(tier)
+    );
 }
 
 /// A size's CPU label: its vCPU count, such as "1 vCPU" or "4 vCPU".

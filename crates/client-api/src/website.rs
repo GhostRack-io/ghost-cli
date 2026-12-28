@@ -2961,7 +2961,7 @@ pub struct OfferingView {
     /// What the offering can be rented as, a VM first: a VM where its size
     /// has the platform's minimum memory and root disk of a VM
     /// (`minimum_instance_memory_bytes`, `minimum_instance_disk_bytes`)
-    /// and a tier a VM takes (every one but Shared 8x), a container
+    /// and a tier a VM takes (Shared 1x, 2x or 4x), a container
     /// instance where it has their minimums
     /// (`minimum_container_memory_bytes`, `minimum_container_disk_bytes`).
     /// The renter chooses; the host, size and prices are the same. Absent
@@ -9134,6 +9134,9 @@ pub struct ProviderHostDetailView {
     /// false from a backend of before.
     #[serde(default)]
     pub extra_memory_sizes: bool,
+    /// Whether the host's agent takes Shared 16x sizes. False from an older backend.
+    #[serde(default)]
+    pub shared_16x_sizes: bool,
     /// The least the host's whole compute earnings may be in a publication
     /// of its pricing (item 203), in micro-USD a 30-day month: the
     /// platform's least per vCPU and per GiB of RAM over what the host
@@ -9337,7 +9340,7 @@ pub struct ProviderHostNumaNodeView {
     pub allocated_cpu_millis: u64,
     pub allocated_memory_bytes: u64,
     /// The maximum instances, VMs and containers together, on the node:
-    /// no more than eight per logical CPU (one-vCPU Shared 8x shares), or four
+    /// no more than 16 per logical CPU for metadata sizing, or four
     /// per logical CPU in older responses.
     #[serde(default)]
     pub instance_limit: u32,
