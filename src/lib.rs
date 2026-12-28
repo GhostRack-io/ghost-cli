@@ -2005,7 +2005,7 @@ enum InstanceCommand {
     Update(UpdateArgs),
     /// List the sizes an instance can resize to on its host.
     ///
-    /// Includes same-disk downgrades when available, with the price,
+    /// Includes downgrades when available, with the price,
     /// reservation change, and whether the host has room now.
     Upgrades {
         /// Instance ID or name, from `ghost instance list`.
@@ -2016,7 +2016,9 @@ enum InstanceCommand {
     ///
     /// A running instance restarts with the new CPUs and memory. An upgrade
     /// can grow the disk. Use --downgrade to select a smaller CPU or memory
-    /// shape with the same disk. The new price starts when the job succeeds.
+    /// shape, and --disk with it for a smaller disk. A change of the disk
+    /// deletes the instance's snapshots. The new price starts when the job
+    /// succeeds.
     Upgrade(UpgradeArgs),
     /// Move an instance to another host of its LAN mesh, at that host's
     /// offering, or to another offering of its own host.
@@ -2154,8 +2156,9 @@ enum InstanceCommand {
     /// it to the snapshot: `ghost instance snapshot reset INSTANCE SNAPSHOT
     /// --wait` returns once it runs again. A snapshot is not a backup: its
     /// host keeps it, and removes it when it needs the space; a reset of
-    /// one removed fails as `evicted_for_space`. A reinstall, a redeploy, an
-    /// upgrade of the disk and the instance's deletion delete its snapshots.
+    /// one removed fails as `evicted_for_space`. A reinstall, a redeploy, a
+    /// change of the disk's size and the instance's deletion delete its
+    /// snapshots.
     Snapshot(SnapshotArgs),
     /// Irreversibly enqueue instance deletion.
     ///
@@ -2669,12 +2672,13 @@ struct UpgradeArgs {
     /// The offering of the size, from `ghost instance upgrades`.
     #[arg(long, value_name = "OFFERING")]
     offering: String,
-    /// Authorize a smaller CPU or memory shape with the same disk.
+    /// Authorize a smaller CPU, memory or disk.
     #[arg(long)]
     downgrade: bool,
     /// Root disk after the resize: `2x`, `3x` or `4x` of the offering's, or
-    /// whole GiB up to 4x, such as `96GiB`. It never shrinks; without the
-    /// flag the instance keeps its disk, or gets the offering's when larger.
+    /// whole GiB up to 4x, such as `96GiB`. A smaller disk needs
+    /// `--downgrade`; without the flag the instance keeps its disk, or gets
+    /// the offering's when larger.
     #[arg(long, value_name = "SIZE", value_parser = disk::parse_disk_size)]
     disk: Option<disk::DiskSize>,
     /// Maximum quoted trial hold to move to cash, in microdollars.
