@@ -15137,14 +15137,19 @@ fn offering_quote(
             ),
         ));
     }
+    let monthly = if extra.is_some() { "" } else { "Monthly" };
     if let Some((base, tier)) = &gateway {
-        rows.push(QuoteRow::Money("", pretty::dollars(*base), tier.clone()));
+        rows.push(QuoteRow::Money(
+            monthly,
+            pretty::dollars(*base),
+            tier.clone(),
+        ));
     }
     // A cloud offering's address, which its balance hold includes a month
     // of: its own, or its shared IP, which the host's fixed price includes.
     if !shared_ip_included && address > 0 {
         rows.push(QuoteRow::Money(
-            "",
+            if gateway.is_some() { "" } else { monthly },
             pretty::dollars(address),
             "address".to_owned(),
         ));
@@ -25832,6 +25837,37 @@ mod tests {
         .join("\n");
         assert!(quote.contains("96 GiB disk"), "{quote}");
         assert!(!quote.contains("Monthly"), "{quote}");
+    }
+
+    #[test]
+    fn an_offering_quote_labels_recurring_charges_without_a_disk_rate() {
+        let home = listed_offering(HostMode::HomeGateway);
+        let mut cloud = listed_offering(HostMode::CloudRouted);
+        cloud.address_microusd_per_month = 3_000_000;
+        for (offering, tier, charge) in [
+            (
+                home,
+                Some(GatewayTier::HighBandwidth),
+                "$15.00  Dedicated gateway",
+            ),
+            (cloud, None, "$3.00  address"),
+        ] {
+            let offering = only_standard_disk_fits(&offering);
+            let disk =
+                disk::rental_disk(&offering, disk::DiskSize::Multiple(2), None, true).unwrap();
+            assert_eq!(disk.extra_microusd_per_month, None);
+            let lines = offering_quote(&offering, tier, None, None, Some(disk), false);
+            let monthly = lines
+                .iter()
+                .filter_map(|line| line.trim_start().strip_prefix("Monthly"))
+                .map(str::trim_start)
+                .collect::<Vec<_>>();
+            assert_eq!(monthly, [charge], "{lines:#?}");
+            assert!(
+                !lines.iter().any(|line| line.contains("at full CPU")),
+                "{lines:#?}"
+            );
+        }
     }
 
     #[test]
