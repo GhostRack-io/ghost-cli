@@ -467,6 +467,11 @@ impl BuilderApi {
                 };
                 format!("no builder is available{places} now ({status})")
             }
+            (StatusCode::FORBIDDEN, _) if code.as_deref() == Some("trial_limit") => {
+                format!(
+                    "too many builders at once for a trial; a deposit lifts the trial's limits ({status})"
+                )
+            }
             (StatusCode::PAYMENT_REQUIRED, _) => match funds {
                 Some(funds) => format!("{funds} ({status})"),
                 None => {
