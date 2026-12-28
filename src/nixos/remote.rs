@@ -96,16 +96,16 @@ impl SourceUpload {
 
 impl Created {
     /// The tier and the hold, before the build is queued:
-    /// `Holds $0.0500 for a ≥ 2,000 builder, 2 h at most`.
+    /// `Holds $0.0500 for tier 2k builder, 2 h at most`.
     fn hold_line(&self) -> Option<String> {
-        let tier = tier_name(self.tier.as_deref()?);
+        let tier = self.tier.as_deref()?;
         let cap = cap_text(self.max_seconds?);
         Some(match self.hold_microusd {
             Some(hold) => format!(
-                "Holds {} for a {tier} builder, {cap} at most",
+                "Holds {} for tier {tier} builder, {cap} at most",
                 dollars(hold)
             ),
-            None => format!("A {tier} builder, {cap} at most"),
+            None => format!("Tier {tier} builder, {cap} at most"),
         })
     }
 
@@ -148,11 +148,6 @@ impl Status {
         matches!(self.state.as_str(), "done" | "failed" | "cancelled")
     }
 
-    /// The tier as people read it: `≥ 4,000`.
-    fn tier_name(&self) -> String {
-        tier_name(&self.tier)
-    }
-
     /// What the build prints at its end.
     pub fn receipt(&self) -> Value {
         let mut receipt = json!({
@@ -171,17 +166,6 @@ impl Status {
             receipt["release_id"] = json!(self.generation_id);
         }
         receipt
-    }
-}
-
-/// `≥ 12,000` for `12k`, whichever tiers the backend has; any other key as
-/// it is.
-fn tier_name(key: &str) -> String {
-    match key.strip_suffix('k') {
-        Some(digits) if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) => {
-            format!("≥ {digits},000")
-        }
-        _ => key.to_owned(),
     }
 }
 
@@ -208,7 +192,7 @@ fn dollars(microusd: u64) -> String {
 /// What a followed build's state change says, terse.
 fn state_line(status: &Status) -> Option<String> {
     match status.state.as_str() {
-        "queued" | "leasing" => Some(format!("Queued for a {} builder", status.tier_name())),
+        "queued" | "leasing" => Some(format!("Queued for tier {} builder", status.tier)),
         "building" => Some("Building".into()),
         "publishing" => Some("Uploading".into()),
         "done" => Some(format!(
@@ -665,21 +649,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_tier_reads_as_its_score() {
-        for (key, name) in [
-            ("2k", "≥ 2,000"),
-            ("12k", "≥ 12,000"),
-            ("24k", "≥ 24,000"),
-            ("64k", "≥ 64,000"),
-            ("k", "k"),
-            ("large", "large"),
-            ("", ""),
-        ] {
-            assert_eq!(tier_name(key), name);
-        }
-    }
-
-    #[test]
     fn a_public_build_names_its_release() {
         let generation = Uuid::from_u128(7);
         let public = Status {
@@ -973,7 +942,7 @@ mod tests {
         let created: Created = serde_json::from_value(created).unwrap();
         assert_eq!(
             created.hold_line().as_deref(),
-            Some("Holds $1.0000 for a ≥ 32,000 builder, 2\u{a0}h at most")
+            Some("Holds $1.0000 for tier 32k builder, 2\u{a0}h at most")
         );
     }
 
@@ -1133,7 +1102,7 @@ mod tests {
         };
         assert_eq!(
             state_line(&status("queued")).as_deref(),
-            Some("Queued for a ≥ 4,000 builder")
+            Some("Queued for tier 4k builder")
         );
         assert_eq!(state_line(&status("building")).as_deref(), Some("Building"));
         assert_eq!(
