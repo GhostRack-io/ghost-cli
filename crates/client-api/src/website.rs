@@ -9073,6 +9073,11 @@ pub struct ProviderHostDetailView {
     /// brings them back.
     #[serde(default)]
     pub sizes_below_minimum_disk: Vec<HostSizeView>,
+    /// Whether the host's agent takes the sizes with 1.5 times the memory
+    /// and disk of the cores they reserve, which only such a host offers;
+    /// false from a backend of before.
+    #[serde(default)]
+    pub extra_memory_sizes: bool,
     /// The least the host's whole compute earnings may be in a publication
     /// of its pricing (item 203), in micro-USD a 30-day month: the
     /// platform's least per vCPU and per GiB of RAM over what the host
@@ -9217,7 +9222,9 @@ pub struct HostCapacityRevisionProfileView {
     pub logical_cpu_limit: Option<u32>,
 }
 
-/// A size of VM a host's capacity profile yields.
+/// A size of VM a host's capacity profile yields. Its tier and vCPUs do
+/// not name it alone: two sizes may have the same, one with more memory and
+/// disk.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct HostSizeView {
     pub cpu_tier: CpuTier,

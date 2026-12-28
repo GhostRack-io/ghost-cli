@@ -653,8 +653,8 @@ fn ordered(map: &Map<String, Value>) -> Vec<(&String, &Value)> {
 /// Gives every size in `value`, a record with a sharing tier and its
 /// vCPUs, its CPU as a renter is told it ([`size_cpu_text`]) in a `cpu`
 /// field instead of its `vcpu_count`: its vCPUs alone, `4 vCPU`, as `ghost
-/// catalog offerings` and `ghost instance list` say them; the ladder's
-/// mid-step and the size after it differ in memory, disk and prices. The
+/// catalog offerings` and `ghost instance list` say them; sizes of as many
+/// vCPUs differ in memory, disk and prices. The
 /// tier itself is not shown ([`shown`]). A record with a `cpu` field of its
 /// own keeps it, and one without a tier its `vcpu_count`.
 fn name_size_cpus(value: &mut Value) {
