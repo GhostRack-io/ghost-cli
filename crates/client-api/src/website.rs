@@ -3947,6 +3947,10 @@ pub struct GatewayPriceOption {
     pub base_bandwidth_mbit: u32,
     #[serde(default)]
     pub bandwidth_options: Vec<GatewayBandwidthOffer>,
+    /// Whether an instance placed at this price gets a public IPv6 beside
+    /// its IPv4. Absent (false) from older backends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ipv6: bool,
 }
 
 /// A location a Dedicated IPv4 or shared IP instance of a home offering
