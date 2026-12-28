@@ -21418,9 +21418,8 @@ mod tests {
         assert!(found.is_empty(), "a fee in the help: {found:#?}");
     }
 
-    /// A usage error shows what the command takes, not the options that
-    /// were typed, and one of --image, --backup, --container and
-    /// --stock-image as the choice it is: no source is guessed.
+    /// A usage error shows the command's supported options and its required
+    /// choice of source, including a rental template.
     #[test]
     fn usage_errors_show_what_the_command_takes() {
         let usage_error = |arguments: &[&str]| {
@@ -21443,7 +21442,7 @@ mod tests {
         ]);
         assert!(
             create.contains(
-                "Usage: ghost instance create [OPTIONS] --offering <OFFERING> <--image <IMAGE>|--backup <BACKUP_ID>|--clone <INSTANCE>|--container <IMAGE>|--stock-image <SLUG>>"
+                "Usage: ghost instance create [OPTIONS] --offering <OFFERING> <--image <IMAGE>|--backup <BACKUP_ID>|--clone <INSTANCE>|--container <IMAGE>|--stock-image <SLUG>|--template <TEMPLATE>>"
             ),
             "{create}"
         );
