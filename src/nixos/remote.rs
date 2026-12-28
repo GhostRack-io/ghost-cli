@@ -96,16 +96,16 @@ impl SourceUpload {
 
 impl Created {
     /// The tier and the hold, before the build is queued:
-    /// `Holds $0.0500 for tier 2k builder, 2 h at most`.
+    /// `Holds $0.0500 for a builder of tier 2k, 2 h at most`.
     fn hold_line(&self) -> Option<String> {
         let tier = self.tier.as_deref()?;
         let cap = cap_text(self.max_seconds?);
         Some(match self.hold_microusd {
             Some(hold) => format!(
-                "Holds {} for tier {tier} builder, {cap} at most",
+                "Holds {} for a builder of tier {tier}, {cap} at most",
                 dollars(hold)
             ),
-            None => format!("Tier {tier} builder, {cap} at most"),
+            None => format!("Builder of tier {tier}, {cap} at most"),
         })
     }
 
@@ -192,7 +192,7 @@ fn dollars(microusd: u64) -> String {
 /// What a followed build's state change says, terse.
 fn state_line(status: &Status) -> Option<String> {
     match status.state.as_str() {
-        "queued" | "leasing" => Some(format!("Queued for tier {} builder", status.tier)),
+        "queued" | "leasing" => Some(format!("Queued for a builder of tier {}", status.tier)),
         "building" => Some("Building".into()),
         "publishing" => Some("Uploading".into()),
         "done" => Some(format!(
@@ -942,7 +942,7 @@ mod tests {
         let created: Created = serde_json::from_value(created).unwrap();
         assert_eq!(
             created.hold_line().as_deref(),
-            Some("Holds $1.0000 for tier 32k builder, 2\u{a0}h at most")
+            Some("Holds $1.0000 for a builder of tier 32k, 2\u{a0}h at most")
         );
     }
 
@@ -1102,7 +1102,7 @@ mod tests {
         };
         assert_eq!(
             state_line(&status("queued")).as_deref(),
-            Some("Queued for tier 4k builder")
+            Some("Queued for a builder of tier 4k")
         );
         assert_eq!(state_line(&status("building")).as_deref(), Some("Building"));
         assert_eq!(
