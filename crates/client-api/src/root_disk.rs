@@ -1,5 +1,4 @@
-//! A rental's root disk above its size's standard one: what a renter may
-//! choose, what the extra costs and what a rental holds of the balance.
+//! A rental's root disk: what a renter may choose, how its size affects the price and what a rental holds of the balance.
 //! The backend, the host agent and `ghost` share these figures.
 
 use serde::{Deserialize, Serialize};
@@ -8,6 +7,36 @@ use serde::{Deserialize, Serialize};
 pub const MAX_ROOT_DISK_MULTIPLE: u64 = 4;
 
 const GIB: u64 = 1 << 30;
+
+/// The smallest root disk a size may have, before kind-specific minimums.
+#[must_use]
+pub const fn minimum_root_disk(standard_root_disk_bytes: u64) -> u64 {
+    standard_root_disk_bytes.div_ceil(2)
+}
+
+/// Whether a disk is in the size's range and is standard, already held,
+/// or a whole number of GiB.
+#[must_use]
+pub fn root_disk_allowed(standard: u64, disk: u64, held: Option<u64>) -> bool {
+    (minimum_root_disk(standard)..=maximum_root_disk(standard).unwrap_or(u64::MAX)).contains(&disk)
+        && (disk == standard || Some(disk) == held || disk.is_multiple_of(GIB))
+}
+
+/// The smaller presets, half and three quarters of standard rounded up
+/// to whole GiB, omitting standard and duplicates.
+#[must_use]
+pub fn root_disk_discount_choices(standard: u64) -> Vec<u64> {
+    let mut choices: Vec<_> = [2_u128, 3]
+        .into_iter()
+        .filter_map(|quarters| {
+            let disk =
+                (u128::from(standard) * quarters).div_ceil(4 * u128::from(GIB)) * u128::from(GIB);
+            u64::try_from(disk).ok().filter(|disk| *disk < standard)
+        })
+        .collect();
+    choices.dedup();
+    choices
+}
 
 /// The largest root disk a size with the standard disk
 /// `standard_root_disk_bytes` may have; `None` past 64 bits.
@@ -74,6 +103,53 @@ impl RootDiskRate {
         let price = (u128::from(self.microusd_numerator) * u128::from(extra_bytes))
             .checked_div(u128::from(self.bytes_denominator))?;
         u64::try_from(price).ok()
+    }
+}
+
+/// The monthly adjustment to both base and full prices. The magnitude
+/// is rounded down once, independent of the direction or previous disk.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RootDiskAdjustment {
+    Extra(u64),
+    Discount(u64),
+}
+
+impl RootDiskAdjustment {
+    #[must_use]
+    pub fn new(rate: Option<RootDiskRate>, standard: u64, sold: u64) -> Option<Self> {
+        if standard == sold {
+            return Some(Self::Extra(0));
+        }
+        let amount = rate?.price(standard.abs_diff(sold))?;
+        Some(if sold < standard {
+            Self::Discount(amount)
+        } else {
+            Self::Extra(amount)
+        })
+    }
+
+    #[must_use]
+    pub const fn apply(self, price: u64) -> Option<u64> {
+        match self {
+            Self::Extra(amount) => price.checked_add(amount),
+            Self::Discount(amount) => price.checked_sub(amount),
+        }
+    }
+
+    #[must_use]
+    pub const fn extra(self) -> u64 {
+        match self {
+            Self::Extra(amount) => amount,
+            Self::Discount(_) => 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn discount(self) -> u64 {
+        match self {
+            Self::Discount(amount) => amount,
+            Self::Extra(_) => 0,
+        }
     }
 }
 
@@ -147,6 +223,26 @@ mod tests {
         for disk in root_disk_choices(odd) {
             assert!(disk <= maximum_root_disk(odd).unwrap());
         }
+    }
+
+    #[test]
+    fn discounted_presets_round_up_and_deduplicate() {
+        assert_eq!(root_disk_discount_choices(48 * GIB), [24 * GIB, 36 * GIB]);
+        assert_eq!(
+            root_disk_discount_choices(21 * GIB / 2 + 1024),
+            [6 * GIB, 8 * GIB]
+        );
+        assert_eq!(root_disk_discount_choices(2 * GIB), [GIB]);
+        assert!(root_disk_discount_choices(GIB / 2).is_empty());
+        assert!(root_disk_discount_choices(0).is_empty());
+        assert!(!root_disk_allowed(48 * GIB, 23 * GIB, None));
+        assert!(!root_disk_allowed(48 * GIB, 24 * GIB + 1, None));
+        assert!(root_disk_allowed(
+            48 * GIB,
+            24 * GIB + 1,
+            Some(24 * GIB + 1)
+        ));
+        assert!(root_disk_allowed(48 * GIB, 36 * GIB, None));
     }
 
     #[test]

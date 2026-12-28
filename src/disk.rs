@@ -1,9 +1,10 @@
-//! `--disk`: a root disk above the size's standard one, on `ghost instance
+//! `--disk`: a root disk sized for the rental, on `ghost instance
 //! create`, `move` and `upgrade`.
 
 use anyhow::Result;
 use ghostrack_client_api::root_disk::{
-    MAX_ROOT_DISK_MULTIPLE, maximum_root_disk, root_disk_multiple,
+    MAX_ROOT_DISK_MULTIPLE, RootDiskAdjustment, maximum_root_disk, minimum_root_disk,
+    root_disk_multiple,
 };
 use ghostrack_client_api::website::{InstanceUpgradeView, OfferingView};
 use uuid::Uuid;
@@ -44,30 +45,31 @@ pub(crate) fn disk_flag(bytes: u64) -> String {
     format!(" --disk {}GiB", bytes >> 30)
 }
 
-/// A rental's root disk with what it adds a month to the base price and to
+/// A rental's root disk with its monthly adjustment to the base price and to
 /// the price at full CPU.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct RentalDisk {
     pub(crate) bytes: u64,
-    pub(crate) extra_microusd_per_month: u64,
+    pub(crate) adjustment: RootDiskAdjustment,
 }
 
 /// The disk `size` names of a size whose standard disk is `standard`,
 /// refused outside its range as the backend refuses it.
 fn within_range(size: DiskSize, standard: u64) -> Result<u64> {
     let maximum = maximum_root_disk(standard).unwrap_or(u64::MAX);
+    let minimum = minimum_root_disk(standard);
     let bytes = match size {
         DiskSize::Multiple(multiple) => root_disk_multiple(standard, multiple),
         DiskSize::Bytes(bytes) | DiskSize::Approved(bytes) => Some(bytes),
     };
     bytes
-        .filter(|bytes| (standard..=maximum).contains(bytes))
+        .filter(|bytes| (minimum..=maximum).contains(bytes))
         .ok_or_else(|| {
             typed_refusal(
                 "invalid_request",
                 format!(
                     "this size takes a root disk of {} to {}",
-                    pretty::binary_size(standard),
+                    pretty::binary_size(minimum),
                     pretty::binary_size(maximum)
                 ),
             )
@@ -84,11 +86,8 @@ pub(crate) fn rental_disk(
 ) -> Result<RentalDisk> {
     let bytes = within_range(size, offering.root_disk_bytes)?;
     let largest = offering.largest_root_disk(host);
-    match offering.root_disk_extra(bytes) {
-        Some(extra_microusd_per_month) if bytes <= largest => Ok(RentalDisk {
-            bytes,
-            extra_microusd_per_month,
-        }),
+    match offering.root_disk_adjustment(bytes) {
+        Some(adjustment) if bytes <= largest => Ok(RentalDisk { bytes, adjustment }),
         _ => Err(typed_refusal(
             "capacity_unavailable",
             format!(
@@ -168,11 +167,11 @@ mod tests {
             within_range(DiskSize::Multiple(3), 21 * GIB / 2).unwrap(),
             31 * GIB
         );
-        for bytes in [47 * GIB, 193 * GIB] {
+        for bytes in [23 * GIB, 193 * GIB] {
             let refused = within_range(DiskSize::Bytes(bytes), 48 * GIB).unwrap_err();
             assert_eq!(
                 refused.to_string(),
-                "this size takes a root disk of 48 GiB to 192 GiB"
+                "this size takes a root disk of 24 GiB to 192 GiB"
             );
         }
     }

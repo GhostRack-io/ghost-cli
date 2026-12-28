@@ -3,7 +3,10 @@ use crate::hypervisor::{
     CpuTier, DriveKind, GuestFirmware, GuestInitializationStatus, HostMode, ImageCacheState,
     PowerState, RestartPolicy, StorageBackend, StorageDeviceInventory,
 };
-use crate::root_disk::{RootDiskOption, RootDiskRate, instance_balance_reservation_microusd};
+use crate::root_disk::{
+    RootDiskAdjustment, RootDiskOption, RootDiskRate, instance_balance_reservation_microusd,
+    minimum_root_disk,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -3099,9 +3102,13 @@ pub struct OfferingView {
     /// `GET /v1/catalog/offerings/{offering_id}` carries them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub root_disk_options: Vec<RootDiskOption>,
-    /// The exact price of a byte of root disk above standard, for a size
-    /// not among `root_disk_options`; carried as they are, where a host has
-    /// room above standard.
+    /// Smaller root disks offered by default. Only the offering detail carries them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub root_disk_discounts: Vec<RootDiskDiscount>,
+    /// Sold disk minimums for custom quotes, by kind. Only the offering detail carries them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_disk_floors: Option<RootDiskFloors>,
+    /// The exact price of a byte of root disk above or below standard. Only the offering detail carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_disk_rate: Option<RootDiskRate>,
     /// The least an instance holds of the balance, and the days of its base
@@ -3112,6 +3119,26 @@ pub struct OfferingView {
     pub minimum_instance_reservation_microusd: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_reservation_days: Option<u32>,
+}
+
+/// A smaller root disk available for an offering.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RootDiskDiscount {
+    pub root_disk_bytes: u64,
+    pub discount_microusd_per_month: u64,
+    pub discount_reservation_microusd: u64,
+    #[serde(default)]
+    pub local_backups: bool,
+    pub kinds: Vec<InstanceKind>,
+}
+
+/// The runtime sold disk floors for the kinds an offering supports.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RootDiskFloors {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<u64>,
 }
 
 /// A continent a builder may be placed on, by its name.
@@ -3356,6 +3383,39 @@ impl OfferingView {
             0 => Some(0),
             extra => self.root_disk_rate?.price(extra),
         }
+    }
+
+    /// The smallest sold disk for this kind, when the server supports discounted disks.
+    #[must_use]
+    pub fn root_disk_floor(&self, kind: InstanceKind) -> Option<u64> {
+        let floors = self.root_disk_floors?;
+        let floor = match kind {
+            InstanceKind::Vm => floors.vm?,
+            InstanceKind::Container => floors.container?,
+            InstanceKind::Unknown => return None,
+        };
+        Some(floor.max(minimum_root_disk(self.root_disk_bytes)))
+    }
+
+    /// The monthly price adjustment for a disk sold by this server.
+    #[must_use]
+    pub fn root_disk_adjustment(&self, bytes: u64) -> Option<RootDiskAdjustment> {
+        if !crate::root_disk::root_disk_allowed(self.root_disk_bytes, bytes, None)
+            || (bytes < self.root_disk_bytes && self.root_disk_floors.is_none())
+        {
+            return None;
+        }
+        RootDiskAdjustment::new(self.root_disk_rate, self.root_disk_bytes, bytes)
+    }
+
+    /// The compute hold after adding paid bandwidth to the adjusted base price.
+    #[must_use]
+    pub fn compute_reservation(&self, base: u64, bandwidth: u64) -> Option<u64> {
+        Some(instance_balance_reservation_microusd(
+            self.minimum_instance_reservation_microusd?,
+            self.instance_reservation_days?,
+            base.checked_add(bandwidth)?,
+        ))
     }
 
     /// What an instance holds of the balance beyond the offering's
@@ -4102,7 +4162,7 @@ pub struct CreateInstanceRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud_bandwidth: Option<CloudBandwidthQuote>,
     /// The root disk: the offering's standard `root_disk_bytes`, or a whole
-    /// number of GiB above it, at most
+    /// number of GiB from half standard to
     /// [`crate::root_disk::MAX_ROOT_DISK_MULTIPLE`] times it. Absent, the
     /// standard one. A backend before it refuses the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5069,6 +5129,9 @@ pub struct InstanceUpgradeView {
     /// with [`InstanceUpgradeQuery::include_disk`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_disk_extra_microusd_per_month: Option<u64>,
+    /// What the base price saves for the disk below standard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_disk_discount_microusd_per_month: Option<u64>,
     pub base_price_microusd_per_month: u64,
     pub full_utilization_price_microusd_per_month: u64,
     /// What the resize adds to the instance's hold.

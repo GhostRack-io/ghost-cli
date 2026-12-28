@@ -2261,8 +2261,8 @@ struct CreateInstanceArgs {
     /// Cloud bandwidth in Mbit/s and its monthly extra in USD, such as `250M@4.00`.
     #[arg(long = "bandwidth", value_name = "SPEEDM@PRICE", value_parser = |value: &str| parse_cloud_bandwidth(value).map(RentalBandwidth::Terms))]
     cloud_bandwidth: Option<RentalBandwidth>,
-    /// Root disk: `2x`, `3x` or `4x` of the offering's, or whole GiB up to
-    /// 4x, such as `96GiB`. The GiB above the offering's cost extra per month.
+    /// Root disk: `2x`, `3x` or `4x` of the offering's, or whole GiB from
+    /// half to 4x, such as `96GiB`. A smaller disk saves on the monthly price.
     #[arg(long, value_name = "SIZE", value_parser = disk::parse_disk_size)]
     disk: Option<disk::DiskSize>,
     /// OpenSSH public key line for root; repeat for multiple keys.
@@ -2676,7 +2676,7 @@ struct UpgradeArgs {
     #[arg(long)]
     downgrade: bool,
     /// Root disk after the resize: `2x`, `3x` or `4x` of the offering's, or
-    /// whole GiB up to 4x, such as `96GiB`. A smaller disk needs
+    /// whole GiB from half to 4x, such as `96GiB`. A smaller disk needs
     /// `--downgrade`; without the flag the instance keeps its disk, or gets
     /// the offering's when larger.
     #[arg(long, value_name = "SIZE", value_parser = disk::parse_disk_size)]
@@ -2707,7 +2707,7 @@ struct MoveArgs {
     #[arg(long, value_name = "HOST", value_enum)]
     host: Option<CloneHostArg>,
     /// Root disk of the moved instance: `2x`, `3x` or `4x` of the offering's,
-    /// or whole GiB up to 4x, such as `96GiB`.
+    /// or whole GiB from half to 4x, such as `96GiB`.
     #[arg(long, value_name = "SIZE", value_parser = disk::parse_disk_size)]
     disk: Option<disk::DiskSize>,
     /// The part of the moved instance's disk kept for snapshots, in
@@ -11526,7 +11526,7 @@ async fn execute_instance(
             if !args.yes {
                 let (transfer, dropped) = if let Some((instance, upgrade)) = &quoted {
                     let dropped = if instance.snapshots_supported
-                        && upgrade.root_disk_bytes > instance.root_disk_bytes
+                        && upgrade.root_disk_bytes != instance.root_disk_bytes
                     {
                         snapshots_dropped_line(api, Some(instance)).await
                     } else {
@@ -11586,7 +11586,7 @@ async fn execute_instance(
                             error.context("could not read the offering's root disk")
                         })?;
                     let disk = disk::rental_disk(&offering, size, None)?;
-                    Some(disk.bytes).filter(|bytes| *bytes > offering.root_disk_bytes)
+                    Some(disk.bytes).filter(|bytes| *bytes != offering.root_disk_bytes)
                 }
                 None => None,
             };
@@ -14616,7 +14616,7 @@ enum RentalBandwidth {
 struct RentalQuote {
     offering: Option<OfferingView>,
     cloud_bandwidth: Option<CloudBandwidthQuote>,
-    /// The root disk above standard; none for the standard one.
+    /// The root disk explicitly selected for this rental.
     root_disk_bytes: Option<u64>,
 }
 
@@ -14732,6 +14732,15 @@ async fn quote_offering(
                 }
                 rented => rented.transpose()?,
             };
+            if let (Some(rented), Some(kind)) =
+                (rented, kind.or_else(|| backup.map(|backup| backup.kind)))
+                && offered_disk_too_small(&offering, rented.bytes, kind)
+            {
+                refuse!(
+                    "invalid_request",
+                    "the selected root disk is too small for this instance kind"
+                );
+            }
             if print {
                 if display == RentalQuoteDisplay::Create {
                     notice("Creating an instance:");
@@ -14750,9 +14759,10 @@ async fn quote_offering(
             }
             Ok(RentalQuote {
                 cloud_bandwidth: paid.map(bandwidth::quoted_cloud_bandwidth).or(approved),
-                root_disk_bytes: rented
-                    .map(|disk| disk.bytes)
-                    .filter(|bytes| *bytes > offering.root_disk_bytes),
+                root_disk_bytes: rented.map(|disk| disk.bytes).filter(|bytes| {
+                    *bytes != offering.root_disk_bytes
+                        || matches!(disk, Some(disk::DiskSize::Approved(_)))
+                }),
                 offering: Some(offering),
             })
         }
@@ -14994,6 +15004,12 @@ fn provider_words(name: &str, alias: &str) -> String {
     }
 }
 
+fn offered_disk_too_small(offering: &OfferingView, disk: u64, kind: InstanceKind) -> bool {
+    offering
+        .root_disk_floor(kind)
+        .is_some_and(|floor| disk < floor)
+}
+
 /// What an offering is and what renting it costs, as the lines of a block
 /// of labelled rows, with the `restore` charge of a creation from a backup.
 fn offering_quote(
@@ -15032,15 +15048,20 @@ fn offering_quote(
         .saturating_sub(offering.address_microusd_per_month)
         .saturating_add(address)
         .saturating_add(gateway.as_ref().map_or(0, |(base, _)| *base));
-    let extra = bandwidth
-        .map_or(0, |offer| offer.extra_microusd_per_month)
-        .saturating_add(disk.map_or(0, |disk| disk.extra_microusd_per_month));
-    // As admission holds it; a backend of before says only the bandwidth's.
-    let hold = hold.saturating_add(
-        offering
-            .extra_reservation(extra)
-            .unwrap_or_else(|| bandwidth.map_or(0, |offer| offer.extra_reservation_microusd)),
-    );
+    let bandwidth_price = bandwidth.map_or(0, |offer| offer.extra_microusd_per_month);
+    let with_disk = |price| {
+        disk.and_then(|disk| disk.adjustment.apply(price))
+            .unwrap_or(price)
+    };
+    let base = offering.base_price_microusd_per_month;
+    // Keep the address and gateway portion and replace just the compute hold.
+    let hold = offering
+        .compute_reservation(base, 0)
+        .zip(offering.compute_reservation(with_disk(base), bandwidth_price))
+        .map_or_else(
+            || hold.saturating_add(bandwidth.map_or(0, |offer| offer.extra_reservation_microusd)),
+            |(before, after)| hold.saturating_sub(before).saturating_add(after),
+        );
     let shared_ip_included = cloud && gateway_tier == Some(GatewayTier::SharedIp);
 
     let location = if offering.location_name.is_empty() {
@@ -15120,13 +15141,12 @@ fn offering_quote(
     }
     rows.push(QuoteRow::Money(
         "Monthly",
-        pretty::dollars(offering.base_price_microusd_per_month.saturating_add(extra)),
+        pretty::dollars(with_disk(base).saturating_add(bandwidth_price)),
         format!(
             "base, up to {} at full CPU",
             pretty::dollars(
-                offering
-                    .full_utilization_price_microusd_per_month
-                    .saturating_add(extra)
+                with_disk(offering.full_utilization_price_microusd_per_month)
+                    .saturating_add(bandwidth_price)
             )
         ),
     ));
@@ -15311,7 +15331,12 @@ fn move_quote(
 ) -> Vec<String> {
     let keeps_identity = preview.keeps_guest_identity;
     let root_disk_bytes = root_disk_bytes.unwrap_or(offering.root_disk_bytes);
-    let extra = offering.root_disk_extra(root_disk_bytes).unwrap_or(0);
+    let adjustment = offering.root_disk_adjustment(root_disk_bytes);
+    let with_disk = |price| {
+        adjustment
+            .and_then(|adjustment| adjustment.apply(price))
+            .unwrap_or(price)
+    };
     let new_size = size_text(offering.vcpu_count, offering.memory_bytes, root_disk_bytes);
     let size = if instance.vcpu_count == 0 {
         new_size
@@ -15341,7 +15366,7 @@ fn move_quote(
             "Monthly",
             price_change(
                 current.map(|prices| prices.base_price_microusd_per_month),
-                offering.base_price_microusd_per_month.saturating_add(extra),
+                with_disk(offering.base_price_microusd_per_month),
             ),
             "base".to_owned(),
         ),
@@ -15349,9 +15374,7 @@ fn move_quote(
             "",
             price_change(
                 current.map(|prices| prices.full_utilization_price_microusd_per_month),
-                offering
-                    .full_utilization_price_microusd_per_month
-                    .saturating_add(extra),
+                with_disk(offering.full_utilization_price_microusd_per_month),
             ),
             "at full CPU".to_owned(),
         ),
@@ -25403,6 +25426,7 @@ mod tests {
             root_disk_bytes: memory_bytes * 16,
             standard_root_disk_bytes: None,
             root_disk_extra_microusd_per_month: None,
+            root_disk_discount_microusd_per_month: None,
             base_price_microusd_per_month: 3_000_000,
             full_utilization_price_microusd_per_month: 6_000_000,
             balance_reservation_increase_microusd: 1_000_000,
@@ -25518,7 +25542,7 @@ mod tests {
         let size = |size| disk::rental_disk(&offering, size, None);
         let rented = size(disk::DiskSize::Multiple(2)).unwrap();
         assert_eq!(
-            (rented.bytes, rented.extra_microusd_per_month),
+            (rented.bytes, rented.adjustment.extra()),
             (96 << 30, 1_500_000)
         );
         let quote = offering_quote(&offering, None, None, None, Some(rented), false).join("\n");
@@ -25540,6 +25564,25 @@ mod tests {
         assert!(
             disk::rental_disk(&offering, disk::DiskSize::Multiple(2), Some(Uuid::max())).is_err()
         );
+    }
+
+    #[test]
+    fn a_discounted_disk_is_quoted_with_its_adjusted_base_and_reserve() {
+        use ghostrack_client_api::website::RootDiskFloors;
+        let mut offering = offering_with_larger_disks();
+        offering.root_disk_floors = Some(RootDiskFloors {
+            vm: Some(8 << 30),
+            container: None,
+        });
+        let disk = disk::rental_disk(&offering, disk::DiskSize::Bytes(24 << 30), None).unwrap();
+        assert_eq!(disk.adjustment.discount(), 750_000);
+        let quote = offering_quote(&offering, None, None, None, Some(disk), false).join("\n");
+        assert!(quote.contains("5.5 GiB RAM, 24 GiB disk"), "{quote}");
+        assert!(
+            quote.contains("$2.49  base, up to $4.11 at full CPU"),
+            "{quote}"
+        );
+        assert!(quote.contains("$7.00  while"), "{quote}");
     }
 
     /// `--disk` is resolved before anything is sent, and the request carries
@@ -33192,6 +33235,7 @@ mod tests {
             root_disk_bytes: 40 << 30,
             standard_root_disk_bytes: None,
             root_disk_extra_microusd_per_month: None,
+            root_disk_discount_microusd_per_month: None,
             base_price_microusd_per_month: 4_700_000,
             full_utilization_price_microusd_per_month: 14_120_000,
             balance_reservation_increase_microusd: 1_200_000,
