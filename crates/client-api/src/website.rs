@@ -1440,6 +1440,9 @@ pub struct OfferingFilters {
     /// ([`OfferingView::ipv6`]). `false` or absent: no filter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ipv6: Option<bool>,
+    /// The listed address or gateway must give every guest this IPv6 prefix length.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv6_prefix_length: Option<u8>,
     /// `true`: only offerings whose eligible charges trial credit can pay.
     /// All sizes on operator-owned hosts and up to two vCPUs from approved
     /// external providers qualify. An authenticated caller's own external
@@ -3905,6 +3908,10 @@ pub struct NetworkPriceView {
     pub bandwidth: Option<BandwidthView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cloud_bandwidth_options: Vec<CloudBandwidthOffer>,
+    /// Guest IPv6 prefix lengths for this cloud address choice, sorted and
+    /// unique. Empty when IPv6 is unavailable on any host offering this choice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ipv6_prefix_lengths: Vec<u8>,
     /// What a rental or a gateway change onto this choice pays once, from
     /// the funded balance, beside the creation charge: the gateway setup
     /// fee of a Dedicated IPv4 or Dedicated gateway lease or of a cloud
@@ -4011,6 +4018,9 @@ pub struct GatewayPriceOption {
     /// its IPv4. Absent (false) from older backends.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ipv6: bool,
+    /// Guest IPv6 prefix lengths at this price, sorted and unique.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ipv6_prefix_lengths: Vec<u8>,
 }
 
 /// A location a Dedicated IPv4 or shared IP instance of a home offering

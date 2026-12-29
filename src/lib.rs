@@ -26186,6 +26186,7 @@ mod tests {
             .network_prices
             .push(ghostrack_client_api::website::NetworkPriceView {
                 cloud_bandwidth_options: Vec::new(),
+                ipv6_prefix_lengths: Vec::new(),
                 gateway_tier: Some(GatewayTier::SharedIp),
                 gateway_base_charge_microusd_per_month: 0,
                 combined_microusd_per_tib: 240_000,
@@ -26253,6 +26254,7 @@ mod tests {
         offering.address_microusd_per_month = 0;
         offering.network_prices = vec![ghostrack_client_api::website::NetworkPriceView {
             cloud_bandwidth_options: Vec::new(),
+            ipv6_prefix_lengths: Vec::new(),
             gateway_tier: Some(GatewayTier::SharedIp),
             gateway_base_charge_microusd_per_month: 500_000,
             combined_microusd_per_tib: 10_000_000,
