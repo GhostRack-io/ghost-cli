@@ -241,4 +241,18 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_held_off_grid_disk_and_a_fractional_request_select_different_quotes() {
+        let held = 3277 * ROOT_DISK_MIB;
+        let standard = 6400 * ROOT_DISK_MIB;
+        for (text, resolved) in [("3277MiB", held), ("3276.5MiB", 3280 * ROOT_DISK_MIB)] {
+            let size = parse_disk_size(text).unwrap();
+            assert_eq!(size.query_bytes(), Some(held));
+            assert_eq!(
+                within_range(size, standard, Some(held), THIN_ROOT_DISK_STEP).unwrap(),
+                resolved
+            );
+        }
+    }
 }

@@ -10449,6 +10449,7 @@ async fn quote_operation(
                 RentalQuoteDisplay::Approval,
                 cloud_bandwidth.map(RentalBandwidth::Approved),
                 root_disk_bytes.map(disk::DiskSize::Approved),
+                None,
                 false,
             )
             .await?;
@@ -11125,6 +11126,7 @@ async fn execute_instance(
                         },
                         args.cloud_bandwidth,
                         args.disk,
+                        args.snapshot_space_size,
                         args.mutation.idempotency.has_key(),
                     )
                     .await?
@@ -11284,6 +11286,12 @@ async fn execute_instance(
                 .row("Image", image_preview_row(instance.as_ref(), Some(&image)))
                 .row("SSH keys", keys)
                 .row(
+                    "Snapshot space",
+                    instance.as_ref().and_then(|view| {
+                        fixed_snapshot_space(args.snapshot_space_size, view.root_disk_step_bytes)
+                    }),
+                )
+                .row(
                     "Cloud-init",
                     args.cloud_init_file
                         .as_ref()
@@ -11329,6 +11337,13 @@ async fn execute_instance(
             }
             if let Some(line) = snapshots_dropped_line(api, instance.as_ref()).await {
                 notice(&line);
+            }
+            if show_progress
+                && let Some(size) = instance.as_ref().and_then(|view| {
+                    fixed_snapshot_space(args.snapshot_space_size, view.root_disk_step_bytes)
+                })
+            {
+                notice(&format!("Snapshot space: {size}."));
             }
             let accepted: JobAccepted = api
                 .write_retryable(
@@ -14814,6 +14829,7 @@ async fn quote_offering(
     display: RentalQuoteDisplay,
     bandwidth: Option<RentalBandwidth>,
     disk: Option<disk::DiskSize>,
+    snapshot_reserve_bytes: Option<u64>,
     keyed_submission: bool,
 ) -> Result<RentalQuote> {
     check_offering_id(offering_id)?;
@@ -14943,6 +14959,12 @@ async fn quote_offering(
                         colors,
                     ) {
                         notice(&line);
+                    }
+                    let step = ghostrack_client_api::root_disk::root_disk_step(
+                        offering.root_storage_backend,
+                    );
+                    if let Some(size) = fixed_snapshot_space(snapshot_reserve_bytes, Some(step)) {
+                        notice(&format!("  Snapshot space: {size}."));
                     }
                 } else {
                     notice(
@@ -15679,6 +15701,15 @@ fn move_quote(
 /// website says it.
 fn disk_shrinks_line(bytes: u64) -> String {
     format!("Disk shrinks to {}.", pretty::root_disk_size(bytes))
+}
+
+/// The usable fixed reserve on the target storage grid. The request still
+/// sends the original size so that the backend can validate and store it.
+fn fixed_snapshot_space(bytes: Option<u64>, step: Option<u64>) -> Option<String> {
+    use ghostrack_client_api::root_disk::{ROOT_DISK_MIB, align_root_disk_up};
+
+    let step = step.filter(|step| *step > 0).unwrap_or(ROOT_DISK_MIB);
+    align_root_disk_up(bytes?, step).map(pretty::root_disk_size)
 }
 
 /// The snapshot space the moved instance gets, as the preview read it
@@ -27607,7 +27638,8 @@ mod tests {
         let (instance_id, job_id) = (Uuid::now_v7(), Uuid::now_v7());
         let instance = |state: &str, desired: &str| {
             json!({"instance_id": instance_id, "offering_id": "o", "hostname": "vm",
-                "root_disk_bytes": 12_u64 << 30, "state": state, "desired_power_state": desired,
+                "root_disk_bytes": 12_u64 << 30, "root_disk_step_bytes": 4_u64 << 20,
+                "state": state, "desired_power_state": desired,
                 "holds_capacity": true, "network_microusd_per_tib": 0, "created_at": Utc::now(),
                 "balance_reservation_microusd": 0})
         };
@@ -27656,19 +27688,20 @@ mod tests {
             arguments.extend_from_slice(confirm);
             account_command(&url, &seed, &arguments)
         };
-        for args in [
-            &["--yes"][..],
-            &["--yes", "--snapshot-space-size", "512MiB"],
-        ] {
+        for args in [&["--yes"][..], &["--yes", "--snapshot-space-size", "1MiB"]] {
             let result = execute(&reinstall(args)).await.unwrap();
             assert_eq!(result["job_id"], job_id.to_string());
         }
-        let refused = execute(&reinstall(&[])).await.unwrap_err().to_string();
+        let refused = execute(&reinstall(&["--snapshot-space-size", "1MiB"]))
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(
             refused.starts_with(&format!("Reinstall vm ({id})\n"))
                 && refused.contains(
                     "Reinstall destroys the current root filesystem and starts the instance if it is stopped."
                 )
+                && refused.contains("4 MiB")
                 && ends_with_go_ahead(&refused),
             "{refused}"
         );
@@ -27682,7 +27715,7 @@ mod tests {
         let default: Value = serde_json::from_slice(&requests[1].1).unwrap();
         assert!(default.get("snapshot_reserve_bytes").is_none());
         let fixed: Value = serde_json::from_slice(&requests[3].1).unwrap();
-        assert_eq!(fixed["snapshot_reserve_bytes"], 512_u64 << 20);
+        assert_eq!(fixed["snapshot_reserve_bytes"], 1_u64 << 20);
         assert!(fixed.get("snapshot_reserve_percent").is_none());
     }
 
@@ -32925,6 +32958,20 @@ mod tests {
         let percent = ["--snapshot-space", "50"];
         assert!(Cli::try_parse_from([&base[..], &fixed].concat()).is_ok());
         assert!(Cli::try_parse_from([&base[..], &fixed, &percent].concat()).is_err());
+    }
+
+    #[test]
+    fn fixed_snapshot_space_preview_uses_the_storage_step() {
+        let mib = 1 << 20;
+        for (bytes, step, expected) in [
+            (Some(mib), Some(4 * mib), Some("4 MiB")),
+            (Some(mib), Some(mib), Some("1 MiB")),
+            (Some(mib), None, Some("1 MiB")),
+            (Some(0), Some(4 * mib), Some("0 B")),
+            (None, Some(4 * mib), None),
+        ] {
+            assert_eq!(fixed_snapshot_space(bytes, step).as_deref(), expected);
+        }
     }
 
     /// `instance create --container` sends the image and every override,
