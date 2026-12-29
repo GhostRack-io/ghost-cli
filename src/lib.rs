@@ -15947,8 +15947,8 @@ fn address_change_quote(
     lines
 }
 
-/// The current location is the default for a shared move. A dedicated
-/// gateway can change to the closest eligible shared location when its own is full.
+/// Keep the current location for a shared move. A dedicated gateway can
+/// use the listed Dedicated IPv4 default or the closest free, unbottlenecked slice.
 fn instance_gateway_target_location<'a>(
     instance: &'a InstanceView,
     options: &'a GatewayOptionsView,
@@ -15976,7 +15976,13 @@ fn instance_gateway_target_location<'a>(
         options
             .gateway_locations
             .iter()
-            .find(|candidate| room(candidate) && !candidate.bottleneck)
+            .find(|candidate| {
+                if tier == GatewayTier::SharedIp {
+                    room(candidate) && !candidate.bottleneck
+                } else {
+                    candidate.preselected
+                }
+            })
             .map(|candidate| candidate.location.as_str())
             .or(own)
     }
@@ -16019,16 +16025,10 @@ fn gateway_change_quote(
                 .to_owned(),
         );
     };
-    let Some(target) = offering
+    let target = offering
         .gateway_locations
         .iter()
-        .find(|candidate| candidate.location == location)
-    else {
-        return Err(format!(
-            "{} is not among this instance's gateway locations; the backend decides",
-            escape_control(location)
-        ));
-    };
+        .find(|candidate| candidate.location == location);
     let retained = (target_tier == current_tier)
         .then(|| {
             instance
@@ -16037,7 +16037,8 @@ fn gateway_change_quote(
                 .and_then(|bandwidth| bandwidth.purchased_bandwidth_mbit)
         })
         .flatten();
-    let quote = gateway_selection(&target.gateway_options, target_tier, retained);
+    let quote =
+        target.and_then(|target| gateway_selection(&target.gateway_options, target_tier, retained));
     if target_tier == current_tier
         && instance.gateway_location.as_deref() == Some(location)
         && !quote.is_some_and(|quote| {
@@ -16054,6 +16055,12 @@ fn gateway_change_quote(
             escape_control(location)
         ));
     }
+    let Some(target) = target else {
+        return Err(format!(
+            "{} is not among this instance's gateway locations; the backend decides",
+            escape_control(location)
+        ));
+    };
     let place = location_place(target);
     if target_tier == GatewayTier::SharedBandwidth && !target.shared_bandwidth_offered {
         return Err(format!("{place} takes shared IP only"));
@@ -33896,7 +33903,7 @@ mod tests {
         assert!(full.contains("no room"), "{full}");
     }
 
-    fn quoted_offering() -> GatewayOptionsView {
+    fn quoted_gateway_options() -> GatewayOptionsView {
         let mut offering = GatewayOptionsView {
             network_prices: home_offering_with_locations().network_prices,
             ..GatewayOptionsView::default()
@@ -33927,7 +33934,7 @@ mod tests {
         };
         let quote = change(
             quoted_instance(true),
-            quoted_offering(),
+            quoted_gateway_options(),
             None,
             Some("de-fra"),
         )
@@ -33953,7 +33960,7 @@ mod tests {
         // IP's slice prices there; with both, the location's.
         let ip = change(
             quoted_instance(true),
-            quoted_offering(),
+            quoted_gateway_options(),
             Some(GatewayTier::SharedIp),
             Some("de-fra"),
         )
@@ -33968,7 +33975,7 @@ mod tests {
         );
         let bare = change(
             quoted_instance(false),
-            quoted_offering(),
+            quoted_gateway_options(),
             None,
             Some("de-fra"),
         )
@@ -33978,9 +33985,14 @@ mod tests {
             bare.contains("per TB, gateway part") && !bare.contains("→"),
             "{bare}"
         );
-        let old = change(quoted_instance(true), quoted_offering(), None, Some("old"))
-            .unwrap()
-            .join("\n");
+        let old = change(
+            quoted_instance(true),
+            quoted_gateway_options(),
+            None,
+            Some("old"),
+        )
+        .unwrap()
+        .join("\n");
         assert!(
             old.contains("prices not known (older backend)")
                 && !old.contains("$0.00")
@@ -33992,7 +34004,7 @@ mod tests {
         // offering's charge: the quote says so and names no amount.
         let mut asked = quoted_instance(true);
         asked.gateway_change_free = true;
-        let nothing = change(asked, quoted_offering(), None, Some("de-fra"))
+        let nothing = change(asked, quoted_gateway_options(), None, Some("de-fra"))
             .unwrap()
             .join("\n");
         assert!(
@@ -34001,7 +34013,7 @@ mod tests {
             ) && !nothing.contains("$0.80"),
             "{nothing}"
         );
-        let mut free = quoted_offering();
+        let mut free = quoted_gateway_options();
         free.instance_creation_charge_microusd = None;
         let unknown = change(quoted_instance(true), free, None, Some("de-fra"))
             .unwrap()
@@ -34010,8 +34022,13 @@ mod tests {
             unknown.contains("the instance creation charge (amount not known: older backend)"),
             "{unknown}"
         );
-        let unlisted =
-            change(quoted_instance(true), quoted_offering(), None, Some("xx")).unwrap_err();
+        let unlisted = change(
+            quoted_instance(true),
+            quoted_gateway_options(),
+            None,
+            Some("xx"),
+        )
+        .unwrap_err();
         assert!(
             unlisted.contains("not among this instance's gateway locations"),
             "{unlisted}"
@@ -34047,7 +34064,7 @@ mod tests {
         assert_eq!(places(&full), ["sg-singapore"]);
 
         // The quote: full says so, not sold is refused.
-        let mut offering = quoted_offering();
+        let mut offering = quoted_gateway_options();
         offering.gateway_locations[0].shared_bandwidth_full = true;
         let quote = gateway_change_quote(
             &quoted_instance(true),
@@ -34107,8 +34124,14 @@ mod tests {
         let notice = |tier: Option<GatewayTier>, to: Option<GatewayTier>, location: &str| {
             let mut instance = quoted_instance(true);
             instance.gateway_tier = tier;
-            gateway_change_quote(&instance, &quoted_offering(), to, Some(location), false)
-                .unwrap_err()
+            gateway_change_quote(
+                &instance,
+                &quoted_gateway_options(),
+                to,
+                Some(location),
+                false,
+            )
+            .unwrap_err()
         };
         let high = notice(Some(GatewayTier::HighBandwidth), None, "sg-singapore");
         assert!(
@@ -34119,8 +34142,8 @@ mod tests {
         );
         let mut instance = quoted_instance(true);
         instance.gateway_tier = Some(GatewayTier::HighBandwidth);
-        let nowhere =
-            gateway_change_quote(&instance, &quoted_offering(), None, None, false).unwrap_err();
+        let nowhere = gateway_change_quote(&instance, &quoted_gateway_options(), None, None, false)
+            .unwrap_err();
         assert!(
             nowhere.contains("name another location with --location"),
             "{nowhere}"
@@ -34140,7 +34163,7 @@ mod tests {
         // Another tier at the same location is a change: with the
         // instance's own location among the offering's, the quote is the
         // other tier's prices there, and the same tier again is not one.
-        let mut offering = quoted_offering();
+        let mut offering = quoted_gateway_options();
         let mut own = offering.gateway_locations[0].clone();
         own.location = "sg-singapore".to_owned();
         own.location_name = "Singapore".to_owned();
@@ -34187,7 +34210,7 @@ mod tests {
     /// closest with a free slice that crosses no bottleneck for a shared IP.
     #[test]
     fn the_gateway_change_quote_of_high_bandwidth() {
-        let mut offering = quoted_offering();
+        let mut offering = quoted_gateway_options();
         offering.network_prices = serde_json::from_value(json!([
             {"gateway_tier": "shared_bandwidth", "gateway_base_charge_microusd_per_month": 500_000,
              "combined_microusd_per_tib": 10_000_000},
@@ -34387,7 +34410,7 @@ mod tests {
         assert!(shared.contains("creation fee"), "{shared}");
         assert!(!shared.contains("setup fee"), "{shared}");
 
-        let mut offering = quoted_offering();
+        let mut offering = quoted_gateway_options();
         offering.network_prices = serde_json::from_value(json!([
             {"gateway_tier": "shared_ip", "gateway_base_charge_microusd_per_month": 300_000,
              "combined_microusd_per_tib": 9_000_000},
@@ -34537,7 +34560,7 @@ mod tests {
         let id = Uuid::nil().to_string();
         let instance = serde_json::to_string(&quoted_instance(true)).unwrap();
         let upgrades = serde_json::to_string(&[quoted_upgrade(true)]).unwrap();
-        let offering = serde_json::to_string(&quoted_offering()).unwrap();
+        let offering = serde_json::to_string(&home_offering_with_locations()).unwrap();
         let job_id = Uuid::now_v7();
         let accepted = json!({"job_id": job_id, "resource_id": Uuid::nil(),
             "status_url": format!("/v1/jobs/{job_id}")})
@@ -34852,7 +34875,9 @@ mod tests {
         );
         assert_eq!(request_lines(&received).len(), 3);
 
-        // Move with a failed offering read: the write is still sent.
+        let options = serde_json::to_string(&quoted_gateway_options()).unwrap();
+
+        // A gateway move proceeds when its choices cannot be read.
         let (url, received) = canned_server(vec![
             (200, instance.clone()),
             (400, down),
@@ -34872,10 +34897,10 @@ mod tests {
         assert_eq!(request_lines(&received).len(), 3);
         assert!(request_lines(&received)[2].starts_with("POST /api/mut/v1/instances"));
 
-        // Move to a location the offering lists: reads, then the write.
+        // Move to a listed gateway location: reads, then the write.
         let (url, received) = canned_server(vec![
             (200, instance.clone()),
-            (200, offering.clone()),
+            (200, options.clone()),
             (200, accepted.clone()),
         ])
         .await;
@@ -34899,7 +34924,7 @@ mod tests {
         // Move to an unlisted location: the notice, and the write is still sent.
         let (url, received) = canned_server(vec![
             (200, instance.clone()),
-            (200, offering.clone()),
+            (200, options.clone()),
             (200, accepted.clone()),
         ])
         .await;
@@ -34914,7 +34939,7 @@ mod tests {
 
         // Move without --yes: reads only, and the command in the error.
         let (url, received) =
-            canned_server(vec![(200, instance.clone()), (200, offering.clone())]).await;
+            canned_server(vec![(200, instance.clone()), (200, options.clone())]).await;
         let error = execute(&account_command(
             &url,
             &seed,
@@ -34947,7 +34972,7 @@ mod tests {
             vec!["instance", "gateway", &id, "--location", "de-fra"],
         ] {
             let (url, received) =
-                canned_server(vec![(200, asked.clone()), (200, offering.clone())]).await;
+                canned_server(vec![(200, asked.clone()), (200, options.clone())]).await;
             let error = execute(&account_command(&url, &seed, &args))
                 .await
                 .unwrap_err();
@@ -34964,7 +34989,7 @@ mod tests {
         // The change of the tier without --yes: reads only, the charge and
         // the command with its tier and location in the error.
         let (url, received) =
-            canned_server(vec![(200, instance.clone()), (200, offering.clone())]).await;
+            canned_server(vec![(200, instance.clone()), (200, options.clone())]).await;
         let error = execute(&account_command(
             &url,
             &seed,
@@ -34990,7 +35015,7 @@ mod tests {
         // With --yes it posts the change of the gateway.
         let (url, received) = canned_server(vec![
             (200, instance.clone()),
-            (200, offering.clone()),
+            (200, options.clone()),
             (200, accepted.clone()),
         ])
         .await;
@@ -35010,7 +35035,7 @@ mod tests {
         // Dedicated gateway: the quote says it takes minutes and names the
         // charge; with --yes it posts the tier alone.
         let (url, received) =
-            canned_server(vec![(200, instance.clone()), (200, offering.clone())]).await;
+            canned_server(vec![(200, instance.clone()), (200, options.clone())]).await;
         let error = execute(&account_command(
             &url,
             &seed,
@@ -35026,7 +35051,7 @@ mod tests {
         assert_eq!(request_lines(&received).len(), 2);
         let (url, received) = canned_server(vec![
             (200, instance.clone()),
-            (200, offering.clone()),
+            (200, options.clone()),
             (200, accepted.clone()),
         ])
         .await;
