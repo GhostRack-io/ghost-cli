@@ -4023,6 +4023,17 @@ pub struct GatewayPriceOption {
     pub ipv6_prefix_lengths: Vec<u8>,
 }
 
+/// Gateway choices and network prices projected for one home instance size.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct GatewayOptionsView {
+    pub gateway_locations: Vec<GatewayLocationView>,
+    pub network_prices: Vec<NetworkPriceView>,
+    pub full_gateway_tiers: Vec<GatewayTier>,
+    /// The creation charge for an instance gateway change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_creation_charge_microusd: Option<u64>,
+}
+
 /// A location a Dedicated IPv4 or shared IP instance of a home offering
 /// may be reached through: a shared gateway there has room for either
 /// tier. `shared_bandwidth_offered` says whether Dedicated IPv4 is sold
@@ -11264,6 +11275,14 @@ pub struct VpnTrackedConnectionPrice {
     pub microusd_per_month: u64,
 }
 
+/// Gateway capacity for one supported VPN connection limit and outgoing mode.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct VpnTrackedConnectionCapacity {
+    pub tracked_connections: u32,
+    pub outgoing_allowed: bool,
+    pub locations: Vec<VpnLocationView>,
+}
+
 /// What VPN connections can be created: none while they are not offered.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct VpnCatalogView {
@@ -11272,6 +11291,28 @@ pub struct VpnCatalogView {
     pub locations: Vec<VpnLocationView>,
     #[serde(default)]
     pub tracked_connection_prices: Vec<VpnTrackedConnectionPrice>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracked_connection_capacity: Vec<VpnTrackedConnectionCapacity>,
+}
+
+impl VpnCatalogView {
+    /// Locations for the chosen cap and mode, falling back for older servers.
+    pub fn locations_for(
+        &self,
+        tracked_connections: u32,
+        outgoing_allowed: bool,
+    ) -> &[VpnLocationView] {
+        if self.tracked_connection_capacity.is_empty() {
+            return &self.locations;
+        }
+        self.tracked_connection_capacity
+            .iter()
+            .find(|capacity| {
+                capacity.tracked_connections == tracked_connections
+                    && capacity.outgoing_allowed == outgoing_allowed
+            })
+            .map_or(&[], |capacity| capacity.locations.as_slice())
+    }
 }
 
 /// A VM image build the refresh VM made, staged for its canary before the

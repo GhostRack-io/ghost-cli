@@ -116,25 +116,6 @@ pub(crate) enum VpnCommand {
         #[command(flatten)]
         idempotency: IdempotencyArgs,
     },
-    /// Move a shared VPN connection to another gateway location.
-    GatewayLocation {
-        /// VPN connection ID or name, from `ghost vpn list`.
-        #[arg(value_parser = parse_vpn_reference)]
-        connection: InstanceReference,
-        /// Destination location key, from `ghost vpn catalog`.
-        location: String,
-        /// Exact gateway prices in USD, from the VPN catalog. Use `BASE/m,TRAFFIC/T`
-        /// for base per month and traffic per TB. Append `,SPEEDM@TOTAL` for a paid
-        /// speed in Mbit/s and its total charge in USD per month. With the base speed,
-        /// optional `@TOTAL` after `TRAFFIC/T` must equal BASE.
-        #[arg(long, value_parser = crate::parse_gateway_option)]
-        gateway_option: Option<ghostrack_client_api::website::GatewayOfferSelection>,
-        /// Accept the price and new address.
-        #[arg(long)]
-        yes: bool,
-        #[command(flatten)]
-        idempotency: IdempotencyArgs,
-    },
     /// Change the purchased bandwidth of a shared VPN connection.
     GatewayBandwidth {
         /// VPN connection ID or name, from `ghost vpn list`.
@@ -638,23 +619,6 @@ fn keep_key(
     })
 }
 
-/// What moving the connection costs, as a sentence after the new gateway's
-/// prices: its tier's setup in the catalog, which every location asks
-/// alike, or nothing while its gateway is being retired and its owner was
-/// asked to move it. Empty when the catalog of an older backend has none.
-fn move_cost(view: &VpnConnectionView, catalog: Option<&VpnCatalogView>) -> String {
-    if view.gateway_move_requested {
-        return " The move is free because the gateway is being retired.".to_owned();
-    }
-    catalog
-        .iter()
-        .flat_map(|catalog| &catalog.locations)
-        .flat_map(|place| &place.tiers)
-        .find_map(|offer| offer.setup_microusd.filter(|_| offer.tier == view.tier))
-        .map(|cost| format!(" The move costs {}.", crate::pretty::dollars(cost)))
-        .unwrap_or_default()
-}
-
 /// Run a `ghost vpn` command.
 pub(crate) async fn execute(
     cli: &Cli,
@@ -748,65 +712,6 @@ pub(crate) async fn execute(
                 .await?;
             to_value(view)
         }
-        VpnCommand::GatewayLocation {
-            connection,
-            location,
-            gateway_option,
-            yes,
-            idempotency,
-        } => {
-            let connection_id = resolve(api, connection, true).await?;
-            let view: VpnConnectionView = api.read(&GetVpnConnection { connection_id }, "").await?;
-            // The refusal without --yes says what the move costs, which the
-            // catalog has.
-            let catalog: Option<VpnCatalogView> = if gateway_option.is_none() || !yes {
-                Some(api.read(&GetVpnCatalog, "").await?)
-            } else {
-                None
-            };
-            let choice = gateway_option.or_else(|| {
-                catalog
-                    .iter()
-                    .flat_map(|catalog| &catalog.locations)
-                    .find(|place| &place.location == location)
-                    .and_then(|place| {
-                        crate::gateway_selection(
-                            &place.gateway_options,
-                            view.tier,
-                            view.gateway_bandwidth
-                                .as_ref()
-                                .and_then(|view| view.purchased_bandwidth_mbit),
-                        )
-                    })
-            });
-            if !yes {
-                let option = choice
-                    .ok_or_else(|| anyhow::anyhow!("No matching gateway option has room."))?;
-                let base = option
-                    .bandwidth
-                    .map_or(option.base_microusd_per_month, |paid| {
-                        paid.total_base_microusd_per_month
-                    });
-                bail!(
-                    "Moving the gateway changes the address. The gateway costs {} per month and {} per TB.{} Confirm with\n--yes{}",
-                    crate::pretty::dollars(base),
-                    crate::pretty::dollars(option.traffic_microusd_per_tib),
-                    move_cost(&view, catalog.as_ref()),
-                    crate::gateway_option_arg(Some(option)),
-                );
-            }
-            to_value(
-                api.write_retryable(
-                    &ghostrack_client_api::api::MoveVpnGateway { connection_id },
-                    &ghostrack_client_api::website::MoveGatewayLocationRequest {
-                        gateway_location: location.clone(),
-                        gateway_option: choice,
-                    },
-                    &retried_by_id(idempotency.key(), connection, connection_id),
-                )
-                .await?,
-            )
-        }
         VpnCommand::GatewayBandwidth {
             connection,
             speed,
@@ -895,11 +800,25 @@ async fn creation(
         Some(option)
     } else {
         let catalog: VpnCatalogView = api.read(&GetVpnCatalog, "").await?;
-        let options = catalog
-            .locations
+        let tracked = args
+            .tracked_connections
+            .unwrap_or(ghostrack_client_api::website::DEFAULT_VPN_TRACKED_CONNECTIONS);
+        let outgoing = args.outgoing != Some(OutgoingSetting::Bypass);
+        let place = catalog
+            .locations_for(tracked, outgoing)
             .iter()
-            .find(|place| place.location == args.location)
-            .map_or(&[][..], |place| place.gateway_options.as_slice());
+            .find(|place| place.location == args.location);
+        let options = place.map_or(&[][..], |place| place.gateway_options.as_slice());
+        if !catalog.tracked_connection_capacity.is_empty()
+            && !place.is_some_and(|place| {
+                place
+                    .tiers
+                    .iter()
+                    .any(|offer| offer.tier == tier && offer.room)
+            })
+        {
+            bail!("no VPN gateway option at {} has room", args.location);
+        }
         if options.iter().any(|option| option.tier == tier) {
             Some(
                 crate::gateway_selection(options, tier, None).ok_or_else(|| {
@@ -1657,110 +1576,18 @@ mod tests {
         json!({"base_microusd_per_month": 1_000_000, "traffic_microusd_per_tib": 4_000_000})
     }
 
-    #[tokio::test]
-    async fn gateway_move_preview_flags_can_be_pasted() {
-        let directory = tempfile::tempdir().unwrap();
-        let seed = directory.path().join("account.seed");
-        keys::generate_seed(&seed).unwrap();
-        let id = Uuid::now_v7();
-        let (url, received) = canned_server(vec![
-            (200, view(id, GATEWAY_KEY, "ready").to_string()),
-            setup_catalog(),
-        ])
-        .await;
-        let connection = id.to_string();
-        let mut arguments = vec!["vpn", "gateway-location", &connection, "nl-amsterdam"];
-        let command_len = arguments.len();
-        let quote = "0.20/m,10.00/T,200M@1.20";
-        arguments.extend(["--gateway-option", quote]);
-        let preview = command(&url, &seed, &arguments);
-        let error = crate::execute(&preview).await.unwrap_err();
-        let output = crate::render_error(&error, crate::Terminal::plain());
-        let (_, flags) = output.split_once("Confirm with").unwrap();
-        arguments.truncate(command_len);
-        arguments.extend(flags.split_ascii_whitespace());
-        let confirmed = command(&url, &seed, &arguments);
-        assert!(matches!(
-            confirmed.command,
-            crate::Command::Vpn {
-                command: VpnCommand::GatewayLocation { yes: true, gateway_option, .. },
-            } if gateway_option == Some(crate::parse_gateway_option(quote).unwrap())
-        ));
-        assert_eq!(
-            request_lines(&received),
-            [
-                format!("GET /v1/vpn/connections/{id}"),
-                "GET /v1/vpn/catalog".to_owned()
-            ]
-        );
-    }
-
-    /// A catalog whose tiers say what a connection of each costs to set up.
-    fn setup_catalog() -> (u16, String) {
-        (
-            200,
-            json!({
-                "enabled": true,
-                "locations": [{"location": "nl-amsterdam", "display_name": "Amsterdam", "country_code": "NL",
-                    "tiers": [{"tier": "shared_ip", "room": true, "setup_microusd": 10_000},
-                        {"tier": "shared_bandwidth", "room": true, "setup_microusd": 1_010_000}]}]
-            })
-            .to_string(),
-        )
-    }
-
-    /// The refusal without --yes says what the move costs, or that it is
-    /// free off a gateway being retired; nothing of an older backend's.
-    #[tokio::test]
-    async fn a_gateway_move_says_what_it_costs() {
-        let directory = tempfile::tempdir().unwrap();
-        let seed = directory.path().join("account.seed");
-        keys::generate_seed(&seed).unwrap();
-        let id = Uuid::now_v7();
-        let connection = id.to_string();
-        for (tier, requested, catalog, cost) in [
-            (
-                "shared_ip",
-                false,
-                setup_catalog(),
-                " The move costs $0.01.",
-            ),
-            (
-                "shared_bandwidth",
-                false,
-                setup_catalog(),
-                " The move costs $1.01.",
-            ),
-            (
-                "shared_bandwidth",
-                true,
-                setup_catalog(),
-                " The move is free because the gateway is being retired.",
-            ),
-            ("shared_ip", false, legacy_catalog(), ""),
-        ] {
-            let mut view = view(id, GATEWAY_KEY, "ready");
-            view["tier"] = json!(tier);
-            view["gateway_move_requested"] = json!(requested);
-            let (url, _) = canned_server(vec![(200, view.to_string()), catalog]).await;
-            let arguments = [
+    #[test]
+    fn vpn_gateway_location_is_no_longer_a_command() {
+        assert!(
+            <Cli as clap::Parser>::try_parse_from([
+                "ghost",
                 "vpn",
                 "gateway-location",
-                &connection,
-                "nl-amsterdam",
-                "--gateway-option",
-                "0.20/m,10.00/T",
-            ];
-            let error = crate::execute(&command(&url, &seed, &arguments))
-                .await
-                .unwrap_err();
-            assert_eq!(
-                error.to_string(),
-                format!(
-                    "Moving the gateway changes the address. The gateway costs $0.20 per month and $10.00 per TB.{cost} Confirm with\n--yes --gateway-option 0.20/m,10.00/T"
-                )
-            );
-        }
+                "example",
+                "nl-amsterdam"
+            ])
+            .is_err()
+        );
     }
 
     fn expected_config(private: &str) -> String {

@@ -574,6 +574,9 @@ endpoints! {
         "/api/mut/v1/instances/{instance_id}/snapshots/{snapshot_id}" => JobAccepted;
     ListInstanceUpgrades { instance_id: Uuid } =
         user GET "/v1/instances/{instance_id}/upgrades" => Vec<InstanceUpgradeView>;
+    /// Shared and dedicated gateway choices for the account's home instance.
+    GetInstanceGatewayOptions { instance_id: Uuid } = user GET
+        "/v1/instances/{instance_id}/gateway-options" => crate::website::GatewayOptionsView;
     /// What changing a cloud instance's public address costs, and whether its host has room.
     ListInstanceAddressChanges { instance_id: Uuid } =
         user GET "/v1/instances/{instance_id}/address-changes" => Vec<InstanceAddressChangeView>;
@@ -794,10 +797,11 @@ endpoints! {
     RotateVpnKey { connection_id: Uuid } = user POST
         "/api/mut/v1/vpn/connections/{connection_id}/rotate-key"
         (crate::website::RotateVpnKeyRequest) => crate::website::VpnConnectionView;
-    /// Change a VPN connection's tracked connections.
+    /// Change the bandwidth of a VPN connection's current shared gateway.
     ChangeVpnGatewayBandwidth { connection_id: Uuid } = user POST
         "/api/mut/v1/vpn/connections/{connection_id}/gateway-bandwidth"
         (crate::website::ChangeGatewayBandwidthRequest) => crate::website::GatewayBandwidthView;
+    /// The legacy VPN move endpoint replays previously accepted requests.
     MoveVpnGateway { connection_id: Uuid } = user POST
         "/api/mut/v1/vpn/connections/{connection_id}/gateway-location"
         (crate::website::MoveGatewayLocationRequest) => JobAccepted;
