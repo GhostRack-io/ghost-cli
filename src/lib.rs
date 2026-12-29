@@ -2093,7 +2093,7 @@ enum InstanceCommand {
     /// dedicated-ip` or `--tier shared-ip`; it restarts with a new public address, and the
     /// change costs the instance creation charge, plus the setup fee for a Dedicated IP.
     Gateway(GatewayArgs),
-    /// Move a home VM to a gateway at another location, where it gets a new public address; an
+    /// Move a home VM to another shared gateway, where it gets a new public address; an
     /// alias of `gateway --location`. Choices come from GET /v1/instances/{instance_id}/gateway-options.
     /// A named current location can take an exact different-priced offer or a free replacement.
     GatewayLocation(GatewayLocationArgs),
@@ -14905,17 +14905,27 @@ async fn quote_offering(
             let resolved_gateway = gateway
                 .zip(gateway_tier)
                 .and_then(|(gateway, tier)| rental_gateway_selection(&offering, tier, gateway));
-            let quoted_gateway = gateway.is_none_or(|gateway| gateway.requested.is_none())
-                || resolved_gateway.is_some();
-            if !quoted_gateway
-                && !keyed_submission
-                && offering.host_mode == HostMode::HomeGateway
-                && matches!(
-                    gateway_tier,
-                    Some(GatewayTier::SharedIp | GatewayTier::SharedBandwidth)
-                )
-            {
-                bail!("the requested gateway option is no longer available");
+            let requires_quote = gateway.zip(gateway_tier).is_some_and(|(gateway, tier)| {
+                offering.host_mode == HostMode::HomeGateway
+                    && matches!(tier, GatewayTier::SharedIp | GatewayTier::SharedBandwidth)
+                    && (gateway.requested.is_some()
+                        || offering.gateway_locations.iter().any(|place| {
+                            place
+                                .gateway_options
+                                .iter()
+                                .any(|option| option.tier == tier)
+                        }))
+            });
+            let quoted_gateway = !requires_quote || resolved_gateway.is_some();
+            let replays_exact =
+                keyed_submission && gateway.is_some_and(|gateway| gateway.requested.is_some());
+            if !quoted_gateway && !replays_exact {
+                let message = if gateway.is_some_and(|gateway| gateway.requested.is_some()) {
+                    "the requested gateway option is no longer available"
+                } else {
+                    "no gateway option at the requested tier and location has room"
+                };
+                bail!(message);
             }
             if print {
                 if display == RentalQuoteDisplay::Create {
@@ -16519,15 +16529,7 @@ enum GatewayQuoteRead {
     Home(Box<GatewayOptionsView>),
 }
 
-/// Read what a gateway change costs and changes, and print it (`print`)
-/// before it is asked for; returns the charge, if the reads gave it. A
-/// read that fails only costs the quote. `move_only`: the quote of
-/// `gateway-location`, which moves a shared tier alone.
-///
-/// # Errors
-///
-/// A change to Dedicated IPv4 at a location the offering lists as
-/// selling shared IP only ([`shared_ip_only_target`]).
+/// Resolve the terms of a gateway change and print them for confirmation.
 async fn quote_gateway_change(
     api: &ApiClient,
     instance_id: Uuid,
@@ -34513,6 +34515,42 @@ mod tests {
             body["gateway_option"],
             json!(parse_gateway_option("0.70/m,3.25/T").unwrap())
         );
+    }
+
+    #[tokio::test]
+    async fn gateway_rental_without_a_room_bearing_offer_never_posts_a_default() {
+        let directory = tempfile::tempdir().unwrap();
+        let seed = directory.path().join("account.seed");
+        keys::generate_seed(&seed).unwrap();
+        let source = Uuid::now_v7().to_string();
+        let mut offering = home_offering_with_locations();
+        let mut place = exact_gateway_options().gateway_locations.remove(0);
+        for option in &mut place.gateway_options {
+            option.room = false;
+        }
+        offering.gateway_locations = vec![place];
+        let (url, received) =
+            canned_server(vec![(200, serde_json::to_string(&offering).unwrap())]).await;
+        let error = execute(&account_command(
+            &url,
+            &seed,
+            &[
+                "instance",
+                "create",
+                "--offering",
+                &offering.offering_id,
+                "--clone",
+                &source,
+                "--gateway-tier",
+                "dedicated-ipv4",
+                "--gateway-location",
+                "de-fra",
+            ],
+        ))
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("no gateway option"), "{error}");
+        assert_eq!(request_lines(&received).len(), 1);
     }
 
     /// The change quote shows the gateway and traffic prices before and
