@@ -228,6 +228,9 @@ endpoints! {
     /// The platform's stock container images, by slug.
     ListContainerImages =
         public GET "/v1/catalog/container-images" => Vec<crate::website::ContainerImageView>;
+    /// The platform's preconfigured applications for virtual machines and containers.
+    ListRentalTemplates =
+        public GET "/v1/catalog/templates" => Vec<crate::website::RentalTemplateView>;
     GetBackupPricing = public GET "/v1/catalog/backup-pricing" => BackupPricingView;
     /// The platform's own prices the renting flow does not show: the host
     /// mesh's, in effect and to come.

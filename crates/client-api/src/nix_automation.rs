@@ -37,7 +37,7 @@ pub struct SetRuleRequest {
     #[serde(default)]
     pub events: bool,
     /// The most builds rules that follow events start for the target in one
-    /// UTC day. Without it the target keeps its limit, or starts with 10.
+    /// UTC day. Without it the target keeps its limit, or starts with 100.
     #[serde(default)]
     pub daily_limit: Option<u8>,
     pub max_seconds: u32,
