@@ -11697,6 +11697,8 @@ pub struct FreeBsdImageRefreshEvidence {
 pub enum ImageRefreshRunOutcome {
     Published,
     Imported,
+    /// The backend verified a private container canary and imported nothing.
+    Verified,
     BuildFailed,
     PublishFailed,
     CanaryFailed,

@@ -20217,6 +20217,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn image_refresh_record_reports_known_outcomes_in_json() {
+        let run_id = Uuid::new_v4();
+        let responses = ["verified", "imported", "future_outcome"].map(|outcome| {
+            (
+                200,
+                serde_json::json!({
+                    "run_id": run_id,
+                    "outcome": outcome,
+                    "message": "Refresh recorded",
+                    "builder_outcome": "skipped",
+                })
+                .to_string(),
+            )
+        });
+        let (url, received) = canned_server(responses.into()).await;
+        let directory = tempfile::tempdir().unwrap();
+        let seed = directory.path().join("account.seed");
+        fixture_seed(&seed);
+        let record = directory.path().join("record.json");
+        std::fs::write(
+            &record,
+            serde_json::json!({
+                "kind": "container",
+                "run_id": run_id,
+                "container_release": "images-20261230-1",
+                "outcome": "tested",
+                "message": "Canary tested",
+                "started_at": "2026-12-30T00:00:00Z",
+                "finished_at": "2026-12-30T00:01:00Z",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let cli = account_command(
+            &url,
+            &seed,
+            &[
+                "image-refresh",
+                "record",
+                "--file",
+                record.to_str().unwrap(),
+            ],
+        );
+        for outcome in ["verified", "imported", "unknown"] {
+            let answer = execute(&cli).await.unwrap();
+            assert_eq!(answer["outcome"], outcome);
+            assert_eq!(answer["builder_outcome"], "skipped");
+        }
+        let requests = received.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        for (line, body) in requests.iter() {
+            assert_eq!(line, "POST /api/mut/v1/image-refresh/runs HTTP/1.1");
+            assert_eq!(
+                serde_json::from_slice::<Value>(body).unwrap()["outcome"],
+                "tested"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn radicle_ci_run_names_a_branch_or_a_tag() {
         let rid = "rad:z3PWbzRz9HsiXdhELm9rydBY4cYeK";
         let (url, received) = canned_server(vec![(202, "{}".to_owned()); 2]).await;
