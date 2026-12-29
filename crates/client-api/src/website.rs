@@ -11660,8 +11660,61 @@ pub struct ImageRefreshCanary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     /// A container release's verdicts, by image slug.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_image_refresh_verdicts",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub images: Option<std::collections::BTreeMap<String, ImageRefreshVerdict>>,
+}
+
+fn deserialize_image_refresh_verdicts<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<std::collections::BTreeMap<String, ImageRefreshVerdict>>, D::Error> {
+    use std::{
+        collections::{BTreeMap, btree_map::Entry},
+        fmt,
+    };
+
+    struct Verdicts(BTreeMap<String, ImageRefreshVerdict>);
+    struct VerdictVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for VerdictVisitor {
+        type Value = Verdicts;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("image refresh verdicts keyed by unique image slugs")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut entries: A,
+        ) -> Result<Verdicts, A::Error> {
+            let mut verdicts = BTreeMap::new();
+            while let Some((slug, verdict)) = entries.next_entry::<String, ImageRefreshVerdict>()? {
+                match verdicts.entry(slug) {
+                    Entry::Vacant(entry) => {
+                        entry.insert(verdict);
+                    }
+                    Entry::Occupied(entry) => {
+                        return Err(serde::de::Error::custom(format_args!(
+                            "duplicate image refresh verdict for {}",
+                            entry.key()
+                        )));
+                    }
+                }
+            }
+            Ok(Verdicts(verdicts))
+        }
+    }
+
+    impl<'de> Deserialize<'de> for Verdicts {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_map(VerdictVisitor)
+        }
+    }
+
+    Option::<Verdicts>::deserialize(deserializer).map(|verdicts| verdicts.map(|map| map.0))
 }
 
 /// One image's canary verdict ([`ImageRefreshCanary::images`]).

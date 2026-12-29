@@ -20217,6 +20217,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn image_refresh_record_file_rejects_duplicate_verdicts() {
+        let (url, received) = canned_server(vec![(200, "{}".to_owned())]).await;
+        let directory = tempfile::tempdir().unwrap();
+        let seed = directory.path().join("account.seed");
+        fixture_seed(&seed);
+        let record = directory.path().join("record.json");
+        std::fs::write(
+            &record,
+            r#"{
+                "kind": "container",
+                "run_id": "01900000-0000-7000-8000-000000000123",
+                "outcome": "tested",
+                "started_at": "2026-12-30T00:00:00Z",
+                "finished_at": "2026-12-30T00:01:00Z",
+                "canary": {"images": {
+                    "freebsd-15": {"passed": false},
+                    "freebsd-15": {"passed": true}
+                }}
+            }"#,
+        )
+        .unwrap();
+        let cli = account_command(
+            &url,
+            &seed,
+            &[
+                "image-refresh",
+                "record",
+                "--file",
+                record.to_str().unwrap(),
+            ],
+        );
+        let error = execute(&cli).await.unwrap_err();
+        assert!(format!("{error:#}").contains("duplicate image refresh verdict for freebsd-15"));
+        assert!(received.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn image_refresh_record_reports_known_outcomes_in_json() {
         let run_id = Uuid::now_v7();
         let responses = ["verified", "imported", "future_outcome"].map(|outcome| {
