@@ -1440,7 +1440,7 @@ pub struct OfferingFilters {
     /// ([`OfferingView::ipv6`]). `false` or absent: no filter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ipv6: Option<bool>,
-    /// The listed address or gateway must give every guest this IPv6 prefix length.
+    /// Filter by the advertised minimum IPv6 allocation of the listed address or gateway.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ipv6_prefix_length: Option<u8>,
     /// `true`: only offerings whose eligible charges trial credit can pay.
