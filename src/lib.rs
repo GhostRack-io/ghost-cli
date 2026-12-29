@@ -2269,7 +2269,7 @@ struct CreateInstanceArgs {
     /// Cloud bandwidth in Mbit/s and its monthly extra in USD, such as `250M@4.00`.
     #[arg(long = "bandwidth", value_name = "SPEEDM@PRICE", value_parser = |value: &str| parse_cloud_bandwidth(value).map(RentalBandwidth::Terms))]
     cloud_bandwidth: Option<RentalBandwidth>,
-    /// Root disk: `2x`, `3x` or `4x` of the offering's, or whole GiB from
+    /// Root disk: `2x`, `3x` or `4x` of the offering's, or a size in GiB or MiB from
     /// half to 4x, such as `96GiB`. A smaller disk saves on the monthly price.
     #[arg(long, value_name = "SIZE", value_parser = disk::parse_disk_size)]
     disk: Option<disk::DiskSize>,
@@ -2692,7 +2692,7 @@ struct UpgradeArgs {
     #[arg(long)]
     downgrade: bool,
     /// Root disk after the resize: `2x`, `3x` or `4x` of the offering's, or
-    /// whole GiB from half to 4x, such as `96GiB`. A smaller disk needs
+    /// a size in GiB or MiB from half to 4x, such as `96GiB`. A smaller disk needs
     /// `--downgrade`; without the flag the instance keeps its disk, or gets
     /// the offering's when larger.
     #[arg(long, value_name = "SIZE", value_parser = disk::parse_disk_size)]
@@ -2723,7 +2723,7 @@ struct MoveArgs {
     #[arg(long, value_name = "HOST", value_enum)]
     host: Option<CloneHostArg>,
     /// Root disk of the moved instance: `2x`, `3x` or `4x` of the offering's,
-    /// or whole GiB from half to 4x, such as `96GiB`.
+    /// or a size in GiB or MiB from half to 4x, such as `96GiB`.
     #[arg(long, value_name = "SIZE", value_parser = disk::parse_disk_size)]
     disk: Option<disk::DiskSize>,
     /// The part of the moved instance's disk kept for snapshots, in
@@ -6083,7 +6083,7 @@ impl Summary {
                         "offering_id": upgrade.offering_id,
                         "cpu": ghostrack_client_api::hypervisor::size_cpu_text(upgrade.vcpu_count),
                         "ram": pretty::binary_size(upgrade.memory_bytes),
-                        "disk": pretty::binary_size(upgrade.root_disk_bytes),
+                        "disk": pretty::root_disk_size(upgrade.root_disk_bytes),
                         "base_per_month": pretty::dollars(upgrade.base_price_microusd_per_month),
                         "full_cpu_per_month": pretty::dollars(
                             upgrade.full_utilization_price_microusd_per_month
@@ -6295,7 +6295,7 @@ fn size_text(vcpu_count: u32, memory_bytes: u64, root_disk_bytes: u64) -> String
         "{}, {} RAM, {} disk",
         ghostrack_client_api::hypervisor::size_cpu_text(vcpu_count),
         pretty::binary_size(memory_bytes),
-        pretty::binary_size(root_disk_bytes)
+        pretty::root_disk_size(root_disk_bytes)
     )
 }
 
@@ -6415,7 +6415,7 @@ fn short_cpu_model(model: &str) -> String {
 fn disk_text(offering: &OfferingView) -> String {
     let hardware =
         offering.software_raid_levels.is_empty() && !offering.hardware_raid_levels.is_empty();
-    let mut parts = vec![pretty::binary_size(offering.root_disk_bytes)];
+    let mut parts = vec![pretty::root_disk_size(offering.root_disk_bytes)];
     if !hardware {
         parts.extend(ghostrack_client_api::hypervisor::drive_kinds(
             &offering.storage_devices,
@@ -11552,8 +11552,9 @@ async fn execute_instance(
         }
         InstanceCommand::Upgrade(args) => {
             let instance_id = resolve_instance(api, &args.instance_id, InstanceUse::Change).await?;
-            let named_multiple = matches!(args.disk, Some(disk::DiskSize::Multiple(_)));
-            let (quoted, root_disk_bytes) = if !args.yes || !cli.globals.compact || named_multiple {
+            let needs_disk_step = args.disk.is_some_and(disk::DiskSize::needs_step);
+            let (quoted, root_disk_bytes) = if !args.yes || !cli.globals.compact || needs_disk_step
+            {
                 quote_upgrade(
                     api,
                     instance_id,
@@ -11566,7 +11567,7 @@ async fn execute_instance(
             } else {
                 let disk = args
                     .disk
-                    .map(|size| disk::upgrade_disk(None, &args.offering, size))
+                    .map(|size| disk::upgrade_disk(None, &args.offering, size, None))
                     .transpose()?;
                 (None, disk)
             };
@@ -13474,7 +13475,7 @@ async fn backup_creation_terms(
                     format!(
                         "of the finished backup, at most {} for the {} disk, charged when it is published, nothing if it fails or is cancelled",
                         pretty::dollars(maximum),
-                        pretty::binary_size(disk_bytes),
+                        pretty::root_disk_size(disk_bytes),
                     ),
                 ),
                 QuoteRow::Money(
@@ -14963,7 +14964,7 @@ async fn quote_offering(
         Err(error) if matches!(bandwidth, Some(RentalBandwidth::Terms(_))) => {
             Err(error.context("could not read the cloud bandwidth quote"))
         }
-        Err(error) if matches!(disk, Some(disk::DiskSize::Multiple(_))) => {
+        Err(error) if disk.is_some_and(disk::DiskSize::needs_step) => {
             Err(error.context("could not read the offering's root disk"))
         }
         Err(error) => {
@@ -15677,7 +15678,7 @@ fn move_quote(
 /// What a copy onto a smaller disk (item 299) shrinks the disk to, as the
 /// website says it.
 fn disk_shrinks_line(bytes: u64) -> String {
-    format!("Disk shrinks to {}.", pretty::binary_size(bytes))
+    format!("Disk shrinks to {}.", pretty::root_disk_size(bytes))
 }
 
 /// The snapshot space the moved instance gets, as the preview read it
@@ -15696,12 +15697,7 @@ fn move_snapshot_space(
             .snapshot_reserve_lowered
             .then(|| "No snapshot space: the disk has no room for it.".to_owned());
     }
-    let gib = 1_u64 << 30;
-    let size = if preview.snapshot_reserve_bytes.is_multiple_of(gib) {
-        format!("{} GiB", preview.snapshot_reserve_bytes / gib)
-    } else {
-        pretty::binary_size(preview.snapshot_reserve_bytes)
-    };
+    let size = pretty::root_disk_size(preview.snapshot_reserve_bytes);
     Some(if preview.snapshot_reserve_lowered && !named {
         match instance.snapshot_reserve_percent {
             Some(percent) => format!("Snapshot space: {size}, lowered from {percent} % to fit."),
@@ -15795,7 +15791,7 @@ const RESIZE_SIZES_QUERY: &str = "include_downgrades=true&include_disk=true";
 const RESIZE_SIZES_QUERY_BEFORE_DISKS: &str = "include_downgrades=true";
 
 /// The sizes and root disks the instance can be resized to, with the one
-/// `disk` names in GiB among them; from a backend of before the disks, the
+/// `disk` names among them; from a backend of before the disks, the
 /// sizes alone.
 async fn read_upgrades(
     api: &ApiClient,
@@ -15804,7 +15800,7 @@ async fn read_upgrades(
 ) -> Result<Vec<InstanceUpgradeView>> {
     let endpoint = ListInstanceUpgrades { instance_id };
     let mut query = RESIZE_SIZES_QUERY.to_owned();
-    if let Some(disk::DiskSize::Bytes(bytes) | disk::DiskSize::Approved(bytes)) = disk {
+    if let Some(bytes) = disk.and_then(disk::DiskSize::query_bytes) {
         let _ = write!(query, "&root_disk_bytes={bytes}");
     }
     match api.read(&endpoint, &query).await {
@@ -15837,8 +15833,8 @@ async fn quote_upgrade(
         let upgrades = read_upgrades(api, instance_id, disk).await?;
         Ok::<_, anyhow::Error>((instance, upgrades))
     };
-    let named = |upgrades: Option<&[InstanceUpgradeView]>| {
-        disk.map(|size| disk::upgrade_disk(upgrades, offering_id, size))
+    let named = |upgrades: Option<&[InstanceUpgradeView]>, held| {
+        disk.map(|size| disk::upgrade_disk(upgrades, offering_id, size, held))
             .transpose()
     };
     let (instance, upgrades) = match read.await {
@@ -15847,10 +15843,13 @@ async fn quote_upgrade(
             if print {
                 notice(&prices_unread_notice(&error));
             }
-            return Ok((None, named(None)?));
+            if disk.is_some_and(disk::DiskSize::needs_step) {
+                return Err(error.context("could not read the offering's root disk"));
+            }
+            return Ok((None, named(None, None)?));
         }
     };
-    let root_disk_bytes = named(Some(&upgrades))?;
+    let root_disk_bytes = named(Some(&upgrades), Some(instance.root_disk_bytes))?;
     let row = disk::upgrade_row(
         &upgrades,
         offering_id,
@@ -15864,7 +15863,7 @@ async fn quote_upgrade(
         if print {
             notice(&format!(
                 "a {} root disk is not listed for this offering right now; the backend decides",
-                pretty::binary_size(bytes)
+                pretty::root_disk_size(bytes)
             ));
         }
         return Ok((None, root_disk_bytes));
@@ -18378,18 +18377,25 @@ pub(crate) fn parse_provider(value: &str) -> Result<ProviderReference, String> {
 /// `512MiB` or `1.5TiB`, in any case; `M`, `G` and `T` stand for MiB, GiB
 /// and TiB, and a bare number is GiB.
 fn parse_size(value: &str) -> Result<u64, String> {
-    parse_binary_size(value, false)
+    parse_binary_size(value, SizePrecision::TruncateByte)
 }
 
 fn parse_snapshot_space_size(value: &str) -> Result<u64, String> {
-    let bytes = parse_binary_size(value, true)?;
+    let bytes = parse_binary_size(value, SizePrecision::WholeMiB)?;
     if i64::try_from(bytes).is_err() {
         return Err("snapshot space exceeds the signed 64-bit byte range".to_owned());
     }
     Ok(bytes)
 }
 
-fn parse_binary_size(value: &str, whole_mib: bool) -> Result<u64, String> {
+#[derive(Clone, Copy)]
+enum SizePrecision {
+    TruncateByte,
+    CeilByte,
+    WholeMiB,
+}
+
+fn parse_binary_size(value: &str, precision: SizePrecision) -> Result<u64, String> {
     const UNITS: [(&str, u32); 5] = [("b", 0), ("k", 10), ("m", 20), ("g", 30), ("t", 40)];
     let invalid = || {
         format!("{value} is not a size; write one such as 4GiB or 4G, 512MiB or 512M, 1TiB or 1T")
@@ -18435,8 +18441,14 @@ fn parse_binary_size(value: &str, whole_mib: bool) -> Result<u64, String> {
         .and_then(|whole| whole.checked_add(fraction))
         .and_then(|number| number.checked_mul(1_u128 << shift))
         .ok_or_else(invalid)?;
-    let bytes = scaled_bytes / scale;
-    if whole_mib && (!scaled_bytes.is_multiple_of(scale) || !bytes.is_multiple_of(1 << 20)) {
+    let bytes = if matches!(precision, SizePrecision::CeilByte) {
+        scaled_bytes.div_ceil(scale)
+    } else {
+        scaled_bytes / scale
+    };
+    if matches!(precision, SizePrecision::WholeMiB)
+        && (!scaled_bytes.is_multiple_of(scale) || !bytes.is_multiple_of(1 << 20))
+    {
         return Err("snapshot space must be a whole number of MiB".to_owned());
     }
     u64::try_from(bytes).map_err(|_| invalid())
@@ -23179,6 +23191,7 @@ mod tests {
             memory_bytes: 1 << 30,
             memory_restart_pending: false,
             root_disk_kind: None,
+            root_disk_step_bytes: None,
             firmware: None,
             active_job: None,
             last_restore: None,
@@ -25926,6 +25939,7 @@ mod tests {
             memory_bytes,
             root_disk_bytes: memory_bytes * 16,
             standard_root_disk_bytes: None,
+            root_disk_step_bytes: None,
             root_disk_extra_microusd_per_month: None,
             root_disk_discount_microusd_per_month: None,
             base_price_microusd_per_month: 3_000_000,
@@ -34014,6 +34028,7 @@ mod tests {
             memory_bytes: 8 << 30,
             root_disk_bytes: 40 << 30,
             standard_root_disk_bytes: None,
+            root_disk_step_bytes: None,
             root_disk_extra_microusd_per_month: None,
             root_disk_discount_microusd_per_month: None,
             base_price_microusd_per_month: 4_700_000,
@@ -34061,6 +34076,7 @@ mod tests {
         let row = |disk: u64| InstanceUpgradeView {
             root_disk_bytes: disk << 30,
             standard_root_disk_bytes: Some(40 << 30),
+            root_disk_step_bytes: None,
             root_disk_extra_microusd_per_month: None,
             ..quoted_upgrade(true)
         };
@@ -34074,10 +34090,10 @@ mod tests {
         assert_eq!(picked(Some(80), 50), Some(80));
         assert_eq!(picked(Some(100), 50), None);
         assert_eq!(
-            disk::upgrade_disk(Some(&rows), "of2_up", disk::DiskSize::Multiple(3)).unwrap(),
+            disk::upgrade_disk(Some(&rows), "of2_up", disk::DiskSize::Multiple(3), None).unwrap(),
             120 << 30
         );
-        assert!(disk::upgrade_disk(None, "of2_up", disk::DiskSize::Multiple(3)).is_err());
+        assert!(disk::upgrade_disk(None, "of2_up", disk::DiskSize::Multiple(3), None).is_err());
     }
 
     /// A disk in GiB is quoted by the listing, which is asked for it: the

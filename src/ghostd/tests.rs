@@ -384,6 +384,7 @@ fn instance_fixture() -> InstanceView {
         memory_bytes: 1 << 30,
         memory_restart_pending: false,
         root_disk_kind: None,
+        root_disk_step_bytes: None,
         firmware: None,
         active_job: None,
         last_restore: None,

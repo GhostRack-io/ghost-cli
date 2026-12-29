@@ -6,7 +6,27 @@ use serde::{Deserialize, Serialize};
 /// A rental's root disk is at most this many times its size's standard one.
 pub const MAX_ROOT_DISK_MULTIPLE: u64 = 4;
 
+/// Root disk size steps in bytes.
+pub const ROOT_DISK_MIB: u64 = 1 << 20;
+pub const THIN_ROOT_DISK_STEP: u64 = 4 * ROOT_DISK_MIB;
+
 const GIB: u64 = 1 << 30;
+
+/// The grid for new custom disk sizes and guest disks on this backend.
+#[must_use]
+pub const fn root_disk_step(backend: crate::hypervisor::StorageBackend) -> u64 {
+    match backend {
+        crate::hypervisor::StorageBackend::LvmThin => THIN_ROOT_DISK_STEP,
+        crate::hypervisor::StorageBackend::PreallocatedFile => ROOT_DISK_MIB,
+        crate::hypervisor::StorageBackend::Unknown => GIB,
+    }
+}
+
+/// A whole storage step at or above the requested byte count.
+#[must_use]
+pub const fn align_root_disk_up(bytes: u64, step: u64) -> Option<u64> {
+    bytes.div_ceil(step).checked_mul(step)
+}
 
 /// The smallest root disk a size may have, before kind-specific minimums.
 #[must_use]
@@ -14,23 +34,21 @@ pub const fn minimum_root_disk(standard_root_disk_bytes: u64) -> u64 {
     standard_root_disk_bytes.div_ceil(2)
 }
 
-/// Whether a disk is in the size's range and is standard, already held,
-/// or a whole number of GiB.
+/// Whether a disk is in range and is standard, already held, or on the storage grid.
 #[must_use]
-pub fn root_disk_allowed(standard: u64, disk: u64, held: Option<u64>) -> bool {
+pub fn root_disk_allowed(standard: u64, disk: u64, held: Option<u64>, step: u64) -> bool {
     (minimum_root_disk(standard)..=maximum_root_disk(standard).unwrap_or(u64::MAX)).contains(&disk)
-        && (disk == standard || Some(disk) == held || disk.is_multiple_of(GIB))
+        && (disk == standard || Some(disk) == held || disk.is_multiple_of(step))
 }
 
-/// The smaller presets, half and three quarters of standard rounded up
-/// to whole GiB, omitting standard and duplicates.
+/// Half and three quarters of standard, rounded up to the storage grid.
 #[must_use]
-pub fn root_disk_discount_choices(standard: u64) -> Vec<u64> {
+pub fn root_disk_discount_choices(standard: u64, step: u64) -> Vec<u64> {
     let mut choices: Vec<_> = [2_u128, 3]
         .into_iter()
         .filter_map(|quarters| {
             let disk =
-                (u128::from(standard) * quarters).div_ceil(4 * u128::from(GIB)) * u128::from(GIB);
+                (u128::from(standard) * quarters).div_ceil(4 * u128::from(step)) * u128::from(step);
             u64::try_from(disk).ok().filter(|disk| *disk < standard)
         })
         .collect();
@@ -45,27 +63,129 @@ pub const fn maximum_root_disk(standard_root_disk_bytes: u64) -> Option<u64> {
     standard_root_disk_bytes.checked_mul(MAX_ROOT_DISK_MULTIPLE)
 }
 
-/// `multiple` times the standard disk, rounded down to a whole GiB: the
-/// disk `2x`, `3x` and `4x` name. `None` when that is not above standard.
+/// `multiple` times the standard disk, rounded down to the storage grid
+/// so it stays within the multiplier ceiling (including 2× for trials).
 #[must_use]
-pub fn root_disk_multiple(standard_root_disk_bytes: u64, multiple: u64) -> Option<u64> {
+pub fn root_disk_multiple(standard: u64, multiple: u64, step: u64) -> Option<u64> {
     if multiple > MAX_ROOT_DISK_MULTIPLE {
         return None;
     }
-    let disk = standard_root_disk_bytes.checked_mul(multiple)? / GIB * GIB;
-    (disk > standard_root_disk_bytes).then_some(disk)
+    let disk = standard.checked_mul(multiple)? / step * step;
+    (disk > standard).then_some(disk)
 }
 
-/// The disks above standard a size is offered with by default: 2, 3 and 4
-/// times its standard disk, in whole GiB, each larger than the one before.
-/// A renter may ask for any whole GiB up to [`MAX_ROOT_DISK_MULTIPLE`].
+/// The larger presets: two, three and four times the standard disk.
 #[must_use]
-pub fn root_disk_choices(standard_root_disk_bytes: u64) -> Vec<u64> {
+pub fn root_disk_choices(standard: u64, step: u64) -> Vec<u64> {
     let mut choices: Vec<u64> = (2..=MAX_ROOT_DISK_MULTIPLE)
-        .filter_map(|multiple| root_disk_multiple(standard_root_disk_bytes, multiple))
+        .filter_map(|multiple| root_disk_multiple(standard, multiple, step))
         .collect();
     choices.dedup();
     choices
+}
+
+/// Exact customer-facing disk size, with surface-specific unit spacing.
+/// A caller can preserve its existing format for legacy sub-MiB values.
+#[must_use]
+pub fn root_disk_size(bytes: u64, space: &str) -> Option<String> {
+    if bytes == 0 || !bytes.is_multiple_of(ROOT_DISK_MIB) {
+        return None;
+    }
+    let whole = bytes / GIB;
+    let remainder = bytes % GIB;
+    let scaled = remainder * 10_000;
+    if whole > 0 && scaled.is_multiple_of(GIB) {
+        if remainder == 0 {
+            return Some(format!("{whole}{space}GiB"));
+        }
+        let fraction = format!("{:04}", scaled / GIB);
+        return Some(format!(
+            "{whole}.{}{space}GiB",
+            fraction.trim_end_matches('0')
+        ));
+    }
+    Some(format!("{}{space}MiB", bytes / ROOT_DISK_MIB))
+}
+
+/// How a sold root disk is split between the guest and snapshot space.
+/// The sub-step tail of a legacy sold size is never usable snapshot space.
+#[derive(Clone, Copy, Debug)]
+pub struct RootDiskSplit {
+    pub sold: u64,
+    pub step: u64,
+}
+
+impl RootDiskSplit {
+    #[must_use]
+    pub const fn padding(self) -> u64 {
+        self.sold % self.step
+    }
+
+    /// Reserve usable for snapshots, excluding legacy alignment padding.
+    #[must_use]
+    pub const fn usable(self, reserve: u64) -> u64 {
+        // Old roots could use a finer grid, so keep a real reserve of at
+        // least one MiB even where it is smaller than the current step.
+        if reserve % self.step == self.padding() {
+            reserve - self.padding()
+        } else {
+            reserve
+        }
+    }
+
+    #[must_use]
+    pub const fn floor(self, bytes: u64) -> u64 {
+        bytes / self.step * self.step
+    }
+
+    #[must_use]
+    pub fn share(self, percent: u32) -> u64 {
+        u64::try_from(u128::from(self.sold) * u128::from(percent) / 100).unwrap_or(u64::MAX)
+    }
+
+    #[must_use]
+    pub fn percent(self, percent: u8) -> u64 {
+        self.padding() + self.floor(self.share(u32::from(percent)))
+    }
+
+    #[must_use]
+    pub fn default_reserve(self, percent: u32, minimum_mib: u32, maximum_percent: u32) -> u64 {
+        let wanted = self
+            .share(percent)
+            .max(u64::from(minimum_mib) * ROOT_DISK_MIB)
+            .min(self.share(maximum_percent));
+        self.padding() + self.floor(wanted)
+    }
+
+    #[must_use]
+    pub fn largest(self, minimum_guest: u64) -> u64 {
+        let guest = align_root_disk_up(minimum_guest, self.step).unwrap_or(u64::MAX);
+        self.padding() + self.floor(self.sold.saturating_sub(guest))
+    }
+
+    #[must_use]
+    pub fn largest_fixed(self, minimum_guest: u64, maximum_percent: u8) -> u64 {
+        self.floor(
+            self.largest(minimum_guest)
+                .min(self.percent(maximum_percent)),
+        )
+    }
+
+    #[must_use]
+    pub fn largest_percent(self, minimum_guest: u64, maximum_percent: u8) -> u8 {
+        (0..=maximum_percent)
+            .rev()
+            .find(|percent| self.sold - self.percent(*percent) >= minimum_guest)
+            .unwrap_or(0)
+    }
+
+    #[must_use]
+    pub const fn fixed(self, bytes: u64) -> Option<u64> {
+        match align_root_disk_up(bytes, self.step) {
+            Some(bytes) => bytes.checked_add(self.padding()),
+            None => None,
+        }
+    }
 }
 
 /// The monthly price of a byte of root disk above standard, as the exact
@@ -206,43 +326,74 @@ mod tests {
     use super::*;
 
     #[test]
-    fn choices_are_whole_gib_above_standard() {
-        assert_eq!(
-            root_disk_choices(48 * GIB),
-            [96 * GIB, 144 * GIB, 192 * GIB]
-        );
-        // 10.5 GiB and a KiB: 21, 31 and 42 GiB.
-        let odd = 21 * GIB / 2 + 1024;
-        assert_eq!(root_disk_choices(odd), [21 * GIB, 31 * GIB, 42 * GIB]);
-        // A disk of 0.4 GiB has one choice, 1 GiB, at both 3x and 4x.
-        assert_eq!(root_disk_choices(2 * GIB / 5), [GIB]);
-        assert!(root_disk_choices(0).is_empty());
-        assert!(root_disk_choices(GIB / 8).is_empty());
-        assert_eq!(root_disk_multiple(48 * GIB, 1), None);
-        assert_eq!(root_disk_multiple(48 * GIB, 5), None);
-        for disk in root_disk_choices(odd) {
-            assert!(disk <= maximum_root_disk(odd).unwrap());
+    fn presets_preserve_exact_fractional_sizes() {
+        let standard = 6400 * ROOT_DISK_MIB;
+        for step in [ROOT_DISK_MIB, THIN_ROOT_DISK_STEP] {
+            assert_eq!(
+                root_disk_discount_choices(standard, step),
+                [3200 * ROOT_DISK_MIB, 4800 * ROOT_DISK_MIB]
+            );
+            assert_eq!(
+                root_disk_choices(standard, step),
+                [2 * standard, 3 * standard, 4 * standard]
+            );
+            assert_eq!(
+                root_disk_discount_choices(standard + 1, step),
+                [3200 * ROOT_DISK_MIB + step, 4800 * ROOT_DISK_MIB + step]
+            );
+            assert_eq!(
+                root_disk_choices(standard + 1, step),
+                [2 * standard, 3 * standard, 4 * standard]
+            );
+            assert_eq!(root_disk_multiple(standard, 1, step), None);
+            assert_eq!(root_disk_multiple(standard, 5, step), None);
+            assert_eq!(root_disk_multiple(u64::MAX, 2, step), None);
+            assert!(root_disk_discount_choices(step, step).is_empty());
+            assert_eq!(root_disk_discount_choices(2 * step, step), [step]);
+            assert_eq!(root_disk_choices(step.div_ceil(2), step), [step, 2 * step]);
+            assert!(root_disk_choices(0, step).is_empty());
+            assert!(!root_disk_allowed(
+                standard,
+                3199 * ROOT_DISK_MIB,
+                None,
+                step
+            ));
+            assert!(!root_disk_allowed(
+                standard,
+                3200 * ROOT_DISK_MIB + 1,
+                None,
+                step
+            ));
+            assert!(root_disk_allowed(
+                standard,
+                3200 * ROOT_DISK_MIB + 1,
+                Some(3200 * ROOT_DISK_MIB + 1),
+                step
+            ));
         }
-    }
-
-    #[test]
-    fn discounted_presets_round_up_and_deduplicate() {
-        assert_eq!(root_disk_discount_choices(48 * GIB), [24 * GIB, 36 * GIB]);
-        assert_eq!(
-            root_disk_discount_choices(21 * GIB / 2 + 1024),
-            [6 * GIB, 8 * GIB]
-        );
-        assert_eq!(root_disk_discount_choices(2 * GIB), [GIB]);
-        assert!(root_disk_discount_choices(GIB / 2).is_empty());
-        assert!(root_disk_discount_choices(0).is_empty());
-        assert!(!root_disk_allowed(48 * GIB, 23 * GIB, None));
-        assert!(!root_disk_allowed(48 * GIB, 24 * GIB + 1, None));
-        assert!(root_disk_allowed(
-            48 * GIB,
-            24 * GIB + 1,
-            Some(24 * GIB + 1)
+        let custom = 3277 * ROOT_DISK_MIB;
+        assert!(root_disk_allowed(standard, custom, None, ROOT_DISK_MIB));
+        assert!(!root_disk_allowed(
+            standard,
+            custom,
+            None,
+            THIN_ROOT_DISK_STEP
         ));
-        assert!(root_disk_allowed(48 * GIB, 36 * GIB, None));
+        assert_eq!(
+            align_root_disk_up(custom, THIN_ROOT_DISK_STEP),
+            Some(3280 * ROOT_DISK_MIB)
+        );
+        assert_eq!(align_root_disk_up(u64::MAX, THIN_ROOT_DISK_STEP), None);
+        assert_eq!(
+            root_disk_size(3200 * ROOT_DISK_MIB, " ").as_deref(),
+            Some("3.125 GiB")
+        );
+        assert_eq!(
+            root_disk_size(4800 * ROOT_DISK_MIB, "").as_deref(),
+            Some("4.6875GiB")
+        );
+        assert_eq!(root_disk_size(custom, " ").as_deref(), Some("3277 MiB"));
+        assert_eq!(root_disk_size(GIB + 1, " "), None);
     }
 
     #[test]

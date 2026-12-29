@@ -2876,7 +2876,7 @@ pub struct OfferingHostStorage {
     /// Largest paid factor available for Dedicated IP and Shared IPv4, respectively.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud_bandwidth_factors: Option<[u8; 2]>,
-    /// The largest root disk, in whole GiB, a new instance of the offering
+    /// The largest storage-aligned root disk a new instance of the offering
     /// can have on this pool now; absent when only the standard disk, and
     /// from older backends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3403,8 +3403,12 @@ impl OfferingView {
     /// The monthly price adjustment for a disk sold by this server.
     #[must_use]
     pub fn root_disk_adjustment(&self, bytes: u64) -> Option<RootDiskAdjustment> {
-        if !crate::root_disk::root_disk_allowed(self.root_disk_bytes, bytes, None)
-            || (bytes < self.root_disk_bytes && self.root_disk_floors.is_none())
+        if !crate::root_disk::root_disk_allowed(
+            self.root_disk_bytes,
+            bytes,
+            None,
+            crate::root_disk::root_disk_step(self.root_storage_backend),
+        ) || (bytes < self.root_disk_bytes && self.root_disk_floors.is_none())
         {
             return None;
         }
@@ -4196,8 +4200,8 @@ pub struct CreateInstanceRequest {
     pub gateway_option: Option<GatewayOfferSelection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud_bandwidth: Option<CloudBandwidthQuote>,
-    /// The root disk: the offering's standard `root_disk_bytes`, or a whole
-    /// number of GiB from half standard to
+    /// The root disk: the offering's standard `root_disk_bytes`, or a size
+    /// in steps of 1 MiB on files or 4 MiB on thin LVM, from half standard to
     /// [`crate::root_disk::MAX_ROOT_DISK_MULTIPLE`] times it. Absent, the
     /// standard one. A backend before it refuses the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5033,7 +5037,7 @@ pub struct UpgradeInstanceRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_trial_hold_transfer_microusd: Option<u64>,
     /// The root disk the instance has afterwards: its present one, the
-    /// target size's standard one, or a whole number of GiB, at most
+    /// target size's standard one, or a size aligned to the target's storage step, at most
     /// [`crate::root_disk::MAX_ROOT_DISK_MULTIPLE`] times the standard one.
     /// A smaller one than now needs `downgrade`. Absent, the larger of the
     /// first two. A backend before it refuses the field.
@@ -5170,7 +5174,8 @@ pub struct InstanceUpgradeQuery {
     pub include_disk: bool,
     /// Include each size with this root disk too, where the size takes it
     /// ([`UpgradeInstanceRequest::root_disk_bytes`]): the quote of a disk
-    /// that is not among those listed by default.
+    /// that is not among those listed by default. A whole-MiB query also
+    /// includes the next aligned size where it fits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_disk_bytes: Option<u64>,
 }
@@ -5188,6 +5193,9 @@ pub struct InstanceUpgradeView {
     /// [`InstanceUpgradeQuery::include_disk`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standard_root_disk_bytes: Option<u64>,
+    /// The custom root disk size step, for disk-inclusive quotes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_disk_step_bytes: Option<u64>,
     /// What the base price holds for the disk above the standard one; only
     /// with [`InstanceUpgradeQuery::include_disk`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5798,6 +5806,9 @@ pub struct InstanceView {
     /// devices are not known, and from older backends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_disk_kind: Option<DriveKind>,
+    /// The storage grid used when making a new guest root on this pool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_disk_step_bytes: Option<u64>,
     #[serde(default)]
     pub firmware: Option<GuestFirmware>,
     /// `Provisioning` also while a restore rebuilds the root: from when its
@@ -6003,12 +6014,12 @@ pub struct InstanceView {
     /// is [`Self::snapshot_reserve_bytes`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_reserve_fixed_bytes: Option<u64>,
-    /// The part of [`Self::root_disk_bytes`] kept for snapshots, which the
-    /// guest does not see; 0 keeps none. Absent from older backends.
+    /// The usable snapshot reserve, excluding any legacy disk alignment
+    /// padding. Zero keeps none. Absent from older backends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_reserve_bytes: Option<u64>,
     /// The disk as the guest sees it: [`Self::root_disk_bytes`] less the
-    /// snapshot reserve. Absent from older backends.
+    /// snapshot reserve and any legacy alignment padding. Absent from older backends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_bytes: Option<u64>,
     /// What the guest wrote of its disk, as its host last measured it,

@@ -967,6 +967,14 @@ fn number_text(key: Option<&str>, number: &Number) -> String {
         if is_traffic_key(key) {
             return traffic_amount(value);
         }
+        if key.ends_with("root_disk_bytes")
+            || matches!(
+                key,
+                "disk_bytes" | "shrinks_disk_to_bytes" | "snapshot_reserve_bytes"
+            )
+        {
+            return root_disk_size(value);
+        }
         if key.ends_with("_bytes") {
             return scaled(wide, 1024, &BINARY_UNITS);
         }
@@ -1166,6 +1174,11 @@ pub(crate) fn bit_rate(bits_per_second: u64) -> String {
 /// A byte count in the largest binary unit it fills: `5.5 GiB`.
 pub(crate) fn binary_size(bytes: u64) -> String {
     scaled(u128::from(bytes), 1024, &BINARY_UNITS)
+}
+
+pub(crate) fn root_disk_size(bytes: u64) -> String {
+    ghostrack_client_api::root_disk::root_disk_size(bytes, " ")
+        .unwrap_or_else(|| binary_size(bytes))
 }
 
 /// Whether a byte count named `key` is billed traffic: an instance's
