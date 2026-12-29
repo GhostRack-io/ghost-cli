@@ -858,8 +858,15 @@ async fn create(
             bail!("give --out FILE or --public-key KEY");
         };
         let request = creation(api, args, public_key.clone()).await?;
+        let mutation_key = crate::gateway_retry(
+            args.mutation.key(),
+            None,
+            request
+                .gateway_option
+                .filter(|_| args.gateway_option.is_none()),
+        );
         let created = api
-            .write_retryable(&CreateVpnConnection, &request, &args.mutation.key())
+            .write_retryable(&CreateVpnConnection, &request, &mutation_key)
             .await?;
         if !args.mutation.wait {
             return to_value(created);
@@ -1603,6 +1610,60 @@ mod tests {
             .find_map(|line| line.strip_prefix("PrivateKey = "))
             .unwrap()
             .to_owned()
+    }
+
+    #[tokio::test]
+    async fn gateway_public_key_creation_retry_keeps_the_exact_offer() {
+        let directory = tempfile::tempdir().unwrap();
+        let seed = directory.path().join("account.seed");
+        keys::generate_seed(&seed).unwrap();
+        let (url, received) = canned_server(vec![
+            priced_catalog(),
+            (
+                503,
+                json!({"code": "unavailable", "message": "try again"}).to_string(),
+            ),
+        ])
+        .await;
+        let mut args = vec![
+            "vpn",
+            "create",
+            "--location",
+            "de-frankfurt",
+            "--tier",
+            "shared-ip",
+            "--public-key",
+            GATEWAY_KEY,
+        ];
+        let error = crate::execute(&command(&url, &seed, &args))
+            .await
+            .unwrap_err();
+        let original = bodies(&received).pop().unwrap();
+        assert_eq!(original["gateway_option"], cheapest_catalog_option());
+        let exact = crate::gateway_option_arg(Some(
+            serde_json::from_value(original["gateway_option"].clone()).unwrap(),
+        ));
+        assert!(error.to_string().contains(&exact), "{error}");
+        assert!(!error.to_string().contains(GATEWAY_KEY));
+        let value = exact.split_whitespace().last().unwrap();
+        args.extend([
+            "--gateway-option",
+            value,
+            "--idempotency-key",
+            "the-original-key-2026",
+        ]);
+        let (url, received) = canned_server(vec![(
+            200,
+            view(Uuid::now_v7(), GATEWAY_KEY, "provisioning").to_string(),
+        )])
+        .await;
+        crate::execute(&command(&url, &seed, &args)).await.unwrap();
+        assert_eq!(
+            request_lines(&received).len(),
+            1,
+            "an exact retry skips the catalog"
+        );
+        assert_eq!(bodies(&received)[0], original);
     }
 
     /// `create --out` sends the public key of the private key it writes,

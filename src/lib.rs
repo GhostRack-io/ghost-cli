@@ -107,41 +107,41 @@ use ghostrack_client_api::{
         ContainerLogView, CreateBackupRequest, CreateCloudIpPoolRequest, CreateContainerRequest,
         CreateHostEnrollmentTokenRequest, CreateInstanceRequest, CreateInstanceSnapshotRequest,
         CreateProviderPayoutRequest, CreateSupportTicketRequest, DeclareHostEmergencyRequest,
-        DepositLookupView, DiskChoice, DownloadBackupRequest, GatewayOptionsView, GatewayTier,
-        GatewayTrafficView, GithubUnlinked, HandOverCloudIpPoolRequest, HostAgentUpdateView,
-        HostBackupRecoveryView, HostEnrollmentToken, HostModeFilter, HostPrivacyView,
-        HttpProxyEntry, HttpProxyEntryView, HttpProxyProtocol, HttpProxyView,
-        IMAGE_SSH_PUBLIC_KEY_TYPES, ImageView, InstanceConsoleLogView, InstanceEgressLevel,
-        InstanceKind, InstanceListQuery, InstanceMeshView, InstanceMovePreview,
-        InstanceProjectionView, InstanceSnapshotView, InstanceSnapshotsView, InstanceSort,
-        InstanceSource, InstanceState, InstanceStateFilter, InstanceTagView, InstanceUpgradeView,
-        InstanceView, IpChoice, Ipv6PrefixChangeRequest, Ipv6PrefixView, JobAccepted, JobEventView,
-        JobKind, JobPage, JobState, JobStateFilter, JobStepState, JobView, KindChoice, LedgerKind,
-        LocationView, LoginGrant, MAX_SSH_PUBLIC_KEYS, MemoryChoice, MeshHostsView,
-        MigrateAccountSeedRequest, MoveGatewayLocationRequest, MoveInstanceAccepted,
-        MoveInstanceRequest, OfferingView, PortForwardChange, PrivateRenterView,
-        ProviderAgentsView, ProviderBalanceView, ProviderConversionView, ProviderDisplayNameView,
-        ProviderHostDetailView, ProviderHostView, ProviderIncidentSeverity, ProviderIncidentState,
-        ProviderIncidentView, ProviderOutageDetailView, ProviderOutagePage,
-        ProviderPayoutAddressView, ProviderPayoutView, ProviderReliabilityView, ProviderUptimeView,
-        RecoverHostBackupRequest, RecoverHostBackupView, RedeployInstanceRequest, RedeploySetting,
-        ReinstallInstanceRequest, RenameInstanceRequest, RequestProviderDisplayNameRequest,
-        RescueInstanceRequest, ResetInstanceAccessRequest, RestoreBackupRequest,
-        RotateGatewayKeysRequest, SSH_PUBLIC_KEY_TYPES, SaveHttpProxyEntryRequest,
-        ScheduleHostRetirementRequest, ScheduleInstanceRetirementRequest, SessionRevocationView,
-        SetAgentUpdatePolicyRequest, SetBackupScheduleRequest, SetHostPrivateRequest,
-        SetHostRentalPauseRequest, SetHostUplinkRequest, SetInstanceBandwidthLimitRequest,
-        SetInstanceFirewallRequest, SetPortForwardsRequest, SetPowerStateRequest,
-        SetProviderIncidentStateRequest, SetProviderPayoutAddressRequest,
-        SetSupportTicketStateRequest, SetTagRedundantRequest, SetWebsitePasswordRequest, SortOrder,
-        StartAgentUpdateSequenceRequest, SupportTicketCategory, SupportTicketPriority,
-        SupportTicketResourceInput, SupportTicketState, SupportTicketSummaryView,
-        SupportTicketView, SupportWaitingOn, TAG_RULE, TagInstanceRequest, TrialClaimStatus,
-        TrialClaimStatusView, TrialClaimView, UpdateInstanceRequest, UpgradeInstanceRequest,
-        UserNotificationView, WebsitePasswordRemoved, WebsitePasswordView, backup_byte_charge,
-        image_ssh_public_key_type, readable_console_log, readable_console_output,
-        refused_ssh_public_key_type, valid_guest_ssh_public_key, valid_hostname,
-        valid_ssh_public_key, valid_tag,
+        DepositLookupView, DiskChoice, DownloadBackupRequest, GatewayLocationView,
+        GatewayOfferSelection, GatewayOptionsView, GatewayTier, GatewayTrafficView, GithubUnlinked,
+        HandOverCloudIpPoolRequest, HostAgentUpdateView, HostBackupRecoveryView,
+        HostEnrollmentToken, HostModeFilter, HostPrivacyView, HttpProxyEntry, HttpProxyEntryView,
+        HttpProxyProtocol, HttpProxyView, IMAGE_SSH_PUBLIC_KEY_TYPES, ImageView,
+        InstanceConsoleLogView, InstanceEgressLevel, InstanceKind, InstanceListQuery,
+        InstanceMeshView, InstanceMovePreview, InstanceProjectionView, InstanceSnapshotView,
+        InstanceSnapshotsView, InstanceSort, InstanceSource, InstanceState, InstanceStateFilter,
+        InstanceTagView, InstanceUpgradeView, InstanceView, IpChoice, Ipv6PrefixChangeRequest,
+        Ipv6PrefixView, JobAccepted, JobEventView, JobKind, JobPage, JobState, JobStateFilter,
+        JobStepState, JobView, KindChoice, LedgerKind, LocationView, LoginGrant,
+        MAX_SSH_PUBLIC_KEYS, MemoryChoice, MeshHostsView, MigrateAccountSeedRequest,
+        MoveGatewayLocationRequest, MoveInstanceAccepted, MoveInstanceRequest, OfferingView,
+        PortForwardChange, PrivateRenterView, ProviderAgentsView, ProviderBalanceView,
+        ProviderConversionView, ProviderDisplayNameView, ProviderHostDetailView, ProviderHostView,
+        ProviderIncidentSeverity, ProviderIncidentState, ProviderIncidentView,
+        ProviderOutageDetailView, ProviderOutagePage, ProviderPayoutAddressView,
+        ProviderPayoutView, ProviderReliabilityView, ProviderUptimeView, RecoverHostBackupRequest,
+        RecoverHostBackupView, RedeployInstanceRequest, RedeploySetting, ReinstallInstanceRequest,
+        RenameInstanceRequest, RequestProviderDisplayNameRequest, RescueInstanceRequest,
+        ResetInstanceAccessRequest, RestoreBackupRequest, RotateGatewayKeysRequest,
+        SSH_PUBLIC_KEY_TYPES, SaveHttpProxyEntryRequest, ScheduleHostRetirementRequest,
+        ScheduleInstanceRetirementRequest, SessionRevocationView, SetAgentUpdatePolicyRequest,
+        SetBackupScheduleRequest, SetHostPrivateRequest, SetHostRentalPauseRequest,
+        SetHostUplinkRequest, SetInstanceBandwidthLimitRequest, SetInstanceFirewallRequest,
+        SetPortForwardsRequest, SetPowerStateRequest, SetProviderIncidentStateRequest,
+        SetProviderPayoutAddressRequest, SetSupportTicketStateRequest, SetTagRedundantRequest,
+        SetWebsitePasswordRequest, SortOrder, StartAgentUpdateSequenceRequest,
+        SupportTicketCategory, SupportTicketPriority, SupportTicketResourceInput,
+        SupportTicketState, SupportTicketSummaryView, SupportTicketView, SupportWaitingOn,
+        TAG_RULE, TagInstanceRequest, TrialClaimStatus, TrialClaimStatusView, TrialClaimView,
+        UpdateInstanceRequest, UpgradeInstanceRequest, UserNotificationView,
+        WebsitePasswordRemoved, WebsitePasswordView, backup_byte_charge, image_ssh_public_key_type,
+        readable_console_log, readable_console_output, refused_ssh_public_key_type,
+        valid_guest_ssh_public_key, valid_hostname, valid_ssh_public_key, valid_tag,
     },
     website_password,
 };
@@ -2079,8 +2079,8 @@ enum InstanceCommand {
     /// Change a home VM's gateway: its tier between Shared IPv4, Dedicated IPv4 and
     /// Dedicated gateway, its location, or both.
     ///
-    /// The locations are the offering's `gateway_locations` (`ghost catalog offering`) for a
-    /// shared tier; Dedicated gateway gets a gateway of the VM's own, nearest to the host or at the
+    /// For a shared tier, use GET /v1/instances/{instance_id}/gateway-options.
+    /// Dedicated gateway gets a gateway of the VM's own, nearest to the host or at the
     /// location named, which Vultr takes a few minutes to create while the VM stays on its
     /// gateway. Every change gives the VM a new public address, leaves it unreachable for the
     /// seconds the change takes and costs the instance creation charge, so a change is never
@@ -2094,8 +2094,8 @@ enum InstanceCommand {
     /// change costs the instance creation charge, plus the setup fee for a Dedicated IP.
     Gateway(GatewayArgs),
     /// Move a home VM to a gateway at another location, where it gets a new public address; an
-    /// alias of `gateway --location`, with its charge (the instance creation charge). The
-    /// locations are the offering's `gateway_locations`.
+    /// alias of `gateway --location`. Choices come from GET /v1/instances/{instance_id}/gateway-options.
+    /// A named current location can take an exact different-priced offer or a free replacement.
     GatewayLocation(GatewayLocationArgs),
     /// Change an instance's purchased bandwidth.
     ///
@@ -3304,9 +3304,8 @@ struct GatewayArgs {
     /// instance, or `dedicated-ip` or `shared-ip` for a cloud instance.
     #[arg(long, value_enum)]
     tier: Option<GatewayTierArg>,
-    /// The location to change to, from the offering's `gateway_locations` for a shared tier;
-    /// without it the VM keeps its location, or Dedicated gateway takes the one nearest to the
-    /// host.
+    /// The location to change to, from GET /v1/instances/{instance_id}/gateway-options
+    /// for a shared tier. Dedicated gateway defaults to the one nearest to the host.
     #[arg(long)]
     location: Option<String>,
     /// Exact gateway prices in USD. Use `BASE/m,TRAFFIC/T` for base per month
@@ -3328,7 +3327,7 @@ struct GatewayLocationArgs {
     /// Instance ID or name of a shared IP or Dedicated IPv4 home instance.
     #[arg(value_name = "INSTANCE", value_parser = parse_instance_reference)]
     instance_id: InstanceReference,
-    /// The location, from the offering's `gateway_locations`.
+    /// The location, from GET /v1/instances/{instance_id}/gateway-options.
     location: String,
     /// Exact gateway prices in USD. Use `BASE/m,TRAFFIC/T` for base per month
     /// and traffic per TB. Append `,SPEEDM@TOTAL` for a paid speed in Mbit/s
@@ -10444,6 +10443,7 @@ async fn quote_operation(
                 api,
                 offering_id,
                 *gateway_tier,
+                None,
                 Some(&backup),
                 None,
                 RentalQuoteDisplay::Approval,
@@ -11096,66 +11096,62 @@ async fn execute_instance(
                 args.disk,
                 Some(disk::DiskSize::Multiple(_) | disk::DiskSize::Bytes(_))
             );
-            let quote = if show_progress || needs_bandwidth_quote || needs_disk_quote {
-                let kind = template
-                    .as_ref()
-                    .map(|template| template.kind)
-                    .or_else(|| quoted_kind(container.is_some(), args.image.is_some()));
-                quote_offering(
-                    api,
-                    &args.offering,
-                    gateway_tier,
-                    selected_backup.as_ref(),
-                    kind,
-                    if show_progress {
-                        RentalQuoteDisplay::Create
-                    } else {
-                        RentalQuoteDisplay::Quiet
-                    },
-                    args.cloud_bandwidth,
-                    args.disk,
-                    args.mutation.idempotency.has_key(),
-                )
-                .await?
-            } else if args.gateway_option.is_none()
+            let gateway = RentalGateway {
+                location: args.gateway_location.as_deref(),
+                requested: args.gateway_option,
+            };
+            let auto_gateway = args.gateway_option.is_none()
                 && matches!(
                     gateway_tier,
                     Some(GatewayTier::SharedIp | GatewayTier::SharedBandwidth)
-                )
-            {
-                let offering = api
-                    .read_as_account(
-                        &GetOffering {
-                            offering_id: args.offering.clone(),
+                );
+            let quote =
+                if show_progress || needs_bandwidth_quote || needs_disk_quote || auto_gateway {
+                    let kind = template
+                        .as_ref()
+                        .map(|template| template.kind)
+                        .or_else(|| quoted_kind(container.is_some(), args.image.is_some()));
+                    quote_offering(
+                        api,
+                        &args.offering,
+                        gateway_tier,
+                        Some(gateway),
+                        selected_backup.as_ref(),
+                        kind,
+                        if show_progress {
+                            RentalQuoteDisplay::Create
+                        } else {
+                            RentalQuoteDisplay::Quiet
                         },
-                        "",
+                        args.cloud_bandwidth,
+                        args.disk,
+                        args.mutation.idempotency.has_key(),
                     )
-                    .await
-                    .ok();
-                RentalQuote::unread(offering, approved_bandwidth, args.disk)
-            } else {
-                RentalQuote::unread(None, approved_bandwidth, args.disk)
-            };
+                    .await?
+                } else {
+                    RentalQuote::unread(approved_bandwidth, args.disk)
+                };
             let RentalQuote {
-                offering,
+                gateway: resolved,
                 cloud_bandwidth,
                 root_disk_bytes,
             } = quote;
-            let selection = gateway_tier.and_then(|tier| {
-                offering.as_ref().and_then(|offering| {
-                    gateway_location_selection(
-                        &offering.gateway_locations,
-                        tier,
-                        args.gateway_location.as_deref(),
-                        None,
-                    )
-                })
+            let gateway_location = args.gateway_location.clone().or_else(|| {
+                if args.gateway_option.is_some() {
+                    return None;
+                }
+                resolved.as_ref().map(|resolved| resolved.0.clone())
             });
-            let (gateway_location, gateway_option) = match (args.gateway_option, selection) {
-                (Some(option), _) => (args.gateway_location.clone(), Some(option)),
-                (None, Some((location, option))) => (Some(location), Some(option)),
-                (None, None) => (args.gateway_location.clone(), None),
-            };
+            let gateway_option = args
+                .gateway_option
+                .or_else(|| resolved.as_ref().map(|resolved| resolved.1));
+            let key = gateway_retry(
+                key,
+                gateway_location
+                    .as_deref()
+                    .filter(|_| args.gateway_location.is_none()),
+                gateway_option.filter(|_| args.gateway_option.is_none()),
+            );
 
             let request = CreateInstanceRequest {
                 cloud_bandwidth,
@@ -11902,20 +11898,23 @@ async fn execute_instance(
                 bail!("name the gateway to change to: --tier, --location, or both");
             }
             let instance_id = resolve_instance(api, &args.instance_id, InstanceUse::Change).await?;
-            let (charge, cloud, quoted) =
-                if args.yes && cli.globals.compact && args.gateway_option.is_some() {
-                    (ChangeCharge::Unknown, false, None)
-                } else {
-                    quote_gateway_change(
-                        api,
-                        instance_id,
-                        args.tier,
-                        args.location.as_deref(),
-                        !cli.globals.compact,
-                        false,
-                    )
-                    .await?
-                };
+            let (charge, cloud, quoted) = if args.yes
+                && args.gateway_option.is_some()
+                && (cli.globals.compact || args.mutation.idempotency.has_key())
+            {
+                (ChangeCharge::Unknown, false, args.gateway_option)
+            } else {
+                quote_gateway_change(
+                    api,
+                    instance_id,
+                    args.tier,
+                    args.location.as_deref(),
+                    args.gateway_option,
+                    !cli.globals.compact,
+                    false,
+                )
+                .await?
+            };
             if !args.yes {
                 let warning = if cloud || args.tier == Some(GatewayTierArg::DedicatedIp) {
                     cloud_change_warning(charge)
@@ -11933,9 +11932,9 @@ async fn execute_instance(
                             " --location {}",
                             escape_control(location)
                         )),
-                    gateway_option_arg(args.gateway_option.or(quoted)),
+                    gateway_option_arg(quoted),
                 );
-                return Err(Preview::new(
+                let preview = Preview::new(
                     instance_preview_title(
                         "Change the gateway of",
                         &args.instance_id,
@@ -11946,48 +11945,58 @@ async fn execute_instance(
                 )
                 .row("Gateway", args.tier.map(GatewayTierArg::word))
                 .row("Location", args.location.clone())
-                .effect(&warning)
-                .refusal());
+                .effect(&warning);
+                return Err(gateway_confirmation(
+                    preview,
+                    quoted.filter(|_| args.gateway_option.is_none()),
+                ));
             }
             let accepted: JobAccepted = api
                 .write_retryable(
                     &ChangeGateway { instance_id },
                     &ChangeGatewayRequest {
-                        gateway_option: args.gateway_option.or(quoted),
+                        gateway_option: quoted,
                         tier: args.tier.and_then(GatewayTierArg::wire),
                         gateway_location: args.location.clone(),
                         dedicated_ip: args.tier == Some(GatewayTierArg::DedicatedIp),
                     },
-                    &retried_by_id(args.mutation.key(), &args.instance_id, instance_id),
+                    &gateway_retry(
+                        retried_by_id(args.mutation.key(), &args.instance_id, instance_id),
+                        None,
+                        quoted.filter(|_| args.gateway_option.is_none()),
+                    ),
                 )
                 .await?;
             mutation_result(api, accepted, &args.mutation, show_progress).await
         }
         InstanceCommand::GatewayLocation(args) => {
             let instance_id = resolve_instance(api, &args.instance_id, InstanceUse::Change).await?;
-            let (charge, _, quoted) =
-                if args.yes && cli.globals.compact && args.gateway_option.is_some() {
-                    (ChangeCharge::Unknown, false, None)
-                } else {
-                    quote_gateway_change(
-                        api,
-                        instance_id,
-                        None,
-                        Some(&args.location),
-                        !cli.globals.compact,
-                        true,
-                    )
-                    .await?
-                };
+            let (charge, _, quoted) = if args.yes
+                && args.gateway_option.is_some()
+                && (cli.globals.compact || args.mutation.idempotency.has_key())
+            {
+                (ChangeCharge::Unknown, false, args.gateway_option)
+            } else {
+                quote_gateway_change(
+                    api,
+                    instance_id,
+                    None,
+                    Some(&args.location),
+                    args.gateway_option,
+                    !cli.globals.compact,
+                    true,
+                )
+                .await?
+            };
             if !args.yes {
                 let warning = gateway_change_warning(charge);
                 let sentence = format!(
                     "{warning}\nTo move: ghost instance gateway-location {} {}{} --yes",
                     escape_control(&instance_reference_text(&args.instance_id)),
                     escape_control(&args.location),
-                    gateway_option_arg(args.gateway_option.or(quoted)),
+                    gateway_option_arg(quoted),
                 );
-                return Err(Preview::new(
+                let preview = Preview::new(
                     instance_preview_title(
                         "Move the gateway of",
                         &args.instance_id,
@@ -11997,17 +12006,24 @@ async fn execute_instance(
                     sentence,
                 )
                 .row("Location", Some(args.location.clone()))
-                .effect(&warning)
-                .refusal());
+                .effect(&warning);
+                return Err(gateway_confirmation(
+                    preview,
+                    quoted.filter(|_| args.gateway_option.is_none()),
+                ));
             }
             let accepted: JobAccepted = api
                 .write_retryable(
                     &MoveGatewayLocation { instance_id },
                     &MoveGatewayLocationRequest {
-                        gateway_option: args.gateway_option.or(quoted),
+                        gateway_option: quoted,
                         gateway_location: args.location.clone(),
                     },
-                    &retried_by_id(args.mutation.key(), &args.instance_id, instance_id),
+                    &gateway_retry(
+                        retried_by_id(args.mutation.key(), &args.instance_id, instance_id),
+                        None,
+                        quoted.filter(|_| args.gateway_option.is_none()),
+                    ),
                 )
                 .await?;
             mutation_result(api, accepted, &args.mutation, show_progress).await
@@ -14492,13 +14508,16 @@ fn job_step_words(key: &str) -> String {
 fn gateway_option_arg(
     option: Option<ghostrack_client_api::website::GatewayOfferSelection>,
 ) -> String {
-    let Some(option) = option else {
-        return String::new();
-    };
+    option.map_or_else(String::new, |option| {
+        format!(" --gateway-option {}", gateway_option_value(option))
+    })
+}
+
+fn gateway_option_value(option: GatewayOfferSelection) -> String {
     let base = pretty::exact_dollars(option.base_microusd_per_month);
     let traffic = pretty::exact_dollars(option.traffic_microusd_per_tib);
     let mut arg = format!(
-        " --gateway-option {}/m,{}/T",
+        "{}/m,{}/T",
         base.trim_start_matches('$'),
         traffic.trim_start_matches('$'),
     );
@@ -14512,6 +14531,36 @@ fn gateway_option_arg(
         );
     }
     arg
+}
+
+fn gateway_confirmation(
+    preview: Preview,
+    automatically_selected: Option<GatewayOfferSelection>,
+) -> anyhow::Error {
+    if let Some(option) = automatically_selected {
+        preview.refusal_for(std::env::args_os().chain([
+            "--gateway-option".into(),
+            gateway_option_value(option).into(),
+        ]))
+    } else {
+        preview.refusal()
+    }
+}
+
+fn gateway_retry(
+    mut key: MutationKey,
+    location: Option<&str>,
+    option: Option<GatewayOfferSelection>,
+) -> MutationKey {
+    if let Some(location) = location {
+        let _ = write!(
+            key.retry,
+            " --gateway-location {}",
+            escape_control(location)
+        );
+    }
+    key.retry.push_str(&gateway_option_arg(option));
+    key
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14608,7 +14657,20 @@ pub(crate) fn gateway_selection(
     options: &[ghostrack_client_api::website::GatewayPriceOption],
     tier: GatewayTier,
     speed: Option<u32>,
-) -> Option<ghostrack_client_api::website::GatewayOfferSelection> {
+) -> Option<GatewayOfferSelection> {
+    select_gateway_offer(options, tier, speed, None, |_| true)
+}
+
+fn select_gateway_offer(
+    options: &[ghostrack_client_api::website::GatewayPriceOption],
+    tier: GatewayTier,
+    retained_speed: Option<u32>,
+    requested: Option<GatewayOfferSelection>,
+    eligible: impl Fn(GatewayOfferSelection) -> bool,
+) -> Option<GatewayOfferSelection> {
+    let speed = requested.map_or(retained_speed, |option| {
+        option.bandwidth.map(|bandwidth| bandwidth.bandwidth_mbit)
+    });
     options
         .iter()
         .filter(|option| option.tier == tier)
@@ -14618,7 +14680,13 @@ pub(crate) fn gateway_selection(
                     option
                         .bandwidth_options
                         .iter()
-                        .find(|offer| offer.room && offer.selection.bandwidth_mbit == speed)?
+                        .find(|offer| {
+                            offer.room
+                                && offer.selection.bandwidth_mbit == speed
+                                && requested.is_none_or(|requested| {
+                                    requested.bandwidth == Some(offer.selection)
+                                })
+                        })?
                         .selection,
                 )
             } else {
@@ -14627,11 +14695,13 @@ pub(crate) fn gateway_selection(
                 }
                 None
             };
-            Some(ghostrack_client_api::website::GatewayOfferSelection {
+            let selection = GatewayOfferSelection {
                 base_microusd_per_month: option.base_microusd_per_month,
                 traffic_microusd_per_tib: option.traffic_microusd_per_tib,
                 bandwidth,
-            })
+            };
+            (requested.is_none_or(|requested| requested == selection) && eligible(selection))
+                .then_some(selection)
         })
         .min_by_key(|option| {
             (
@@ -14641,18 +14711,45 @@ pub(crate) fn gateway_selection(
         })
 }
 
-fn gateway_location_selection(
-    places: &[ghostrack_client_api::website::GatewayLocationView],
+#[derive(Clone, Copy)]
+struct RentalGateway<'a> {
+    location: Option<&'a str>,
+    requested: Option<GatewayOfferSelection>,
+}
+
+fn rental_gateway_selection(
+    offering: &OfferingView,
     tier: GatewayTier,
-    location: Option<&str>,
-    speed: Option<u32>,
-) -> Option<(String, ghostrack_client_api::website::GatewayOfferSelection)> {
-    places
+    gateway: RentalGateway<'_>,
+) -> Option<(String, GatewayOfferSelection)> {
+    if offering.host_mode != HostMode::HomeGateway
+        || !matches!(tier, GatewayTier::SharedIp | GatewayTier::SharedBandwidth)
+    {
+        return None;
+    }
+    offering
+        .gateway_locations
         .iter()
-        .filter(|place| location.map_or(!place.bottleneck, |location| place.location == location))
+        .filter(|place| {
+            gateway
+                .location
+                .map_or(!place.bottleneck, |location| place.location == location)
+        })
         .find_map(|place| {
-            gateway_selection(&place.gateway_options, tier, speed)
-                .map(|option| (place.location.clone(), option))
+            select_gateway_offer(
+                &place.gateway_options,
+                tier,
+                None,
+                gateway.requested,
+                |option| {
+                    option.bandwidth.is_none_or(|bandwidth| {
+                        offering
+                            .host_uplink_mbit
+                            .is_none_or(|uplink| bandwidth.bandwidth_mbit <= uplink)
+                    })
+                },
+            )
+            .map(|option| (place.location.clone(), option))
         })
 }
 
@@ -14671,7 +14768,7 @@ enum RentalBandwidth {
 
 /// What a rental sends of what its offering's quote resolved.
 struct RentalQuote {
-    offering: Option<OfferingView>,
+    gateway: Option<(String, GatewayOfferSelection)>,
     cloud_bandwidth: Option<CloudBandwidthQuote>,
     /// The root disk explicitly selected for this rental.
     root_disk_bytes: Option<u64>,
@@ -14679,13 +14776,9 @@ struct RentalQuote {
 
 impl RentalQuote {
     /// Without a quote: the approved bandwidth, and a disk named in bytes.
-    fn unread(
-        offering: Option<OfferingView>,
-        cloud_bandwidth: Option<CloudBandwidthQuote>,
-        disk: Option<disk::DiskSize>,
-    ) -> Self {
+    fn unread(cloud_bandwidth: Option<CloudBandwidthQuote>, disk: Option<disk::DiskSize>) -> Self {
         Self {
-            offering,
+            gateway: None,
             cloud_bandwidth,
             root_disk_bytes: match disk {
                 Some(disk::DiskSize::Bytes(bytes) | disk::DiskSize::Approved(bytes)) => Some(bytes),
@@ -14714,6 +14807,7 @@ async fn quote_offering(
     api: &ApiClient,
     offering_id: &str,
     gateway_tier: Option<GatewayTier>,
+    gateway: Option<RentalGateway<'_>>,
     backup: Option<&BackupView>,
     kind: Option<InstanceKind>,
     display: RentalQuoteDisplay,
@@ -14775,7 +14869,7 @@ async fn quote_offering(
                         notice(
                             "The requested bandwidth quote is no longer listed for this address. The backend will check it before renting.",
                         );
-                        return Ok(RentalQuote::unread(Some(offering), approved, disk));
+                        return Ok(RentalQuote::unread(approved, disk));
                     };
                     Some(offer)
                 }
@@ -14793,7 +14887,7 @@ async fn quote_offering(
                     notice(&format!(
                         "{error}. The backend will check it before renting."
                     ));
-                    return Ok(RentalQuote::unread(Some(offering), approved, disk));
+                    return Ok(RentalQuote::unread(approved, disk));
                 }
                 rented => rented.transpose()?,
             };
@@ -14808,19 +14902,41 @@ async fn quote_offering(
                     "the selected root disk is too small for this instance kind"
                 );
             }
+            let resolved_gateway = gateway
+                .zip(gateway_tier)
+                .and_then(|(gateway, tier)| rental_gateway_selection(&offering, tier, gateway));
+            let quoted_gateway = gateway.is_none_or(|gateway| gateway.requested.is_none())
+                || resolved_gateway.is_some();
+            if !quoted_gateway
+                && !keyed_submission
+                && offering.host_mode == HostMode::HomeGateway
+                && matches!(
+                    gateway_tier,
+                    Some(GatewayTier::SharedIp | GatewayTier::SharedBandwidth)
+                )
+            {
+                bail!("the requested gateway option is no longer available");
+            }
             if print {
                 if display == RentalQuoteDisplay::Create {
                     notice("Creating an instance:");
                 }
-                for line in offering_quote(
-                    &offering,
-                    gateway_tier,
-                    backup.and_then(restore_charge),
-                    paid,
-                    rented,
-                    colors,
-                ) {
-                    notice(&line);
+                if quoted_gateway {
+                    for line in offering_quote_with_gateway(
+                        &offering,
+                        gateway_tier,
+                        backup.and_then(restore_charge),
+                        paid,
+                        rented,
+                        resolved_gateway.as_ref(),
+                        colors,
+                    ) {
+                        notice(&line);
+                    }
+                } else {
+                    notice(
+                        "The requested gateway quote is not currently listed. The backend will check it before renting.",
+                    );
                 }
                 notice("");
             }
@@ -14830,7 +14946,7 @@ async fn quote_offering(
                     *bytes != offering.root_disk_bytes
                         || matches!(disk, Some(disk::DiskSize::Approved(_)))
                 }),
-                offering: Some(offering),
+                gateway: resolved_gateway,
             })
         }
         Err(error) if api::rejection_code(&error) == Some("invalid_offering_token") => Err(error),
@@ -14850,7 +14966,7 @@ async fn quote_offering(
                 notice(&quote);
                 notice("");
             }
-            Ok(RentalQuote::unread(None, approved, disk))
+            Ok(RentalQuote::unread(approved, disk))
         }
     }
 }
@@ -15079,12 +15195,33 @@ fn offered_disk_too_small(offering: &OfferingView, disk: u64, kind: InstanceKind
 
 /// What an offering is and what renting it costs, as the lines of a block
 /// of labelled rows, with the `restore` charge of a creation from a backup.
+#[cfg(test)]
 fn offering_quote(
     offering: &OfferingView,
     gateway_tier: Option<GatewayTier>,
     restore: Option<u64>,
-    bandwidth: Option<ghostrack_client_api::website::CloudBandwidthOffer>,
+    bandwidth: Option<CloudBandwidthOffer>,
     disk: Option<disk::RentalDisk>,
+    colors: bool,
+) -> Vec<String> {
+    offering_quote_with_gateway(
+        offering,
+        gateway_tier,
+        restore,
+        bandwidth,
+        disk,
+        None,
+        colors,
+    )
+}
+
+fn offering_quote_with_gateway(
+    offering: &OfferingView,
+    gateway_tier: Option<GatewayTier>,
+    restore: Option<u64>,
+    bandwidth: Option<CloudBandwidthOffer>,
+    disk: Option<disk::RentalDisk>,
+    selected_gateway: Option<&(String, GatewayOfferSelection)>,
     colors: bool,
 ) -> Vec<String> {
     let network = offering
@@ -15095,15 +15232,18 @@ fn offering_quote(
     // price takes the place of the address the hold and the listed price
     // count.
     let cloud = offering.host_mode == HostMode::CloudRouted;
-    let gateway = network
-        .zip(gateway_tier)
-        .filter(|_| !cloud)
-        .map(|(price, tier)| {
-            (
-                price.gateway_base_charge_microusd_per_month,
-                gateway_tier_words(tier),
-            )
-        });
+    let gateway = gateway_tier.filter(|_| !cloud).and_then(|tier| {
+        let base = selected_gateway
+            .map(|(_, offer)| {
+                offer
+                    .bandwidth
+                    .map_or(offer.base_microusd_per_month, |paid| {
+                        paid.total_base_microusd_per_month
+                    })
+            })
+            .or_else(|| network.map(|price| price.gateway_base_charge_microusd_per_month))?;
+        Some((base, gateway_tier_words(tier)))
+    });
     let address = match (cloud, gateway_tier, network) {
         (true, Some(GatewayTier::SharedIp), Some(price)) => {
             price.gateway_base_charge_microusd_per_month
@@ -15167,7 +15307,20 @@ fn offering_quote(
     } else if shared_ip_included {
         network_parts.push("Shared IPv4, included".to_owned());
     }
-    if let Some(offer) = bandwidth {
+    if let Some((location, option)) = selected_gateway {
+        let place = offering
+            .gateway_locations
+            .iter()
+            .find(|place| place.location == *location);
+        if let Some(place) = place {
+            network_parts.push(location_place(place));
+        }
+        if let Some(paid) = option.bandwidth {
+            network_parts.push(format!("{} Mbit/s", paid.bandwidth_mbit));
+        } else if let Some(included) = network.and_then(|network| network.bandwidth) {
+            network_parts.push(bandwidth_text(included));
+        }
+    } else if let Some(offer) = bandwidth {
         network_parts.push(format!("{}× at {} Mbit/s", offer.factor, offer.limit_mbit));
     } else if let Some(included) = network.and_then(|network| network.bandwidth) {
         network_parts.push(bandwidth_text(included));
@@ -15228,7 +15381,31 @@ fn offering_quote(
             "address".to_owned(),
         ));
     }
-    if let Some(network) = network {
+    if let Some((_, offer)) = selected_gateway {
+        let provider = if offering
+            .network_prices
+            .iter()
+            .any(|price| price.gateway_tier == Some(GatewayTier::SharedBandwidth))
+        {
+            Some(offering.provider_traffic_microusd_per_tib())
+        } else {
+            offering.shared_ip_provider_traffic_microusd_per_tib()
+        };
+        let (traffic, units) = provider.map_or(
+            (offer.traffic_microusd_per_tib, "per TB, gateway part"),
+            |rate| {
+                (
+                    rate.saturating_add(offer.traffic_microusd_per_tib),
+                    "per TB",
+                )
+            },
+        );
+        rows.push(QuoteRow::Money(
+            "Traffic",
+            pretty::dollars(traffic),
+            units.to_owned(),
+        ));
+    } else if let Some(network) = network {
         rows.push(QuoteRow::Money(
             "Traffic",
             pretty::dollars(network.combined_microusd_per_tib),
@@ -15721,30 +15898,6 @@ fn location_place(target: &ghostrack_client_api::website::GatewayLocationView) -
     }
 }
 
-/// Why a change of `instance`'s gateway to Dedicated IPv4 (`tier`, its
-/// own when none) at `location` (its own when none) cannot be made: the
-/// offering lists that location as selling shared IP only.
-fn shared_ip_only_target(
-    instance: &InstanceView,
-    offering: &GatewayOptionsView,
-    tier: Option<GatewayTier>,
-    location: Option<&str>,
-) -> Option<String> {
-    if tier.or(instance.gateway_tier) != Some(GatewayTier::SharedBandwidth) {
-        return None;
-    }
-    let location = location.or_else(|| {
-        (instance.gateway_tier != Some(GatewayTier::HighBandwidth))
-            .then_some(instance.gateway_location.as_deref())
-            .flatten()
-    })?;
-    offering
-        .gateway_locations
-        .iter()
-        .find(|place| place.location == location && !place.shared_bandwidth_offered)
-        .map(|place| format!("{} takes shared IP only", location_place(place)))
-}
-
 /// What a change of an instance's gateway costs, as the quote read it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChangeCharge {
@@ -15988,48 +16141,51 @@ fn instance_gateway_target_location<'a>(
     }
 }
 
-/// The block that tells what a change of `instance`'s gateway to `tier`
-/// (its own when none) at `location` (its own when none) costs and
-/// changes, or the notice that says why there is none.
-fn gateway_change_quote(
-    instance: &InstanceView,
-    offering: &GatewayOptionsView,
-    tier: Option<GatewayTier>,
-    location: Option<&str>,
-    colors: bool,
-) -> Result<Vec<String>, String> {
-    // The offering's locations and their prices are what a shared tier
-    // pays there (`GatewayLocationView`); the backend decides any other.
-    let current_tier = match instance.gateway_tier {
-        Some(
-            tier @ (GatewayTier::SharedBandwidth
-            | GatewayTier::SharedIp
-            | GatewayTier::HighBandwidth),
-        ) => tier,
-        Some(GatewayTier::Unknown) | None => {
-            return Err(
-                "the price of a change is not shown for this instance; the backend decides"
-                    .to_owned(),
-            );
-        }
+struct ResolvedHomeGateway<'a> {
+    tier: GatewayTier,
+    place: &'a GatewayLocationView,
+    selection: Option<GatewayOfferSelection>,
+}
+
+fn resolve_home_gateway<'a>(
+    instance: &'a InstanceView,
+    offering: &'a GatewayOptionsView,
+    current_tier: GatewayTier,
+    tier: GatewayTier,
+    requested_location: Option<&'a str>,
+    requested: Option<GatewayOfferSelection>,
+) -> Result<ResolvedHomeGateway<'a>, String> {
+    let location = instance_gateway_target_location(instance, offering, tier, requested_location)
+        .ok_or_else(|| "the instance's gateway has no location of record; name one with --location; the backend decides".to_owned())?;
+    let same_place = tier == current_tier && instance.gateway_location.as_deref() == Some(location);
+    let already = || {
+        format!(
+            "the instance already uses {} at {} (or this repeats a change already made); the backend decides",
+            gateway_tier_words(current_tier),
+            escape_control(location),
+        )
     };
-    let target_tier = tier.unwrap_or(current_tier);
-    if target_tier == GatewayTier::HighBandwidth {
-        return high_bandwidth_quote(instance, offering, current_tier, location, colors);
+    if same_place && requested_location.is_none() {
+        return Err(already());
     }
-    let shared_ip = target_tier == GatewayTier::SharedIp;
-    let location = instance_gateway_target_location(instance, offering, target_tier, location);
-    let Some(location) = location else {
-        return Err(
-            "the instance's gateway has no location of record; name one with --location; the backend decides"
-                .to_owned(),
-        );
-    };
-    let target = offering
+    let place = offering
         .gateway_locations
         .iter()
-        .find(|candidate| candidate.location == location);
-    let retained = (target_tier == current_tier)
+        .find(|place| place.location == location)
+        .ok_or_else(|| {
+            if same_place {
+                already()
+            } else {
+                format!(
+                    "{} is not among this instance's gateway locations; the backend decides",
+                    escape_control(location)
+                )
+            }
+        })?;
+    if tier == GatewayTier::SharedBandwidth && !place.shared_bandwidth_offered {
+        return Err(format!("{} takes shared IP only", location_place(place)));
+    }
+    let retained_speed = (tier == current_tier)
         .then(|| {
             instance
                 .gateway_bandwidth
@@ -16037,36 +16193,85 @@ fn gateway_change_quote(
                 .and_then(|bandwidth| bandwidth.purchased_bandwidth_mbit)
         })
         .flatten();
-    let quote =
-        target.and_then(|target| gateway_selection(&target.gateway_options, target_tier, retained));
-    if target_tier == current_tier
-        && instance.gateway_location.as_deref() == Some(location)
-        && !quote.is_some_and(|quote| {
-            instance.gateway_change_free
-                || instance.current_gateway_offer.is_none_or(|current| {
-                    quote.base_microusd_per_month != current.base_microusd_per_month
-                        || quote.traffic_microusd_per_tib != current.traffic_microusd_per_tib
-                })
-        })
-    {
-        return Err(format!(
-            "the instance already uses {} at {} (or this repeats a change already made); the backend decides",
-            gateway_tier_words(current_tier),
-            escape_control(location)
-        ));
-    }
-    let Some(target) = target else {
-        return Err(format!(
-            "{} is not among this instance's gateway locations; the backend decides",
-            escape_control(location)
-        ));
+    let local_replacement = |option: GatewayOfferSelection| {
+        !same_place
+            || instance.gateway_change_free
+            || instance.current_gateway_offer.is_none_or(|current| {
+                (
+                    option.base_microusd_per_month,
+                    option.traffic_microusd_per_tib,
+                ) != (
+                    current.base_microusd_per_month,
+                    current.traffic_microusd_per_tib,
+                )
+            })
     };
-    let place = location_place(target);
-    if target_tier == GatewayTier::SharedBandwidth && !target.shared_bandwidth_offered {
-        return Err(format!("{place} takes shared IP only"));
+    let selection = select_gateway_offer(
+        &place.gateway_options,
+        tier,
+        retained_speed,
+        requested,
+        local_replacement,
+    );
+    if selection.is_none() {
+        if same_place
+            && select_gateway_offer(
+                &place.gateway_options,
+                tier,
+                retained_speed,
+                requested,
+                |_| true,
+            )
+            .is_some()
+        {
+            return Err(already());
+        }
+        if requested.is_some() {
+            return Err(format!(
+                "the requested gateway option at {} is no longer available",
+                location_place(place)
+            ));
+        }
+        if let Some(speed) = retained_speed {
+            return Err(format!(
+                "the purchased {speed} Mbit/s is unavailable at {}; choose an exact --gateway-option to change bandwidth",
+                location_place(place)
+            ));
+        }
+        if same_place {
+            return Err(already());
+        }
+        if place
+            .gateway_options
+            .iter()
+            .any(|option| option.tier == tier)
+        {
+            return Err(format!(
+                "no gateway option at {} has room",
+                location_place(place)
+            ));
+        }
     }
-    // A shared IP pays the slice prices of the location where it lists
-    // them, else the gateway's.
+    Ok(ResolvedHomeGateway {
+        tier,
+        place,
+        selection,
+    })
+}
+
+/// The exact recurring terms of the shared offer the request will send.
+fn home_gateway_quote(
+    instance: &InstanceView,
+    offering: &GatewayOptionsView,
+    resolved: &ResolvedHomeGateway<'_>,
+    colors: bool,
+) -> Vec<String> {
+    let ResolvedHomeGateway {
+        tier: target_tier,
+        place: target,
+        selection: quote,
+    } = *resolved;
+    let place = location_place(target);
     let (target_base, target_network) = if let Some(quote) = quote {
         (
             quote
@@ -16076,7 +16281,7 @@ fn gateway_change_quote(
                 }),
             quote.traffic_microusd_per_tib,
         )
-    } else if shared_ip
+    } else if target_tier == GatewayTier::SharedIp
         && (target.shared_ip_base_charge_microusd_per_month != 0
             || target.shared_ip_network_microusd_per_tib != 0)
     {
@@ -16102,7 +16307,8 @@ fn gateway_change_quote(
         distance.push_str(", no room now");
     }
     let mut rows = vec![QuoteRow::Fact("Distance", distance)];
-    let prices_known = target_base != 0
+    let prices_known = quote.is_some()
+        || target_base != 0
         || target_network != 0
         || !match current {
             Some(prices) => {
@@ -16145,6 +16351,12 @@ fn gateway_change_quote(
             "prices not known (older backend)".to_owned(),
         ));
     }
+    if let Some(paid) = quote.and_then(|quote| quote.bandwidth) {
+        rows.push(QuoteRow::Fact(
+            "Bandwidth",
+            format!("{} Mbit/s", paid.bandwidth_mbit),
+        ));
+    }
     rows.extend(charge_rows(instance, offering, Some(target_tier)));
     let mut lines = vec![format!(
         "Changing the gateway of {} ({}) to {} in {place}:",
@@ -16158,7 +16370,7 @@ fn gateway_change_quote(
         "  The VM gets a new public address and is unreachable for the seconds the change takes."
             .to_owned(),
     );
-    Ok(lines)
+    lines
 }
 
 /// The quote's rows of what a change of `instance`'s gateway to `tier` is
@@ -16196,7 +16408,7 @@ fn charge_rows(
     }
 }
 
-/// [`gateway_change_quote`] of a change to Dedicated gateway, from
+/// Quote a change to Dedicated gateway from
 /// `current_tier`: a gateway of the VM's own at `location`, or without one
 /// nearest to the host, at the Dedicated gateway prices the offering lists
 /// (of the nearest; another location's are the backend's to decide), made
@@ -16321,13 +16533,10 @@ async fn quote_gateway_change(
     instance_id: Uuid,
     asked: Option<GatewayTierArg>,
     location: Option<&str>,
+    requested: Option<GatewayOfferSelection>,
     print: bool,
     move_only: bool,
-) -> Result<(
-    ChangeCharge,
-    bool,
-    Option<ghostrack_client_api::website::GatewayOfferSelection>,
-)> {
+) -> Result<(ChangeCharge, bool, Option<GatewayOfferSelection>)> {
     let colors = Terminal::stderr().colors;
     let tier = asked.and_then(GatewayTierArg::wire);
     let read = async {
@@ -16351,7 +16560,7 @@ async fn quote_gateway_change(
             if print {
                 notice(&prices_unread_notice(&error));
             }
-            Ok((ChangeCharge::Unknown, true, None))
+            Ok((ChangeCharge::Unknown, true, requested))
         }
         Ok((instance, GatewayQuoteRead::Cloud(Ok(changes)))) => {
             // A cloud instance changes between a Dedicated IP and its
@@ -16367,7 +16576,7 @@ async fn quote_gateway_change(
                         "a cloud instance changes to dedicated-ip or shared-ip; the backend decides",
                     );
                 }
-                return Ok((ChangeCharge::Unknown, true, None));
+                return Ok((ChangeCharge::Unknown, true, requested));
             };
             if let Some(refusal) = address_change_refusal(&changes, up) {
                 bail!(refusal);
@@ -16385,52 +16594,62 @@ async fn quote_gateway_change(
                     setup: change.setup_fee_microusd,
                 },
                 true,
-                None,
+                requested,
             ))
         }
         Ok((instance, GatewayQuoteRead::Home(offering))) => {
-            if let Some(refusal) = shared_ip_only_target(&instance, &offering, tier, location) {
-                bail!(refusal);
-            }
-            // `gateway-location` moves a shared tier alone, as the backend
-            // answers it.
-            if print && move_only && instance.gateway_tier == Some(GatewayTier::HighBandwidth) {
-                notice(
-                    "a Dedicated gateway instance does not move with gateway-location; ghost instance gateway --location changes it to a gateway of its own there",
-                );
-            } else if print {
-                match gateway_change_quote(&instance, &offering, tier, location, colors) {
-                    Ok(lines) => {
-                        for line in lines {
-                            notice(&line);
-                        }
-                        notice("");
-                    }
-                    Err(text) => notice(&text),
+            let charge = ChangeCharge::of(&instance, &offering, tier);
+            let Some(current_tier) = instance
+                .gateway_tier
+                .filter(|tier| *tier != GatewayTier::Unknown)
+            else {
+                if print {
+                    notice(
+                        "the price of a change is not shown for this instance; the backend decides",
+                    );
                 }
+                return Ok((charge, false, requested));
+            };
+            let target_tier = tier.unwrap_or(current_tier);
+            if target_tier == GatewayTier::HighBandwidth {
+                if print {
+                    if move_only {
+                        notice(
+                            "a Dedicated gateway instance does not move with gateway-location; ghost instance gateway --location changes it to a gateway of its own there",
+                        );
+                    } else {
+                        match high_bandwidth_quote(
+                            &instance,
+                            &offering,
+                            current_tier,
+                            location,
+                            colors,
+                        ) {
+                            Ok(lines) => print_gateway_change_quote(lines),
+                            Err(text) => notice(&text),
+                        }
+                    }
+                }
+                return Ok((charge, false, requested));
             }
-            let accepted = tier
-                .or(instance.gateway_tier)
-                .filter(|tier| matches!(tier, GatewayTier::SharedIp | GatewayTier::SharedBandwidth))
-                .and_then(|tier| {
-                    let target =
-                        instance_gateway_target_location(&instance, &offering, tier, location);
-                    let speed = (instance.gateway_tier == Some(tier))
-                        .then_some(
-                            instance
-                                .gateway_bandwidth
-                                .as_ref()
-                                .and_then(|choice| choice.purchased_bandwidth_mbit),
-                        )
-                        .flatten();
-                    gateway_location_selection(&offering.gateway_locations, tier, target, speed)
-                        .map(|(_, option)| option)
-                });
-            Ok((
-                ChangeCharge::of(&instance, &offering, tier),
-                false,
-                accepted,
-            ))
+            let resolved = resolve_home_gateway(
+                &instance,
+                &offering,
+                current_tier,
+                target_tier,
+                location,
+                requested,
+            )
+            .map_err(anyhow::Error::msg)?;
+            if print {
+                print_gateway_change_quote(home_gateway_quote(
+                    &instance, &offering, &resolved, colors,
+                ));
+            }
+            Ok((charge, false, resolved.selection))
+        }
+        Err(error) if requested.is_some() => {
+            Err(error.context("could not read the requested gateway option"))
         }
         Err(error) => {
             if print {
@@ -16439,6 +16658,13 @@ async fn quote_gateway_change(
             Ok((ChangeCharge::Unknown, false, None))
         }
     }
+}
+
+fn print_gateway_change_quote(lines: Vec<String>) {
+    for line in lines {
+        notice(&line);
+    }
+    notice("");
 }
 
 /// What a command that must rewrap a hosted backup's key prints while it
@@ -33923,6 +34149,372 @@ mod tests {
         offering
     }
 
+    fn gateway_change_quote(
+        instance: &InstanceView,
+        offering: &GatewayOptionsView,
+        tier: Option<GatewayTier>,
+        location: Option<&str>,
+        colors: bool,
+    ) -> Result<Vec<String>, String> {
+        let current = instance
+            .gateway_tier
+            .filter(|tier| *tier != GatewayTier::Unknown)
+            .ok_or_else(|| {
+                "the price of a change is not shown for this instance; the backend decides"
+                    .to_owned()
+            })?;
+        let tier = tier.unwrap_or(current);
+        if tier == GatewayTier::HighBandwidth {
+            return high_bandwidth_quote(instance, offering, current, location, colors);
+        }
+        let resolved = resolve_home_gateway(instance, offering, current, tier, location, None)?;
+        Ok(home_gateway_quote(instance, offering, &resolved, colors))
+    }
+
+    fn exact_gateway_options() -> GatewayOptionsView {
+        let mut view = quoted_gateway_options();
+        view.gateway_locations[0].gateway_options = serde_json::from_value(json!([
+            {"tier": "shared_bandwidth", "base_microusd_per_month": 700_000,
+             "traffic_microusd_per_tib": 3_250_000, "room": true, "base_bandwidth_mbit": 100},
+            {"tier": "shared_bandwidth", "base_microusd_per_month": 900_000,
+             "traffic_microusd_per_tib": 2_000_000, "room": true, "base_bandwidth_mbit": 100,
+             "bandwidth_options": [{"bandwidth_mbit": 500,"total_base_microusd_per_month": 4_900_000,"room": true}]}
+        ])).unwrap();
+        view
+    }
+
+    #[test]
+    fn gateway_change_exact_terms_preserve_speed_location_and_zero_prices() {
+        let tier = GatewayTier::SharedBandwidth;
+        let mut instance = quoted_instance(true);
+        instance.gateway_bandwidth = Some(
+            serde_json::from_value(json!({
+                "purchased_bandwidth_mbit": 500, "options": []
+            }))
+            .unwrap(),
+        );
+        let mut view = exact_gateway_options();
+        let cheap = parse_gateway_option("0.70/m,3.25/T").unwrap();
+        let dear = parse_gateway_option("0.90/m,2.00/T").unwrap();
+        let paid = parse_gateway_option("0.90/m,2.00/T,500M@4.90").unwrap();
+        for (requested, expected, recurring) in [
+            (None, paid, "$0.50 → $4.90"),
+            (Some(dear), dear, "$0.50 → $0.90"),
+            (Some(cheap), cheap, "$0.50 → $0.70"),
+        ] {
+            let resolved =
+                resolve_home_gateway(&instance, &view, tier, tier, Some("de-fra"), requested)
+                    .unwrap();
+            assert_eq!(resolved.selection, Some(expected));
+            assert!(
+                home_gateway_quote(&instance, &view, &resolved, false)
+                    .join(
+                        "
+"
+                    )
+                    .contains(recurring)
+            );
+        }
+        let stale = parse_gateway_option("0.90/m,2.00/T,500M@4.91").unwrap();
+        assert!(
+            matches!(resolve_home_gateway(&instance, &view, tier, tier, Some("de-fra"), Some(stale)),
+            Err(error) if error.contains("no longer available"))
+        );
+        view.gateway_locations[0].gateway_options[1].bandwidth_options[0].room = false;
+        assert!(
+            matches!(resolve_home_gateway(&instance, &view, tier, tier, Some("de-fra"), None),
+            Err(error) if error.contains("purchased 500 Mbit/s is unavailable"))
+        );
+        instance.gateway_bandwidth = None;
+        let mut own = view.gateway_locations[0].clone();
+        own.location = instance.gateway_location.clone().unwrap();
+        own.gateway_options[0].base_microusd_per_month = 0;
+        own.gateway_options[0].traffic_microusd_per_tib = 0;
+        view.gateway_locations.push(own);
+        let zero = parse_gateway_option("0/m,0/T").unwrap();
+        instance.current_gateway_offer = Some(dear);
+        let location = instance.gateway_location.as_deref();
+        let alternate =
+            resolve_home_gateway(&instance, &view, tier, tier, location, Some(zero)).unwrap();
+        assert!(
+            home_gateway_quote(&instance, &view, &alternate, false)
+                .join(
+                    "
+"
+                )
+                .contains("$0.50 → $0.00")
+        );
+        assert!(resolve_home_gateway(&instance, &view, tier, tier, None, Some(zero)).is_err());
+        assert!(resolve_home_gateway(&instance, &view, tier, tier, location, Some(dear)).is_err());
+        instance.gateway_change_free = true;
+        let location = instance.gateway_location.as_deref();
+        assert!(resolve_home_gateway(&instance, &view, tier, tier, None, Some(dear)).is_err());
+        let replacement =
+            resolve_home_gateway(&instance, &view, tier, tier, location, Some(dear)).unwrap();
+        assert!(
+            home_gateway_quote(&instance, &view, &replacement, false)
+                .join(
+                    "
+"
+                )
+                .contains("being retired")
+        );
+
+        instance.gateway_tier = Some(GatewayTier::HighBandwidth);
+        instance.gateway_location = Some("dedicated".to_owned());
+        view.gateway_locations[0].preselected = true;
+        let resolved = resolve_home_gateway(
+            &instance,
+            &view,
+            GatewayTier::HighBandwidth,
+            tier,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(resolved.place.location, "de-fra");
+        assert_eq!(resolved.selection, Some(cheap));
+    }
+
+    #[tokio::test]
+    async fn gateway_change_exact_preview_write_and_keyed_replay_agree() {
+        let directory = tempfile::tempdir().unwrap();
+        let seed = directory.path().join("account.seed");
+        keys::generate_seed(&seed).unwrap();
+        let id = Uuid::nil().to_string();
+        let instance = serde_json::to_string(&quoted_instance(true)).unwrap();
+        let options = serde_json::to_string(&exact_gateway_options()).unwrap();
+        let accepted = json!({"job_id": Uuid::now_v7(), "resource_id": Uuid::nil(), "status_url": "/v1/jobs/fixture"}).to_string();
+        let dear = "0.90/m,2.00/T,500M@4.90";
+        let mut command = vec![
+            "instance",
+            "gateway-location",
+            &id,
+            "de-fra",
+            "--gateway-option",
+            dear,
+        ];
+        let (url, received) =
+            canned_server(vec![(200, instance.clone()), (200, options.clone())]).await;
+        let error = execute(&account_command(&url, &seed, &command))
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<Confirmation>()
+                .unwrap()
+                .sentence
+                .contains(&format!("--gateway-option {dear} --yes")),
+            "{error}"
+        );
+        assert_eq!(request_lines(&received).len(), 2);
+
+        let (url, received) =
+            canned_server(vec![(200, instance.clone()), (200, options.clone())]).await;
+        let error = execute(&account_command(&url, &seed, &command[..4]))
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("--gateway-option 0.70/m,3.25/T --yes"),
+            "{error}"
+        );
+        assert_eq!(request_lines(&received).len(), 2);
+
+        let (url, received) =
+            canned_server(vec![(200, instance.clone()), (200, options.clone())]).await;
+        command[5] = "0.90/m,2.00/T,500M@4.91";
+        let error = execute(&account_command(&url, &seed, &command))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("no longer available"), "{error}");
+        assert_eq!(request_lines(&received).len(), 2);
+        command[5] = dear;
+        command.push("--yes");
+        let (url, received) = canned_server(vec![
+            (200, instance.clone()),
+            (200, options.clone()),
+            (202, accepted.clone()),
+        ])
+        .await;
+        execute(&account_command(&url, &seed, &command))
+            .await
+            .unwrap();
+        let originally_sent = received.lock().unwrap()[2].1.clone();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&originally_sent).unwrap(),
+            json!({
+                "gateway_location": "de-fra",
+                "gateway_option": parse_gateway_option(dear).unwrap()
+            })
+        );
+
+        command.extend(["--idempotency-key", "the-original-key-2026"]);
+        let (url, received) = canned_server(vec![(202, accepted)]).await;
+        execute(&account_command(&url, &seed, &command))
+            .await
+            .unwrap();
+        assert_eq!(
+            request_lines(&received).len(),
+            1,
+            "replay can precede any catalog read"
+        );
+        assert_eq!(received.lock().unwrap()[0].1, originally_sent);
+
+        let (url, received) = canned_server(vec![
+            (200, instance),
+            (200, options),
+            (
+                503,
+                json!({"code": "unavailable", "message": "try again"}).to_string(),
+            ),
+        ])
+        .await;
+        let error = execute(&account_command(
+            &url,
+            &seed,
+            &["instance", "gateway-location", &id, "de-fra", "--yes"],
+        ))
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("--gateway-option 0.70/m,3.25/T"),
+            "{error}"
+        );
+        assert_eq!(request_lines(&received).len(), 3);
+    }
+
+    #[test]
+    fn gateway_rental_exact_terms_show_the_selected_traffic_and_hold() {
+        let tier = GatewayTier::SharedBandwidth;
+        let mut offering = home_offering_with_locations();
+        let mut options = exact_gateway_options();
+        let mut selected = options.gateway_locations.remove(0);
+        selected.bottleneck = false;
+        selected.preselected = false;
+        offering.gateway_locations.push(selected);
+        let selected = rental_gateway_selection(
+            &offering,
+            tier,
+            RentalGateway {
+                location: Some("de-fra"),
+                requested: Some(parse_gateway_option("0.90/m,2.00/T,500M@4.90").unwrap()),
+            },
+        )
+        .unwrap();
+        let print = |gateway| {
+            offering_quote_with_gateway(&offering, Some(tier), None, None, None, gateway, false)
+                .join(
+                    "
+",
+                )
+        };
+        let output = print(Some(&selected));
+        assert!(
+            output.contains("Frankfurt, Germany (de-fra), 500 Mbit/s"),
+            "{output}"
+        );
+        assert!(output.contains("$4.90  Dedicated IPv4"), "{output}");
+        let traffic = output
+            .lines()
+            .find(|line| line.contains("Traffic"))
+            .unwrap();
+        let price = pretty::dollars(offering.provider_traffic_microusd_per_tib() + 2_000_000);
+        assert!(traffic.contains(&price), "{output}");
+        let held = output.lines().find(|line| line.contains("Held")).unwrap();
+        let expected = pretty::dollars(offering.balance_reservation_microusd + 4_900_000);
+        assert!(held.contains(&expected), "{output}");
+        assert!(!print(None).contains("500 Mbit/s"));
+    }
+
+    #[tokio::test]
+    async fn gateway_rental_exact_request_and_retry_keep_location_and_offer() {
+        let directory = tempfile::tempdir().unwrap();
+        let seed = directory.path().join("account.seed");
+        keys::generate_seed(&seed).unwrap();
+        let source = Uuid::now_v7().to_string();
+        let mut offering = home_offering_with_locations();
+        offering.offering_id = "of2_exact".to_owned();
+        let offered = exact_gateway_options().gateway_locations.remove(0);
+        offering.gateway_locations.push(offered);
+        let quoted = serde_json::to_string(&offering).unwrap();
+        let accepted = json!({
+            "job_id": Uuid::now_v7(), "resource_id": Uuid::nil(), "status_url": "/v1/jobs/fixture"
+        })
+        .to_string();
+        let exact = "0.90/m,2.00/T,500M@4.90";
+        for flag in ["--image", "--clone"] {
+            let (url, received) =
+                canned_server(vec![(200, quoted.clone()), (202, accepted.clone())]).await;
+            let mut args = vec![
+                "instance",
+                "create",
+                "--offering",
+                &offering.offering_id,
+                flag,
+                &source,
+                "--gateway-tier",
+                "dedicated-ipv4",
+                "--gateway-location",
+                "de-fra",
+                "--gateway-option",
+                exact,
+            ];
+            if flag == "--image" {
+                args.extend(["--ssh-key", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILmpbTJskXPcOuo9FieOY3V1tsruIFFVSnAeegTZQFKy test"]);
+            }
+            execute(&account_command(&url, &seed, &args)).await.unwrap();
+            let body: Value = serde_json::from_slice(&received.lock().unwrap()[1].1).unwrap();
+            assert_eq!(body["gateway_location"], "de-fra");
+            assert_eq!(
+                body["gateway_option"],
+                json!(parse_gateway_option(exact).unwrap())
+            );
+        }
+
+        offering
+            .gateway_locations
+            .retain(|place| place.location == "de-fra");
+        offering.gateway_locations[0].bottleneck = false;
+        let (url, received) = canned_server(vec![
+            (200, serde_json::to_string(&offering).unwrap()),
+            (
+                503,
+                json!({"code": "unavailable", "message": "try again"}).to_string(),
+            ),
+        ])
+        .await;
+        let error = execute(&account_command(
+            &url,
+            &seed,
+            &[
+                "instance",
+                "create",
+                "--offering",
+                &offering.offering_id,
+                "--clone",
+                &source,
+                "--gateway-tier",
+                "dedicated-ipv4",
+            ],
+        ))
+        .await
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("--gateway-location de-fra --gateway-option 0.70/m,3.25/T"),
+            "{error}"
+        );
+        let body: Value = serde_json::from_slice(&received.lock().unwrap()[1].1).unwrap();
+        assert_eq!(body["gateway_location"], "de-fra");
+        assert_eq!(
+            body["gateway_option"],
+            json!(parse_gateway_option("0.70/m,3.25/T").unwrap())
+        );
+    }
+
     /// The change quote shows the gateway and traffic prices before and
     /// after, the charge, the bottleneck only when there is one, no dollars
     /// where an older backend sent no prices, and a notice for a location
@@ -34090,20 +34682,6 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(refused, "Frankfurt, Germany (de-fra) takes shared IP only");
-        assert_eq!(
-            shared_ip_only_target(&quoted_instance(true), &offering, None, Some("de-fra")),
-            Some(refused)
-        );
-        // The shared IP there is a change as before.
-        assert_eq!(
-            shared_ip_only_target(
-                &quoted_instance(true),
-                &offering,
-                Some(GatewayTier::SharedIp),
-                Some("de-fra")
-            ),
-            None
-        );
         assert!(
             gateway_change_quote(
                 &quoted_instance(true),
@@ -34921,21 +35499,22 @@ mod tests {
         );
         assert!(request_lines(&received)[2].starts_with("POST /api/mut/v1/instances"));
 
-        // Move to an unlisted location: the notice, and the write is still sent.
-        let (url, received) = canned_server(vec![
-            (200, instance.clone()),
-            (200, options.clone()),
-            (200, accepted.clone()),
-        ])
-        .await;
-        execute(&account_command(
+        // Move to an unlisted location: the refusal comes before any write.
+        let (url, received) =
+            canned_server(vec![(200, instance.clone()), (200, options.clone())]).await;
+        let error = execute(&account_command(
             &url,
             &seed,
             &["instance", "gateway-location", &id, "xx", "--yes"],
         ))
         .await
-        .unwrap();
-        assert_eq!(request_lines(&received).len(), 3);
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("not among this instance's gateway locations")
+        );
+        assert_eq!(request_lines(&received).len(), 2);
 
         // Move without --yes: reads only, and the command in the error.
         let (url, received) =
@@ -35022,7 +35601,16 @@ mod tests {
         let result = execute(&account_command(
             &url,
             &seed,
-            &["instance", "gateway", &id, "--tier", "shared-ip", "--yes"],
+            &[
+                "instance",
+                "gateway",
+                &id,
+                "--tier",
+                "shared-ip",
+                "--location",
+                "de-fra",
+                "--yes",
+            ],
         ))
         .await
         .unwrap();

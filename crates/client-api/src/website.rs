@@ -3684,9 +3684,17 @@ impl OfferingView {
     /// such a location or its prices, or where the two do not fit together.
     #[must_use]
     pub fn shared_ip_provider_traffic_microusd_per_tib(&self) -> Option<u64> {
-        let place = self
-            .shared_ip_default_location()
-            .filter(|place| place.has_shared_ip_prices())?;
+        let place = self.shared_ip_default_location().filter(|place| {
+            place.has_shared_ip_prices()
+                || place.gateway_options.iter().any(|option| {
+                    option.tier == GatewayTier::SharedIp
+                        && option.room
+                        && option.base_microusd_per_month
+                            == place.shared_ip_base_charge_microusd_per_month
+                        && option.traffic_microusd_per_tib
+                            == place.shared_ip_network_microusd_per_tib
+                })
+        })?;
         self.shared_ip_price()?
             .combined_microusd_per_tib
             .checked_sub(place.shared_ip_network_microusd_per_tib)
@@ -10607,9 +10615,9 @@ const fn is_one_multiplier(value: &u32) -> bool {
     *value == SHARED_IP_TRAFFIC_MULTIPLIER_ONE
 }
 
-/// Move a Dedicated IPv4 instance to a shared gateway at another
-/// location, from its offering's `gateway_locations`: the instance gets a
-/// new public address there.
+/// Move a shared instance to a gateway from GET /v1/instances/{instance_id}/gateway-options.
+/// A named current location requires an exact different-priced offer or an exact offer
+/// for a free replacement. The instance gets a new public address.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MoveGatewayLocationRequest {
@@ -10618,9 +10626,11 @@ pub struct MoveGatewayLocationRequest {
     pub gateway_option: Option<GatewayOfferSelection>,
 }
 
-/// Change a home instance's gateway: its tier, its location from the catalog's `gateway_locations`
-/// for a shared tier (for Dedicated gateway a location with an enabled Vultr region, or without one
-/// the nearest to the host), or both; at least one of them, and at least one different from now.
+/// Change a home instance's gateway tier, location, or both. For shared tiers,
+/// use GET /v1/instances/{instance_id}/gateway-options. Dedicated gateway takes
+/// a location with an enabled Vultr region or the one nearest to the host.
+/// At the same tier and a named current location, send an exact different-priced
+/// offer or an exact offer for a free replacement.
 /// Every change gives the instance a new public address and costs the instance creation charge.
 ///
 /// A cloud instance changes between its Shared IP and a Dedicated IP: `{"dedicated_ip": true}`
