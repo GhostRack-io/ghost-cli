@@ -424,6 +424,41 @@ mod tests {
         assert_eq!(newer.host_x86_64_level, Some(3));
     }
 
+    /// The drives behind a RAID array and an instance's ECC (item 541) are
+    /// absent from older backends, and left out where there are none.
+    #[test]
+    fn raid_drives_and_ecc_are_optional() {
+        use crate::website::{InstanceHardwareView, OfferingHostStorage};
+        let mut entry = serde_json::json!({
+            "host_id": "00000000-0000-0000-0000-000000000000", "storage_devices": [],
+        });
+        let older: OfferingHostStorage = serde_json::from_value(entry.clone()).unwrap();
+        assert!(older.raid_drives.is_empty());
+        let written = serde_json::to_value(&older).unwrap();
+        assert!(written.get("raid_drives").is_none());
+        let drives = serde_json::json!([{"model": "Samsung SSD 850 EVO 1TB", "transport": "sata"}]);
+        entry["raid_drives"] = drives.clone();
+        let newer: OfferingHostStorage = serde_json::from_value(entry).unwrap();
+        assert_eq!(serde_json::to_value(&newer).unwrap()["raid_drives"], drives);
+
+        let mut hardware = serde_json::json!({
+            "instance_id": "00000000-0000-0000-0000-000000000000", "cpu_model": "Test CPU",
+            "hardware": {"memory_devices": [], "pcie_devices": []},
+        });
+        let older: InstanceHardwareView = serde_json::from_value(hardware.clone()).unwrap();
+        assert!(older.raid_drives.is_empty());
+        assert!(!older.memory_ecc);
+        let written = serde_json::to_value(&older).unwrap();
+        for absent in ["raid_drives", "memory_ecc"] {
+            assert!(written.get(absent).is_none(), "{absent}");
+        }
+        hardware["raid_drives"] = drives.clone();
+        hardware["memory_ecc"] = true.into();
+        let newer: InstanceHardwareView = serde_json::from_value(hardware).unwrap();
+        assert!(newer.memory_ecc);
+        assert_eq!(serde_json::to_value(&newer).unwrap()["raid_drives"], drives);
+    }
+
     /// Capacity's hardware filters (item 264) round-trip through a query
     /// string in the struct's order, and a choice of a newer release reads
     /// as Unknown.

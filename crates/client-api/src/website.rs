@@ -2855,12 +2855,25 @@ pub struct LocationView {
     pub longitude: f64,
 }
 
+/// A drive behind a hardware RAID controller, whose array a root pool
+/// lists as one disk: its model and transport.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RaidDriveView {
+    pub model: String,
+    pub transport: String,
+}
+
 /// One host's root pool drives, and its room for the offering, in an
 /// offering's detail.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct OfferingHostStorage {
     pub host_id: Uuid,
     pub storage_devices: Vec<StorageDeviceInventory>,
+    /// The host's drives behind its RAID controller, where this pool is on
+    /// an array; the same for each such pool of the host. Empty where the
+    /// controller passes its drives through, and from older backends.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raid_drives: Vec<RaidDriveView>,
     /// How many instances of the offering this pool of the host admits of
     /// the host's count, counted as [`OfferingView::available_instances`]
     /// is: a host's entries sum to its count, and every host's to the
@@ -6485,6 +6498,14 @@ pub struct InstanceHardwareView {
     pub hardware_raid_levels: Vec<String>,
     #[serde(default)]
     pub storage_devices: Vec<StorageDeviceInventory>,
+    /// The host's drives behind its RAID controller, where the root pool is
+    /// on an array. Empty otherwise, and from older backends.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raid_drives: Vec<RaidDriveView>,
+    /// Whether the host's memory corrects errors. False where it does not,
+    /// and from older backends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub memory_ecc: bool,
     /// Per-instance root-disk I/O limits when the root pool and host thread
     /// limit are known. Absent from older backends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
