@@ -20218,7 +20218,7 @@ mod tests {
 
     #[tokio::test]
     async fn image_refresh_record_reports_known_outcomes_in_json() {
-        let run_id = Uuid::new_v4();
+        let run_id = Uuid::now_v7();
         let responses = ["verified", "imported", "future_outcome"].map(|outcome| {
             (
                 200,
