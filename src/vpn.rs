@@ -11,7 +11,7 @@ use std::{
     fmt::Write as _,
     future::Future,
     io::{Read as _, Write as _},
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -414,26 +414,73 @@ pub(crate) fn config_text(key: &DeviceKey, view: &VpnConnectionView) -> Result<Z
         .map(|key| STANDARD.encode(key))
         .context("the gateway's public key is not a WireGuard key")?;
     let private = key.private_base64();
+    let public_ipv6 = view
+        .public_ipv6
+        .as_deref()
+        .map(|address| {
+            public_ipv6_address(address).with_context(|| {
+                format!(
+                    "the public IPv6 address {} is invalid",
+                    escape_control(address)
+                )
+            })
+        })
+        .transpose()?;
     if !view.outgoing_allowed {
         let IpAddr::V4(ip) = ip else {
             bail!("the tunnel address {ip} is not an IPv4 address");
         };
         let table = incoming_only_table(ip)
             .with_context(|| format!("the tunnel address {ip} is not one of 100.64.0.0/10"))?;
+        let mut address = format!("{ip}/{prefix}");
+        let mut up = format!(
+            "ip -4 route add default dev %i table {table}; ip -4 rule add from {ip} table {table}"
+        );
+        let mut down = format!(
+            "ip -4 rule del from {ip} table {table}; ip -4 route del default dev %i table {table}"
+        );
+        let mut allowed = "0.0.0.0/0";
+        if let Some(ipv6) = public_ipv6 {
+            write!(address, ", {ipv6}/128")?;
+            write!(
+                up,
+                "; ip -6 route add default dev %i table {table}; ip -6 rule add from {ipv6}/128 table {table}"
+            )?;
+            down = format!(
+                "ip -6 rule del from {ipv6}/128 table {table}; ip -6 route del default dev %i table {table}; {down}"
+            );
+            allowed = "0.0.0.0/0, ::/0";
+        }
         return Ok(Zeroizing::new(format!(
-            "[Interface]\nPrivateKey = {}\nAddress = {ip}/{prefix}\nMTU = 1420\nTable = off\nPostUp = ip -4 route add default dev %i table {table}; ip -4 rule add from {ip} table {table}\nPreDown = ip -4 rule del from {ip} table {table}; ip -4 route del default dev %i table {table}\n\n[Peer]\nPublicKey = {gateway_key}\nEndpoint = {endpoint}\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n",
+            "[Interface]\nPrivateKey = {}\nAddress = {address}\nMTU = 1420\nTable = off\nPostUp = {up}\nPreDown = {down}\n\n[Peer]\nPublicKey = {gateway_key}\nEndpoint = {endpoint}\nAllowedIPs = {allowed}\nPersistentKeepalive = 25\n",
             private.as_str()
         )));
     }
     let mut address = format!("{ip}/{prefix}");
     if ip.is_ipv4() {
-        address.push_str(", ");
-        address.push_str(TUNNEL_IPV6);
+        if let Some(ipv6) = public_ipv6 {
+            write!(address, ", {ipv6}/128")?;
+        } else {
+            write!(address, ", {TUNNEL_IPV6}")?;
+        }
     }
     Ok(Zeroizing::new(format!(
         "[Interface]\nPrivateKey = {}\nAddress = {address}\nDNS = 1.1.1.1, 9.9.9.9\nMTU = 1420\n\n[Peer]\nPublicKey = {gateway_key}\nEndpoint = {endpoint}\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n",
         private.as_str()
     )))
+}
+
+/// Validate a concrete address of a public VPN unit before using it in a
+/// WireGuard address or a shell command. The assigned /80 is always routed
+/// to the peer, whose device address is installed as a /128.
+fn public_ipv6_address(value: &str) -> Option<Ipv6Addr> {
+    let (address, length) = value.split_once('/')?;
+    if !matches!(length, "80" | "128") {
+        return None;
+    }
+    let address: Ipv6Addr = address.parse().ok()?;
+    let [first, second, ..] = address.segments();
+    (first & 0xe000 == 0x2000 && (first, second) != (0x2001, 0x0db8)).then_some(address)
 }
 
 /// The routing table an incoming-only configuration routes the replies
@@ -1269,6 +1316,22 @@ fn catalog_text(catalog: &VpnCatalogView, terminal: Terminal) -> String {
         .iter()
         .flat_map(|location| {
             location.tiers.iter().map(move |offer| {
+                let ipv6 = location
+                    .gateway_options
+                    .iter()
+                    .find(|option| {
+                        option.room
+                            && option.ipv6
+                            && option.tier == offer.tier
+                            && Some(option.base_microusd_per_month) == offer.base_microusd_per_month
+                            && Some(option.traffic_microusd_per_tib)
+                                == offer.traffic_microusd_per_tib
+                    })
+                    .map(|option| match option.ipv6_prefix_lengths.as_slice() {
+                        [80] => "IPv6/80",
+                        [128] => "IPv6/128",
+                        _ => "IPv6",
+                    });
                 json!({
                     "location": location.location,
                     "name": location.display_name,
@@ -1277,6 +1340,7 @@ fn catalog_text(catalog: &VpnCatalogView, terminal: Terminal) -> String {
                     "a_month": offer.base_microusd_per_month.map(pretty::dollars),
                     "a_tb": offer.traffic_microusd_per_tib.map(pretty::dollars),
                     "incoming_ports": offer.incoming_ports,
+                    "ipv6": ipv6,
                 })
             })
         })
@@ -1290,6 +1354,7 @@ fn catalog_text(catalog: &VpnCatalogView, terminal: Terminal) -> String {
             "a_month",
             "a_tb",
             "incoming_ports",
+            "ipv6",
         ],
         &rows,
         None,
@@ -1367,6 +1432,7 @@ fn record(view: &VpnConnectionView) -> Map<String, Value> {
         json!(format!("{} ({})", view.location, view.location_name)),
     );
     put("public_ipv4", json!(view.public_ipv4));
+    put("public_ipv6", json!(view.public_ipv6));
     if !view.port_forwards.is_empty() {
         put(
             "port_forwards",
@@ -2398,6 +2464,47 @@ mod tests {
         let config = config_text(&key, &parsed(v6)).unwrap();
         assert!(config.contains("\nAddress = fd00::5/128\n"));
         assert_eq!(config.matches("fde6:93a2").count(), 0);
+    }
+
+    #[test]
+    fn a_public_ipv6_unit_canonicalizes_the_device_address_in_both_modes() {
+        let key = DeviceKey::generate();
+        let id = Uuid::now_v7();
+        let mut response = view(id, GATEWAY_KEY, "ready");
+        response["tunnel_address"] = json!("100.64.12.34");
+        let address = "2a05:abcd:1234:5678:9a09:bcde:f012:3456";
+        for (length, outgoing_allowed) in [(80, true), (128, false)] {
+            response["public_ipv6"] = json!(format!("{}/{length}", address.to_uppercase()));
+            response["outgoing_allowed"] = json!(outgoing_allowed);
+            let view = serde_json::from_value(response.clone()).unwrap();
+            let config = config_text(&key, &view).unwrap();
+            assert!(config.contains(&format!("\nAddress = 100.64.12.34/32, {address}/128\n")));
+            assert!(config.contains("\nAllowedIPs = 0.0.0.0/0, ::/0\n"));
+            assert_eq!(config.contains("\nDNS ="), outgoing_allowed);
+            assert_eq!(config.contains("\nTable = off\n"), !outgoing_allowed);
+            assert!(qr_text(&config).is_ok());
+            if !outgoing_allowed {
+                assert!(config.contains(&format!(
+                    "ip -6 route add default dev %i table 1681919010; ip -6 rule add from {address}/128 table 1681919010\n"
+                )));
+                assert!(config.contains(&format!(
+                    "\nPreDown = ip -6 rule del from {address}/128 table 1681919010; ip -6 route del default dev %i table 1681919010; ip -4 rule del"
+                )));
+            }
+        }
+        for public_ipv6 in [
+            "fe80::1/128",
+            "2001:db8::1/128",
+            "2a05::1%eth0/128",
+            "2a05::1/64",
+            "2a05::1/128\nPostUp = touch /tmp/x",
+            "2a05::1; touch /tmp/x/128",
+            "2a05::1:2::3/128",
+        ] {
+            response["public_ipv6"] = json!(public_ipv6);
+            let view = serde_json::from_value(response.clone()).unwrap();
+            assert!(config_text(&key, &view).is_err(), "{public_ipv6}");
+        }
     }
 
     /// With outgoing bypassing the VPN the configuration routes by source address:

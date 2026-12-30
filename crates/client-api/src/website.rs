@@ -11170,6 +11170,9 @@ pub struct VpnConnectionView {
     /// its gateway's for a Shared IP slice.
     #[serde(default)]
     pub public_ipv4: Option<String>,
+    /// The device's public IPv6 address with its assigned unit length.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_ipv6: Option<String>,
     /// A Shared IP connection's forwarded ports, changed with
     /// `SetVpnPortForwards`.
     #[serde(default)]
