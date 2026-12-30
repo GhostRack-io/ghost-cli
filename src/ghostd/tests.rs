@@ -459,6 +459,7 @@ fn a_container_of_the_renters_image_has_no_ssh() {
     instance.public_ipv4 = Some("203.0.113.7".to_owned());
     instance.kind = InstanceKind::Container;
     let container = |image: &str, stock_image: Option<&str>| ContainerInstanceView {
+        runtime: Default::default(),
         image: image.to_owned(),
         image_digest: None,
         image_unknown: false,
