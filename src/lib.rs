@@ -32737,7 +32737,7 @@ mod tests {
         let templates = json!([
             {"slug": "radicle-node", "display_name": "Radicle Node", "kind": "container",
              "stock_image": "nixos-26.11", "guest_ports": [8776],
-             "minimum_memory_bytes": 2_u64 << 30, "minimum_disk_bytes": 16_u64 << 30},
+             "minimum_memory_bytes": 384_u64 << 20, "minimum_disk_bytes": 4_u64 << 30},
             {"slug": "legacy", "display_name": "Legacy", "kind": "container",
              "guest_ports": []},
         ]);
@@ -32762,7 +32762,7 @@ mod tests {
             ],
             "{text}"
         );
-        assert_eq!(lines[1][4..], ["2", "GiB", "16", "GiB"], "{text}");
+        assert_eq!(lines[1][4..], ["384", "MiB", "4", "GiB"], "{text}");
         for flag in ["--json", "--compact"] {
             let cli = Cli::try_parse_from(["ghost", flag, "catalog", "templates"]).unwrap();
             let rendered = render_result(&cli, &output, Terminal::plain());
