@@ -1483,6 +1483,9 @@ pub struct OfferingFilters {
     /// with `monthly_traffic_gb`: 1, 5, 10, 20, 30, 50, 70 or 100.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_load_percent: Option<u32>,
+    /// Only offerings that take this published stock container image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_image: Option<String>,
 }
 
 /// Which memory a catalog list holds ([`OfferingFilters::memory`]).
@@ -2902,6 +2905,14 @@ pub struct OfferingHostStorage {
     pub shrinks_copies: bool,
 }
 
+/// A platform-managed runtime and the largest root on its qualified node.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct OfferingHostRuntime {
+    pub host_id: Uuid,
+    pub runtime: ContainerRuntime,
+    pub root_disk_max_bytes: u64,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[allow(clippy::struct_excessive_bools)] // A wire format of flags.
 pub struct OfferingView {
@@ -2933,6 +2944,9 @@ pub struct OfferingView {
     /// Hosts behind this offering, for the per-host network test detail view.
     #[serde(default)]
     pub host_ids: Vec<Uuid>,
+    /// Managed runtimes supported on a host and its qualified storage pair.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub managed_container_runtimes: Vec<OfferingHostRuntime>,
     /// The distinct hardware of the hosts behind this offering, at most
     /// four. Only `GET /v1/catalog/offerings/{offering_id}` carries them;
     /// the list answers them empty and has `memory_profiles` instead.
@@ -3351,6 +3365,40 @@ impl MemoryProfile {
 }
 
 impl OfferingView {
+    /// Maximum managed root size on a host allowed by the caller's scope.
+    #[must_use]
+    pub fn managed_root_disk_max(
+        &self,
+        runtime: ContainerRuntime,
+        takes_host: impl Fn(Uuid) -> bool,
+    ) -> Option<u64> {
+        if !runtime.known_managed() {
+            return None;
+        }
+        self.managed_container_runtimes
+            .iter()
+            .filter(|hint| hint.runtime == runtime && takes_host(hint.host_id))
+            .map(|hint| hint.root_disk_max_bytes)
+            .max()
+    }
+
+    /// Stock-image placement facts available to the catalog and rent form.
+    #[must_use]
+    pub fn takes_stock_image(
+        &self,
+        image: &ContainerImageView,
+        root_disk_bytes: u64,
+        takes_host: impl Fn(Uuid) -> bool,
+    ) -> bool {
+        self.memory_bytes >= image.minimum_memory_bytes
+            && root_disk_bytes >= image.minimum_disk_bytes.unwrap_or_default()
+            && self.host_x86_64_level.unwrap_or(1) >= image.x86_64_level
+            && (image.runtime.linux_controls()
+                || self
+                    .managed_root_disk_max(image.runtime, takes_host)
+                    .is_some_and(|maximum| maximum >= root_disk_bytes))
+    }
+
     /// Refresh the displayed interface using every pool of the selected
     /// hosts. The representative pool remains available for its classes.
     pub fn refresh_storage_interface(&mut self, takes_host: impl Fn(Uuid) -> bool) {
@@ -6081,6 +6129,14 @@ pub struct InstanceView {
 }
 
 impl InstanceView {
+    /// The container runtime, with Linux controls for a VM or an older view.
+    #[must_use]
+    pub fn runtime(&self) -> ContainerRuntime {
+        self.container
+            .as_ref()
+            .map_or(ContainerRuntime::Linux, |container| container.runtime)
+    }
+
     /// The snapshot reserve in percent of the disk it came to, which the
     /// default rule and a restore that had to lower it make other than the
     /// renter's setting; none from older backends.
@@ -6210,9 +6266,45 @@ pub struct InstanceEgressNotice {
     pub since: DateTime<Utc>,
 }
 
+/// The platform's execution runtime. Extra values can accompany older
+/// clients' responses and are interpreted as unknown.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerRuntime {
+    #[default]
+    Linux,
+    FreeBsd,
+    #[serde(other)]
+    Unknown,
+}
+
+impl ContainerRuntime {
+    /// Whether the instance takes Linux's image, disk and network controls.
+    #[must_use]
+    pub const fn linux_controls(self) -> bool {
+        matches!(self, Self::Linux)
+    }
+
+    #[must_use]
+    pub const fn known_managed(self) -> bool {
+        matches!(self, Self::FreeBsd)
+    }
+
+    #[must_use]
+    pub const fn from_stock_init(init: StockImageInit) -> Self {
+        match init {
+            StockImageInit::Systemd | StockImageInit::Openrc => Self::Linux,
+            StockImageInit::Rc => Self::FreeBsd,
+            StockImageInit::Unknown => Self::Unknown,
+        }
+    }
+}
+
 /// What a container instance runs.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ContainerInstanceView {
+    #[serde(default)]
+    pub runtime: ContainerRuntime,
     /// The image as the instance was created with it, in its canonical
     /// form ([`crate::container_image::ImageReference`]): a tag or a
     /// digest.
@@ -6400,6 +6492,8 @@ pub struct RentalTemplateView {
 /// A stock image a container instance may run (`ListContainerImages`).
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ContainerImageView {
+    #[serde(default)]
+    pub runtime: ContainerRuntime,
     /// What [`CreateContainerRequest::stock_image`] names.
     pub slug: String,
     pub display_name: String,
@@ -6432,8 +6526,13 @@ impl From<&StockImage> for ContainerImageView {
             display_name: image.display_name.clone(),
             reference: image.reference.clone(),
             init_system: image.init_system,
+            runtime: ContainerRuntime::from_stock_init(image.init_system),
             minimum_memory_bytes: image.minimum_memory_bytes,
-            minimum_disk_bytes: image.minimum_disk_bytes,
+            minimum_disk_bytes: if image.init_system == StockImageInit::Rc {
+                Some(image.minimum_disk_bytes.unwrap_or_default().max(2 << 30))
+            } else {
+                image.minimum_disk_bytes
+            },
             x86_64_level: image.x86_64_level,
             os_family: image.os_family.clone(),
             extra_ssh_key_types: image.extra_ssh_key_types.clone(),
@@ -10609,9 +10708,21 @@ impl BackupInstanceView {
     }
 }
 
+impl BackupView {
+    /// The saved container runtime, with Linux controls for a VM or an older view.
+    #[must_use]
+    pub fn runtime(&self) -> ContainerRuntime {
+        self.container
+            .as_ref()
+            .map_or(ContainerRuntime::Linux, |container| container.runtime)
+    }
+}
+
 /// What a container instance ran when its backup was taken.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct BackupContainerView {
+    #[serde(default)]
+    pub runtime: ContainerRuntime,
     /// The image as the instance was created with it, in its canonical
     /// form: a tag or a digest ([`ContainerInstanceView::image`]).
     pub image: String,
