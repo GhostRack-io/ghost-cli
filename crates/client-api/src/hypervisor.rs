@@ -248,6 +248,7 @@ impl StorageDeviceInventory {
     pub fn class(&self) -> StorageClass {
         match (self.transport.as_str(), self.rotational) {
             (HARDWARE_RAID_TRANSPORT, _) => match self.raid_rotational {
+                Some(false) if self.raid_transport.as_deref() == Some("nvme") => StorageClass::Nvme,
                 Some(false) => StorageClass::Ssd,
                 Some(true) => StorageClass::Hdd,
                 None => StorageClass::Raid,
@@ -300,7 +301,7 @@ impl StorageDeviceInventory {
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StorageClass {
-    /// A solid-state drive on the `nvme` transport.
+    /// A solid-state drive on NVMe, directly attached or verified behind RAID.
     Nvme,
     /// A solid-state drive on SATA or SAS, or verified flash behind RAID.
     Ssd,
@@ -671,6 +672,9 @@ pub fn detected_io_storage_class(
 
 fn device_io_storage_class(device: &StorageDeviceInventory) -> RootIoStorageClass {
     match device.class() {
+        // The controller's NVMe members describe its media. Its logical
+        // disk uses the established SSD I/O budget for controller flash.
+        StorageClass::Nvme if device.is_hardware_raid() => RootIoStorageClass::Ssd,
         StorageClass::Nvme => RootIoStorageClass::Nvme,
         StorageClass::Hdd => RootIoStorageClass::Hdd,
         StorageClass::Raid | StorageClass::Other if device.rotates() => RootIoStorageClass::Hdd,
@@ -978,7 +982,7 @@ pub fn drive_kinds_with_interface(
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DriveKind {
-    /// Every device is a solid-state drive on the `nvme` transport.
+    /// Every device is a solid-state drive using the NVMe interface.
     Nvme,
     /// Solid state that is not all `NVMe`: SATA or SAS SSDs, a hardware
     /// RAID's logical disk that does not rotate, or a virtual disk.
@@ -1354,6 +1358,35 @@ mod io_limits_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn verified_nvme_arrays_keep_controller_flash_io_limits() {
+        let opaque = dev("raid", false);
+        let nvme = StorageDeviceInventory {
+            raid_rotational: Some(false),
+            raid_transport: Some("nvme".to_owned()),
+            ..opaque.clone()
+        };
+        let devices = [nvme];
+        assert_eq!(devices[0].class(), StorageClass::Nvme);
+        assert_eq!(drive_kinds(&devices).as_deref(), Some("NVMe"));
+        assert_eq!(drive_kind(&devices), Some(DriveKind::Nvme));
+        assert_eq!(
+            resolve_io_storage_class(&devices, None, None),
+            resolve_io_storage_class(&[opaque], None, None)
+        );
+        assert_eq!(
+            resolve_io_storage_class(&devices, None, None),
+            Ok(RootIoStorageClass::Ssd)
+        );
+
+        let sas = [StorageDeviceInventory {
+            raid_transport: Some("sas".to_owned()),
+            ..devices[0].clone()
+        }];
+        assert_eq!(sas[0].class(), StorageClass::Ssd);
+        assert_eq!(drive_kinds(&sas).as_deref(), Some("SAS SSD"));
     }
 
     #[test]

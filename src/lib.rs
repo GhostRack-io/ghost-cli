@@ -656,8 +656,8 @@ struct OfferingFilters {
     /// `ddr4`, `ddr5`, or `ecc` (error-correcting, of any generation).
     #[arg(long, value_enum)]
     memory: Option<MemoryChoice>,
-    /// Only offerings whose root drives are all `nvme`, `ssd`, `hdd` or
-    /// `raid` (a hardware RAID controller's disk).
+    /// Every root drive must match: `nvme`, `ssd` (including NVMe),
+    /// `hdd`, or `raid` (hardware RAID of any media class).
     #[arg(long, value_enum)]
     disk: Option<DiskChoice>,
     /// Only offerings whose root storage is on RAID that survives a
