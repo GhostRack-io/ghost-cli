@@ -301,11 +301,11 @@ impl StorageDeviceInventory {
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StorageClass {
-    /// A solid-state drive on NVMe, directly attached or verified behind RAID.
+    /// A solid-state drive on `NVMe`, directly attached or verified behind RAID.
     Nvme,
     /// A solid-state drive on SATA or SAS, or verified flash behind RAID.
     Ssd,
-    /// A rotational drive on NVMe, SATA or SAS, or verified behind RAID.
+    /// A rotational drive on `NVMe`, SATA or SAS, or verified behind RAID.
     Hdd,
     /// A hardware RAID controller's logical disk with unknown media.
     Raid,
@@ -982,7 +982,7 @@ pub fn drive_kinds_with_interface(
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DriveKind {
-    /// Every device is a solid-state drive using the NVMe interface.
+    /// Every device is a solid-state drive using the `NVMe` interface.
     Nvme,
     /// Solid state that is not all `NVMe`: SATA or SAS SSDs, a hardware
     /// RAID's logical disk that does not rotate, or a virtual disk.
