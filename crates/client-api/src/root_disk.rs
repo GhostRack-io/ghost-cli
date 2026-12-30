@@ -84,27 +84,42 @@ pub fn root_disk_choices(standard: u64, step: u64) -> Vec<u64> {
     choices
 }
 
-/// Exact customer-facing disk size, with surface-specific unit spacing.
-/// A caller can preserve its existing format for legacy sub-MiB values.
+/// A disk label in the largest binary unit it fills, rounded once to
+/// hundredths. Callers supply the spacing and format sub-MiB values.
 #[must_use]
 pub fn root_disk_size(bytes: u64, space: &str) -> Option<String> {
+    let (unit, name) = [
+        (1 << 60, "EiB"),
+        (1 << 50, "PiB"),
+        (1 << 40, "TiB"),
+        (GIB, "GiB"),
+        (ROOT_DISK_MIB, "MiB"),
+    ]
+    .into_iter()
+    .find(|&(unit, _)| bytes >= unit)?;
+    let unit = u128::from(unit);
+    let scaled = (u128::from(bytes) * 100 + unit / 2) / unit;
+    let fraction = format!("{:02}", scaled % 100);
+    let digits = fraction.trim_end_matches('0');
+    let dot = if digits.is_empty() { "" } else { "." };
+    Some(format!("{}{dot}{digits}{space}{name}", scaled / 100))
+}
+
+/// A lossless --disk argument. A whole MiB needs at most ten decimal
+/// places in GiB. A rounded label must never change a copied command.
+#[must_use]
+pub fn root_disk_argument(bytes: u64) -> String {
     if bytes == 0 || !bytes.is_multiple_of(ROOT_DISK_MIB) {
-        return None;
+        return format!("{bytes}B");
     }
-    let whole = bytes / GIB;
-    let remainder = bytes % GIB;
-    let scaled = remainder * 10_000;
-    if whole > 0 && scaled.is_multiple_of(GIB) {
-        if remainder == 0 {
-            return Some(format!("{whole}{space}GiB"));
-        }
-        let fraction = format!("{:04}", scaled / GIB);
-        return Some(format!(
-            "{whole}.{}{space}GiB",
-            fraction.trim_end_matches('0')
-        ));
+    if bytes < GIB {
+        return format!("{}MiB", bytes / ROOT_DISK_MIB);
     }
-    Some(format!("{}{space}MiB", bytes / ROOT_DISK_MIB))
+    if bytes.is_multiple_of(GIB) {
+        return format!("{}GiB", bytes / GIB);
+    }
+    let fraction = format!("{:010}", (bytes % GIB) * 10_000_000_000 / GIB);
+    format!("{}.{}GiB", bytes / GIB, fraction.trim_end_matches('0'))
 }
 
 /// How a sold root disk is split between the guest and snapshot space.
@@ -386,14 +401,21 @@ mod tests {
         assert_eq!(align_root_disk_up(u64::MAX, THIN_ROOT_DISK_STEP), None);
         assert_eq!(
             root_disk_size(3200 * ROOT_DISK_MIB, " ").as_deref(),
-            Some("3.125 GiB")
+            Some("3.13 GiB")
         );
         assert_eq!(
             root_disk_size(4800 * ROOT_DISK_MIB, "").as_deref(),
-            Some("4.6875GiB")
+            Some("4.69GiB")
         );
-        assert_eq!(root_disk_size(custom, " ").as_deref(), Some("3277 MiB"));
-        assert_eq!(root_disk_size(GIB + 1, " "), None);
+        assert_eq!(root_disk_size(custom, " ").as_deref(), Some("3.2 GiB"));
+        assert_eq!(
+            root_disk_size(8756 * ROOT_DISK_MIB, " ").as_deref(),
+            Some("8.55 GiB")
+        );
+        assert_eq!(root_disk_size(1536 * GIB, " ").as_deref(), Some("1.5 TiB"));
+        assert_eq!(root_disk_argument(4800 * ROOT_DISK_MIB), "4.6875GiB");
+        assert_eq!(root_disk_argument(custom), "3.2001953125GiB");
+        assert_eq!(root_disk_argument(GIB + 1), "1073741825B");
     }
 
     #[test]

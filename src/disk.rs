@@ -4,8 +4,8 @@
 use anyhow::Result;
 use ghostrack_client_api::root_disk::{
     MAX_ROOT_DISK_MULTIPLE, ROOT_DISK_MIB, RootDiskAdjustment, THIN_ROOT_DISK_STEP,
-    align_root_disk_up, maximum_root_disk, minimum_root_disk, root_disk_multiple, root_disk_size,
-    root_disk_step,
+    align_root_disk_up, maximum_root_disk, minimum_root_disk, root_disk_argument,
+    root_disk_multiple, root_disk_step,
 };
 use ghostrack_client_api::website::{InstanceUpgradeView, OfferingView};
 use uuid::Uuid;
@@ -44,10 +44,7 @@ pub(crate) fn parse_disk_size(value: &str) -> Result<DiskSize, String> {
 
 /// The flag that names `bytes` again.
 pub(crate) fn disk_flag(bytes: u64) -> String {
-    format!(
-        " --disk {}",
-        root_disk_size(bytes, "").unwrap_or_else(|| format!("{bytes}B"))
-    )
+    format!(" --disk {}", root_disk_argument(bytes))
 }
 
 impl DiskSize {
