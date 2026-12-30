@@ -6409,18 +6409,10 @@ fn short_cpu_model(model: &str) -> String {
     }
 }
 
-/// The root disk's size as a list writes it, the kinds of drive and the
-/// RAID after it: "100 GiB `NVMe` raid 1". A hardware RAID hides its drives,
-/// so only its level follows.
+/// The root disk's size, media and RAID level as a list writes them.
 fn disk_text(offering: &OfferingView) -> String {
-    let hardware =
-        offering.software_raid_levels.is_empty() && !offering.hardware_raid_levels.is_empty();
     let mut parts = vec![pretty::root_disk_size(offering.root_disk_bytes)];
-    if !hardware {
-        parts.extend(ghostrack_client_api::hypervisor::drive_kinds(
-            &offering.storage_devices,
-        ));
-    }
+    parts.extend(offering.drive_kinds("/"));
     parts.extend(raid_text(offering));
     parts.join(" ")
 }

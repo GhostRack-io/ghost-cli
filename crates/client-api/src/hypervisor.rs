@@ -206,6 +206,9 @@ pub struct StorageDeviceInventory {
     /// Whether the controller's verified physical members include a rotating drive.
     #[serde(default)]
     pub raid_rotational: Option<bool>,
+    /// The common physical interface of the controller's verified members.
+    #[serde(default)]
+    pub raid_transport: Option<String>,
 }
 
 impl Serialize for StorageDeviceInventory {
@@ -215,14 +218,20 @@ impl Serialize for StorageDeviceInventory {
         // The positional wire encodes the Option. The website only needs
         // the media field for hardware RAID whose drives were verified.
         let include_media = self.raid_rotational.is_some() || !serializer.is_human_readable();
-        let mut fields = serializer
-            .serialize_struct("StorageDeviceInventory", 4 + usize::from(include_media))?;
+        let include_interface = self.raid_transport.is_some() || !serializer.is_human_readable();
+        let mut fields = serializer.serialize_struct(
+            "StorageDeviceInventory",
+            4 + usize::from(include_media) + usize::from(include_interface),
+        )?;
         fields.serialize_field("model", &self.model)?;
         fields.serialize_field("transport", &self.transport)?;
         fields.serialize_field("rotational", &self.rotational)?;
         fields.serialize_field("capacity_bytes", &self.capacity_bytes)?;
         if include_media {
             fields.serialize_field("raid_rotational", &self.raid_rotational)?;
+        }
+        if include_interface {
+            fields.serialize_field("raid_transport", &self.raid_transport)?;
         }
         fields.end()
     }
@@ -233,16 +242,39 @@ impl StorageDeviceInventory {
     /// size: hosts whose drives are of the same classes share an offering.
     /// The rotational flag counts only on a transport that names the
     /// hardware: a `virtio` disk reports rotation on some kernels and not
-    /// on others, so a drive on any other transport is
-    /// [`StorageClass::Other`] whatever the flag says.
+    /// on others. Hardware RAID volumes use their verified member media
+    /// instead of the kernel flag. Other transports are [`StorageClass::Other`].
     #[must_use]
     pub fn class(&self) -> StorageClass {
         match (self.transport.as_str(), self.rotational) {
-            (HARDWARE_RAID_TRANSPORT, _) => StorageClass::Raid,
+            (HARDWARE_RAID_TRANSPORT, _) => match self.raid_rotational {
+                Some(false) => StorageClass::Ssd,
+                Some(true) => StorageClass::Hdd,
+                None => StorageClass::Raid,
+            },
             ("nvme", false) => StorageClass::Nvme,
             ("sata" | "sas", false) => StorageClass::Ssd,
             ("nvme" | "sata" | "sas", true) => StorageClass::Hdd,
             _ => StorageClass::Other,
+        }
+    }
+
+    /// Whether this device represents a hardware RAID controller's volume.
+    #[must_use]
+    pub fn is_hardware_raid(&self) -> bool {
+        self.transport == HARDWARE_RAID_TRANSPORT
+    }
+
+    /// The verified physical interface, including behind hardware RAID.
+    #[must_use]
+    pub fn physical_interface(&self) -> Option<&str> {
+        match self.class() {
+            StorageClass::Other | StorageClass::Raid => None,
+            _ if self.is_hardware_raid() => self
+                .raid_transport
+                .as_deref()
+                .filter(|interface| is_physical_storage_interface(interface)),
+            _ => Some(&self.transport),
         }
     }
 
@@ -270,11 +302,11 @@ impl StorageDeviceInventory {
 pub enum StorageClass {
     /// A solid-state drive on the `nvme` transport.
     Nvme,
-    /// A solid-state drive on SATA or SAS.
+    /// A solid-state drive on SATA or SAS, or verified flash behind RAID.
     Ssd,
-    /// A rotational drive on the `nvme`, `sata` or `sas` transport.
+    /// A rotational drive on NVMe, SATA or SAS, or verified behind RAID.
     Hdd,
-    /// A hardware RAID controller's logical disk.
+    /// A hardware RAID controller's logical disk with unknown media.
     Raid,
     /// A drive whose transport says nothing of the hardware (`virtio`,
     /// `unknown`, any but `nvme`, `sata`, `sas` and `raid`), rotational or
@@ -694,9 +726,7 @@ pub fn resolve_io_storage_class(
 #[must_use]
 pub fn raid_io_multiplier(raid_levels: &[String], devices: &[StorageDeviceInventory]) -> u32 {
     let physical_drives = (!devices.is_empty()
-        && devices
-            .iter()
-            .all(|device| device.class() != StorageClass::Raid))
+        && devices.iter().all(|device| !device.is_hardware_raid()))
     .then(|| u32::try_from(devices.len()).unwrap_or(u32::MAX));
 
     let striped = raid_levels.iter().any(|level| level == "raid0");
@@ -883,21 +913,63 @@ pub enum PowerState {
     Unknown,
 }
 
-/// The kinds of drive a host has, as a list writes them: "`NVMe`", "SSD" (SATA
-/// or SAS) and "HDD", joined by `/` when there are several; `None` where no
-/// drive is of a kind (a hardware RAID's logical disk, a virtual disk).
+/// Interfaces recognized as physical storage.
+#[must_use]
+pub fn is_physical_storage_interface(interface: &str) -> bool {
+    matches!(interface, "sata" | "sas" | "nvme")
+}
+
+/// The physical interface shared by every device in the supplied pools.
+#[must_use]
+pub fn common_storage_interface<'a>(
+    devices: impl IntoIterator<Item = &'a StorageDeviceInventory>,
+) -> Option<&'a str> {
+    let mut devices = devices.into_iter();
+    let interface = devices.next()?.physical_interface()?;
+    devices
+        .all(|device| device.physical_interface() == Some(interface))
+        .then_some(interface)
+}
+
+/// The media words for a verified disk, optionally qualified by its interface.
+#[must_use]
+pub fn storage_media_label(rotational: bool, interface: Option<&str>) -> &'static str {
+    match (rotational, interface) {
+        (false, Some("sata")) => "SATA SSD",
+        (true, Some("sata")) => "SATA HDD",
+        (false, Some("sas")) => "SAS SSD",
+        (true, Some("sas")) => "SAS HDD",
+        (false, Some("nvme")) => "NVMe SSD",
+        (true, Some("nvme")) => "NVMe HDD",
+        (false, _) => "SSD",
+        (true, _) => "HDD",
+    }
+}
+
+/// The known media classes of one pool, joined by `/` in display order.
 #[must_use]
 pub fn drive_kinds(devices: &[StorageDeviceInventory]) -> Option<String> {
+    drive_kinds_with_interface(devices, common_storage_interface(devices), "/")
+}
+
+/// The known media classes of a pool or offering with an explicit common
+/// interface. A grouped offering supplies the interface of all its pools.
+#[must_use]
+pub fn drive_kinds_with_interface(
+    devices: &[StorageDeviceInventory],
+    interface: Option<&str>,
+    separator: &str,
+) -> Option<String> {
     let kinds: Vec<&str> = [
         (StorageClass::Nvme, "NVMe"),
-        (StorageClass::Ssd, "SSD"),
-        (StorageClass::Hdd, "HDD"),
+        (StorageClass::Ssd, storage_media_label(false, interface)),
+        (StorageClass::Hdd, storage_media_label(true, interface)),
     ]
     .into_iter()
     .filter(|(class, _)| devices.iter().any(|device| device.class() == *class))
     .map(|(_, label)| label)
     .collect();
-    (!kinds.is_empty()).then(|| kinds.join("/"))
+    (!kinds.is_empty()).then(|| kinds.join(separator))
 }
 
 /// The kind of drive a storage pool's devices draw as, for a size's picture:
@@ -951,6 +1023,7 @@ mod drive_kind_tests {
     fn kinds_are_unique_and_sorted_with_unknown_devices_omitted() {
         let device = |transport: &str, rotational| StorageDeviceInventory {
             raid_rotational: None,
+            raid_transport: None,
             model: "disk".to_owned(),
             capacity_bytes: 1,
             transport: transport.to_owned(),
@@ -974,6 +1047,7 @@ mod drive_kind_tests {
     fn a_pool_draws_as_one_drive_kind() {
         let device = |transport: &str, rotational| StorageDeviceInventory {
             raid_rotational: None,
+            raid_transport: None,
             model: "disk".to_owned(),
             capacity_bytes: 1,
             transport: transport.to_owned(),
@@ -1024,6 +1098,7 @@ mod io_limits_tests {
     fn dev(transport: &str, rotational: bool) -> StorageDeviceInventory {
         StorageDeviceInventory {
             raid_rotational: None,
+            raid_transport: None,
             model: "disk".to_owned(),
             capacity_bytes: 1_000_000_000,
             transport: transport.to_owned(),
@@ -1044,11 +1119,17 @@ mod io_limits_tests {
                 .get("raid_rotational")
                 .is_none()
         );
-        device.raid_rotational = Some(true);
+        let old = serde_json::to_value(&device).unwrap();
+        assert!(old.get("raid_transport").is_none());
         assert_eq!(
-            serde_json::to_value(&device).unwrap()["raid_rotational"],
-            true
+            serde_json::from_value::<StorageDeviceInventory>(old).unwrap(),
+            device
         );
+        device.raid_rotational = Some(true);
+        device.raid_transport = Some("sas".to_owned());
+        let encoded = serde_json::to_value(&device).unwrap();
+        assert_eq!(encoded["raid_rotational"], true);
+        assert_eq!(encoded["raid_transport"], "sas");
         assert_eq!(
             postcard::from_bytes::<StorageDeviceInventory>(&postcard::to_stdvec(&device).unwrap())
                 .unwrap(),
@@ -1159,9 +1240,10 @@ mod io_limits_tests {
         );
         let verified_hdd = StorageDeviceInventory {
             raid_rotational: Some(true),
+            raid_transport: None,
             ..dev("raid", false)
         };
-        assert_eq!(verified_hdd.class(), StorageClass::Raid);
+        assert_eq!(verified_hdd.class(), StorageClass::Hdd);
         assert_eq!(
             resolve_io_storage_class(&[verified_hdd], None, Some(StorageClassOverride::Ssd)),
             Err(StorageClassOverrideError {
@@ -1228,6 +1310,50 @@ mod io_limits_tests {
         assert_eq!(raid_io_multiplier(&levels(&["hardware-raid"]), &hw), 1);
         // Hardware RAID device hides drive count even if paired with software raid0
         assert_eq!(raid_io_multiplier(&levels(&["raid0"]), &hw), 2);
+    }
+
+    #[test]
+    fn verified_raid_media_changes_display_and_preserves_io_budgets() {
+        for (rotational, class, label) in [
+            (false, StorageClass::Ssd, "SATA SSD"),
+            (true, StorageClass::Hdd, "SATA HDD"),
+        ] {
+            let opaque = dev("raid", rotational);
+            let verified = StorageDeviceInventory {
+                raid_rotational: Some(rotational),
+                raid_transport: Some("sata".to_owned()),
+                ..opaque.clone()
+            };
+            assert_eq!(opaque.class(), StorageClass::Raid);
+            assert_eq!(verified.class(), class);
+            assert_eq!(
+                drive_kinds(std::slice::from_ref(&verified)).as_deref(),
+                Some(label)
+            );
+            for topology in [
+                levels(&["raid0", "hardware-raid10"]),
+                levels(&["hardware-raid10"]),
+            ] {
+                let budget = |device| {
+                    let devices = [device];
+                    RootPoolIoBudget::with_multiplier(
+                        resolve_io_storage_class(&devices, None, None).unwrap(),
+                        raid_io_multiplier(&topology, &devices),
+                        RootDiskIoPolicy::default(),
+                    )
+                };
+                assert_eq!(budget(opaque.clone()), budget(verified.clone()));
+            }
+            for interface in [None, Some("sas")] {
+                let mut other = verified.clone();
+                other.raid_transport = interface.map(str::to_owned);
+                assert_eq!(common_storage_interface([&verified, &other]), None);
+                assert_eq!(
+                    drive_kinds(&[verified.clone(), other]).as_deref(),
+                    Some(storage_media_label(rotational, None))
+                );
+            }
+        }
     }
 
     #[test]

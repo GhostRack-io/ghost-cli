@@ -1527,7 +1527,7 @@ pub enum DiskChoice {
     Nvme,
     Ssd,
     Hdd,
-    /// A hardware RAID controller's logical disk.
+    /// A hardware RAID controller's logical disk, of any media class.
     Raid,
     /// A variant of a newer release, which this one does not know.
     #[serde(other)]
@@ -1536,7 +1536,7 @@ pub enum DiskChoice {
 }
 
 impl DiskChoice {
-    /// The drive class this choice names, `None` for an unknown choice.
+    /// The class or hardware RAID topology this choice names, `None` for an unknown choice.
     #[must_use]
     pub const fn class(self) -> Option<crate::hypervisor::StorageClass> {
         use crate::hypervisor::StorageClass;
@@ -2856,11 +2856,13 @@ pub struct LocationView {
 }
 
 /// A drive behind a hardware RAID controller, whose array a root pool
-/// lists as one disk: its model and transport.
+/// lists as one disk: its model, transport and verified media.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RaidDriveView {
     pub model: String,
     pub transport: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotational: Option<bool>,
 }
 
 /// One host's root pool drives, and its room for the offering, in an
@@ -3135,6 +3137,10 @@ pub struct OfferingView {
     pub minimum_instance_reservation_microusd: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_reservation_days: Option<u32>,
+    /// The verified physical interface shared by all of the offering's
+    /// backing devices, present only when every pool agrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_interface: Option<String>,
 }
 
 /// A smaller root disk available for an offering.
@@ -3344,6 +3350,28 @@ impl MemoryProfile {
 }
 
 impl OfferingView {
+    /// Refresh the displayed interface using every pool of the selected
+    /// hosts. The representative pool remains available for its classes.
+    pub fn refresh_storage_interface(&mut self, takes_host: impl Fn(Uuid) -> bool) {
+        self.storage_interface = crate::hypervisor::common_storage_interface(
+            self.host_storage_devices
+                .iter()
+                .filter(|pool| takes_host(pool.host_id))
+                .flat_map(|pool| &pool.storage_devices),
+        )
+        .map(str::to_owned);
+    }
+
+    /// Root disk media words using the offering's common interface.
+    #[must_use]
+    pub fn drive_kinds(&self, separator: &str) -> Option<String> {
+        crate::hypervisor::drive_kinds_with_interface(
+            &self.storage_devices,
+            self.storage_interface.as_deref(),
+            separator,
+        )
+    }
+
     /// A current exact paid quote for the requested address and any pinned host.
     #[must_use]
     pub fn cloud_bandwidth_offer(
