@@ -32716,7 +32716,8 @@ mod tests {
     }
 
     /// The stock images are listed with what an offering and its host need
-    /// of them; `--json` is the API's list.
+    /// of them. The JSON view supplies Linux when an older API omits
+    /// runtime and keeps an explicit managed runtime and disk requirement.
     #[tokio::test]
     async fn the_stock_images_are_listed() {
         let images = json!([
@@ -32726,12 +32727,19 @@ mod tests {
             {"slug": "almalinux-10", "display_name": "AlmaLinux 10",
              "reference": format!("ghcr.io/ghostrack-io/almalinux@sha256:{}", "2".repeat(64)),
              "init_system": "systemd", "minimum_memory_bytes": 512_u64 << 20, "x86_64_level": 3},
+            {"slug": "freebsd-15.2", "display_name": "FreeBSD 15.2",
+             "reference": format!("ghcr.io/ghostrack-io/freebsd@sha256:{}", "3".repeat(64)),
+             "init_system": "rc", "runtime": "free_bsd", "minimum_memory_bytes": 512_u64 << 20,
+             "minimum_disk_bytes": 2_u64 << 30, "x86_64_level": 1},
         ]);
         let (url, received) = canned_server(vec![(200, images.to_string())]).await;
         let cli = Cli::try_parse_from(["ghost", "--api-url", &url, "catalog", "container-images"])
             .unwrap();
         let output = execute(&cli).await.unwrap();
-        assert_eq!(output, images);
+        let mut expected = images;
+        expected[0]["runtime"] = json!("linux");
+        expected[1]["runtime"] = json!("linux");
+        assert_eq!(output, expected);
         assert_eq!(
             request_lines(&received),
             ["GET /v1/catalog/container-images"]
@@ -32752,6 +32760,7 @@ mod tests {
         assert_eq!(lines[1][0], "debian-13");
         assert_eq!(lines[1][lines[1].len() - 3..], ["256", "MiB", "x86-64-v1"]);
         assert_eq!(lines[2][lines[2].len() - 3..], ["512", "MiB", "x86-64-v3"]);
+        assert_eq!(lines[3][0], "freebsd-15.2");
     }
 
     #[tokio::test]
