@@ -104,44 +104,45 @@ use ghostrack_client_api::{
         BackupScheduleView, BackupSort, BackupStateFilter, BackupView, ChangeGatewayRequest,
         CloneHost, CloudBandwidthOffer, CloudBandwidthQuote, CloudIpAddressInput,
         CloudIpAddressView, CloudIpPoolScope, CloudIpPoolView, ContainerEnvVar, ContainerImageView,
-        ContainerLogView, CreateBackupRequest, CreateCloudIpPoolRequest, CreateContainerRequest,
-        CreateHostEnrollmentTokenRequest, CreateInstanceRequest, CreateInstanceSnapshotRequest,
-        CreateProviderPayoutRequest, CreateSupportTicketRequest, DeclareHostEmergencyRequest,
-        DepositLookupView, DiskChoice, DownloadBackupRequest, GatewayLocationView,
-        GatewayOfferSelection, GatewayOptionsView, GatewayTier, GatewayTrafficView, GithubUnlinked,
-        HandOverCloudIpPoolRequest, HostAgentUpdateView, HostBackupRecoveryView,
-        HostEnrollmentToken, HostModeFilter, HostPrivacyView, HttpProxyEntry, HttpProxyEntryView,
-        HttpProxyProtocol, HttpProxyView, IMAGE_SSH_PUBLIC_KEY_TYPES, ImageView,
-        InstanceConsoleLogView, InstanceEgressLevel, InstanceKind, InstanceListQuery,
-        InstanceMeshView, InstanceMovePreview, InstanceProjectionView, InstanceSnapshotView,
-        InstanceSnapshotsView, InstanceSort, InstanceSource, InstanceState, InstanceStateFilter,
-        InstanceTagView, InstanceUpgradeView, InstanceView, IpChoice, Ipv6PrefixChangeRequest,
-        Ipv6PrefixView, JobAccepted, JobEventView, JobKind, JobPage, JobState, JobStateFilter,
-        JobStepState, JobView, KindChoice, LedgerKind, LocationView, LoginGrant,
-        MAX_SSH_PUBLIC_KEYS, MemoryChoice, MeshHostsView, MigrateAccountSeedRequest,
-        MoveGatewayLocationRequest, MoveInstanceAccepted, MoveInstanceRequest, OfferingView,
-        PortForwardChange, PrivateRenterView, ProviderAgentsView, ProviderBalanceView,
-        ProviderConversionView, ProviderDisplayNameView, ProviderHostDetailView, ProviderHostView,
-        ProviderIncidentSeverity, ProviderIncidentState, ProviderIncidentView,
-        ProviderOutageDetailView, ProviderOutagePage, ProviderPayoutAddressView,
-        ProviderPayoutView, ProviderReliabilityView, ProviderUptimeView, RecoverHostBackupRequest,
-        RecoverHostBackupView, RedeployInstanceRequest, RedeploySetting, ReinstallInstanceRequest,
-        RenameInstanceRequest, RequestProviderDisplayNameRequest, RescueInstanceRequest,
-        ResetInstanceAccessRequest, RestoreBackupRequest, RotateGatewayKeysRequest,
-        SSH_PUBLIC_KEY_TYPES, SaveHttpProxyEntryRequest, ScheduleHostRetirementRequest,
-        ScheduleInstanceRetirementRequest, SessionRevocationView, SetAgentUpdatePolicyRequest,
-        SetBackupScheduleRequest, SetHostPrivateRequest, SetHostRentalPauseRequest,
-        SetHostUplinkRequest, SetInstanceBandwidthLimitRequest, SetInstanceFirewallRequest,
-        SetPortForwardsRequest, SetPowerStateRequest, SetProviderIncidentStateRequest,
-        SetProviderPayoutAddressRequest, SetSupportTicketStateRequest, SetTagRedundantRequest,
-        SetWebsitePasswordRequest, SortOrder, StartAgentUpdateSequenceRequest,
-        SupportTicketCategory, SupportTicketPriority, SupportTicketResourceInput,
-        SupportTicketState, SupportTicketSummaryView, SupportTicketView, SupportWaitingOn,
-        TAG_RULE, TagInstanceRequest, TrialClaimStatus, TrialClaimStatusView, TrialClaimView,
-        UpdateInstanceRequest, UpgradeInstanceRequest, UserNotificationView,
-        WebsitePasswordRemoved, WebsitePasswordView, backup_byte_charge, image_ssh_public_key_type,
-        readable_console_log, readable_console_output, refused_ssh_public_key_type,
-        valid_guest_ssh_public_key, valid_hostname, valid_ssh_public_key, valid_tag,
+        ContainerLogView, ContainerRuntime, CreateBackupRequest, CreateCloudIpPoolRequest,
+        CreateContainerRequest, CreateHostEnrollmentTokenRequest, CreateInstanceRequest,
+        CreateInstanceSnapshotRequest, CreateProviderPayoutRequest, CreateSupportTicketRequest,
+        DeclareHostEmergencyRequest, DepositLookupView, DiskChoice, DownloadBackupRequest,
+        GatewayLocationView, GatewayOfferSelection, GatewayOptionsView, GatewayTier,
+        GatewayTrafficView, GithubUnlinked, HandOverCloudIpPoolRequest, HostAgentUpdateView,
+        HostBackupRecoveryView, HostEnrollmentToken, HostModeFilter, HostPrivacyView,
+        HttpProxyEntry, HttpProxyEntryView, HttpProxyProtocol, HttpProxyView,
+        IMAGE_SSH_PUBLIC_KEY_TYPES, ImageView, InstanceConsoleLogView, InstanceEgressLevel,
+        InstanceKind, InstanceListQuery, InstanceMeshView, InstanceMovePreview,
+        InstanceProjectionView, InstanceSnapshotView, InstanceSnapshotsView, InstanceSort,
+        InstanceSource, InstanceState, InstanceStateFilter, InstanceTagView, InstanceUpgradeView,
+        InstanceView, IpChoice, Ipv6PrefixChangeRequest, Ipv6PrefixView, JobAccepted, JobEventView,
+        JobKind, JobPage, JobState, JobStateFilter, JobStepState, JobView, KindChoice, LedgerKind,
+        LocationView, LoginGrant, MAX_SSH_PUBLIC_KEYS, MemoryChoice, MeshHostsView,
+        MigrateAccountSeedRequest, MoveGatewayLocationRequest, MoveInstanceAccepted,
+        MoveInstanceRequest, OfferingView, PortForwardChange, PrivateRenterView,
+        ProviderAgentsView, ProviderBalanceView, ProviderConversionView, ProviderDisplayNameView,
+        ProviderHostDetailView, ProviderHostView, ProviderIncidentSeverity, ProviderIncidentState,
+        ProviderIncidentView, ProviderOutageDetailView, ProviderOutagePage,
+        ProviderPayoutAddressView, ProviderPayoutView, ProviderReliabilityView, ProviderUptimeView,
+        RecoverHostBackupRequest, RecoverHostBackupView, RedeployInstanceRequest, RedeploySetting,
+        ReinstallInstanceRequest, RenameInstanceRequest, RequestProviderDisplayNameRequest,
+        RescueInstanceRequest, ResetInstanceAccessRequest, RestoreBackupRequest,
+        RotateGatewayKeysRequest, SSH_PUBLIC_KEY_TYPES, SaveHttpProxyEntryRequest,
+        ScheduleHostRetirementRequest, ScheduleInstanceRetirementRequest, SessionRevocationView,
+        SetAgentUpdatePolicyRequest, SetBackupScheduleRequest, SetHostPrivateRequest,
+        SetHostRentalPauseRequest, SetHostUplinkRequest, SetInstanceBandwidthLimitRequest,
+        SetInstanceFirewallRequest, SetPortForwardsRequest, SetPowerStateRequest,
+        SetProviderIncidentStateRequest, SetProviderPayoutAddressRequest,
+        SetSupportTicketStateRequest, SetTagRedundantRequest, SetWebsitePasswordRequest, SortOrder,
+        StartAgentUpdateSequenceRequest, SupportTicketCategory, SupportTicketPriority,
+        SupportTicketResourceInput, SupportTicketState, SupportTicketSummaryView,
+        SupportTicketView, SupportWaitingOn, TAG_RULE, TagInstanceRequest, TrialClaimStatus,
+        TrialClaimStatusView, TrialClaimView, UpdateInstanceRequest, UpgradeInstanceRequest,
+        UserNotificationView, WebsitePasswordRemoved, WebsitePasswordView, backup_byte_charge,
+        image_ssh_public_key_type, readable_console_log, readable_console_output,
+        refused_ssh_public_key_type, valid_guest_ssh_public_key, valid_hostname,
+        valid_ssh_public_key, valid_tag,
     },
     website_password,
 };
@@ -10441,6 +10442,7 @@ async fn quote_operation(
                 None,
                 Some(&backup),
                 None,
+                None,
                 RentalQuoteDisplay::Approval,
                 cloud_bandwidth.map(RentalBandwidth::Approved),
                 root_disk_bytes.map(disk::DiskSize::Approved),
@@ -11113,6 +11115,11 @@ async fn execute_instance(
                         gateway_tier,
                         Some(gateway),
                         selected_backup.as_ref(),
+                        args.spec.stock_image.as_deref().or_else(|| {
+                            template
+                                .as_ref()
+                                .and_then(|template| template.stock_image.as_deref())
+                        }),
                         kind,
                         if show_progress {
                             RentalQuoteDisplay::Create
@@ -11647,6 +11654,7 @@ async fn execute_instance(
                         &offering,
                         size,
                         None,
+                        ContainerRuntime::Linux,
                         args.yes && args.mutation.idempotency.has_key(),
                     )?;
                     Some(disk.bytes).filter(|bytes| *bytes != offering.root_disk_bytes)
@@ -14820,6 +14828,7 @@ async fn quote_offering(
     gateway_tier: Option<GatewayTier>,
     gateway: Option<RentalGateway<'_>>,
     backup: Option<&BackupView>,
+    stock_slug: Option<&str>,
     kind: Option<InstanceKind>,
     display: RentalQuoteDisplay,
     bandwidth: Option<RentalBandwidth>,
@@ -14860,6 +14869,20 @@ async fn quote_offering(
             let local_host = backup
                 .filter(|backup| backup.destination == BackupDestinationKind::Local)
                 .and_then(|backup| backup.host_id);
+            let runtime = if let Some(backup) = backup {
+                backup.runtime()
+            } else if let Some(slug) = stock_slug.filter(|_| disk.is_some()) {
+                match api.read(&ListContainerImages, "").await {
+                    Ok(images) => images
+                        .into_iter()
+                        .find(|image| image.slug == slug)
+                        .map_or(ContainerRuntime::Unknown, |image| image.runtime),
+                    Err(_) if keyed_submission => ContainerRuntime::Unknown,
+                    Err(error) => return Err(error),
+                }
+            } else {
+                ContainerRuntime::Linux
+            };
             let paid = match bandwidth {
                 Some(RentalBandwidth::Terms(terms)) => {
                     let Some(offer) =
@@ -14892,6 +14915,7 @@ async fn quote_offering(
                     &offering,
                     size,
                     local_host,
+                    runtime,
                     keyed_submission && !matches!(size, disk::DiskSize::Approved(_)),
                 )
             }) {
@@ -26097,9 +26121,60 @@ mod tests {
     }
 
     #[test]
+    fn a_managed_restore_disk_quote_uses_the_exact_hosts_runtime_maximum() {
+        let mut offering = offering_with_larger_disks();
+        offering.root_disk_bytes = 40 << 30;
+        offering.host_storage_devices[0].root_disk_max_bytes = None;
+        let host = Uuid::from_u128(1);
+        let other = Uuid::from_u128(2);
+        offering.managed_container_runtimes = vec![
+            ghostrack_client_api::website::OfferingHostRuntime {
+                host_id: host,
+                runtime: ContainerRuntime::Unknown,
+                root_disk_max_bytes: 20 << 30,
+            },
+            ghostrack_client_api::website::OfferingHostRuntime {
+                host_id: host,
+                runtime: ContainerRuntime::FreeBsd,
+                root_disk_max_bytes: 72 << 30,
+            },
+            ghostrack_client_api::website::OfferingHostRuntime {
+                host_id: other,
+                runtime: ContainerRuntime::FreeBsd,
+                root_disk_max_bytes: 40 << 30,
+            },
+        ];
+        let size = disk::parse_disk_size("48GiB").unwrap();
+        let managed = disk::rental_disk(
+            &offering,
+            size,
+            Some(host),
+            ContainerRuntime::FreeBsd,
+            false,
+        )
+        .unwrap();
+        assert_eq!(managed.bytes, 48 << 30);
+        assert!(managed.adjustment.is_some());
+        assert!(
+            disk::rental_disk(
+                &offering,
+                size,
+                Some(other),
+                ContainerRuntime::FreeBsd,
+                false
+            )
+            .is_err()
+        );
+        assert!(disk::rental_disk(&offering, size, None, ContainerRuntime::Linux, false).is_err());
+        assert!(
+            disk::rental_disk(&offering, size, None, ContainerRuntime::Unknown, false).is_err()
+        );
+    }
+
+    #[test]
     fn a_larger_disk_is_quoted_with_its_price_and_reserve() {
         let offering = offering_with_larger_disks();
-        let size = |size| disk::rental_disk(&offering, size, None, false);
+        let size = |size| disk::rental_disk(&offering, size, None, ContainerRuntime::Linux, false);
         let rented = size(disk::DiskSize::Multiple(2)).unwrap();
         assert_eq!(
             (
@@ -26129,6 +26204,7 @@ mod tests {
                 &offering,
                 disk::DiskSize::Multiple(2),
                 Some(Uuid::max()),
+                ContainerRuntime::Linux,
                 false
             )
             .is_err()
@@ -26143,8 +26219,14 @@ mod tests {
             vm: Some(8 << 30),
             container: None,
         });
-        let disk =
-            disk::rental_disk(&offering, disk::DiskSize::Bytes(24 << 30), None, false).unwrap();
+        let disk = disk::rental_disk(
+            &offering,
+            disk::DiskSize::Bytes(24 << 30),
+            None,
+            ContainerRuntime::Linux,
+            false,
+        )
+        .unwrap();
         assert_eq!(
             disk.adjustment.map(RootDiskAdjustment::discount),
             Some(750_000)
@@ -26450,8 +26532,14 @@ mod tests {
             (cloud, None, "$3.00  address"),
         ] {
             let offering = only_standard_disk_fits(&offering);
-            let disk =
-                disk::rental_disk(&offering, disk::DiskSize::Multiple(2), None, true).unwrap();
+            let disk = disk::rental_disk(
+                &offering,
+                disk::DiskSize::Multiple(2),
+                None,
+                ContainerRuntime::Linux,
+                true,
+            )
+            .unwrap();
             assert_eq!(disk.adjustment, None);
             let lines = offering_quote(&offering, tier, None, None, Some(disk), false);
             let monthly = lines

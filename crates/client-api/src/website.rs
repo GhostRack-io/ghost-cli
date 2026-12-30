@@ -3463,6 +3463,27 @@ impl OfferingView {
             .max(self.root_disk_bytes)
     }
 
+    /// The advised maximum for this runtime, on the requested host or any
+    /// host of the offering. Managed pools may be absent from the generic rows.
+    #[must_use]
+    pub fn root_disk_max_for(&self, runtime: ContainerRuntime, host: Option<Uuid>) -> Option<u64> {
+        match (runtime, host) {
+            (ContainerRuntime::Linux, host) => Some(self.largest_root_disk(host)),
+            (ContainerRuntime::FreeBsd, Some(host)) => {
+                let hints = &self.managed_container_runtimes;
+                let first = hints.partition_point(|hint| hint.host_id < host);
+                hints[first..]
+                    .iter()
+                    .take_while(|hint| hint.host_id == host)
+                    .filter(|hint| hint.runtime == runtime)
+                    .map(|hint| hint.root_disk_max_bytes)
+                    .max()
+            }
+            (ContainerRuntime::FreeBsd, None) => self.managed_root_disk_max(runtime, |_| true),
+            (ContainerRuntime::Unknown, _) => None,
+        }
+    }
+
     /// What the root disk `root_disk_bytes` adds a month to the base price
     /// and to the price at full CPU, as the backend charges it; `None`
     /// without the rate or for a disk below the standard one.
@@ -6283,6 +6304,13 @@ impl ContainerRuntime {
     #[must_use]
     pub const fn linux_controls(self) -> bool {
         matches!(self, Self::Linux)
+    }
+
+    /// The saved stock's memory floor, with the runtime minimum for legacy metadata.
+    #[must_use]
+    pub fn minimum_memory(self, saved: Option<u64>) -> u64 {
+        let runtime_floor = if self.known_managed() { 512 << 20 } else { 0 };
+        saved.unwrap_or_default().max(runtime_floor)
     }
 
     #[must_use]
@@ -10723,6 +10751,9 @@ impl BackupView {
 pub struct BackupContainerView {
     #[serde(default)]
     pub runtime: ContainerRuntime,
+    /// The retained stock's memory requirement, even after catalog withdrawal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_memory_bytes: Option<u64>,
     /// The image as the instance was created with it, in its canonical
     /// form: a tag or a digest ([`ContainerInstanceView::image`]).
     pub image: String,
