@@ -6391,6 +6391,12 @@ pub struct RentalTemplateView {
     pub image_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stock_image: Option<String>,
+    /// The least memory the recipe and its base image need.
+    #[serde(default)]
+    pub minimum_memory_bytes: u64,
+    /// The least guest-visible root disk the recipe and base image need.
+    #[serde(default)]
+    pub minimum_disk_bytes: u64,
     pub guest_ports: Vec<u16>,
     /// The recipe's configured kept paths, used on rent and redeploy.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

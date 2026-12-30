@@ -5410,6 +5410,10 @@ impl Summary {
                 command: Some(CatalogCommand::Images),
                 ..
             } => parsed(output).map(Self::images),
+            Command::Catalog {
+                command: Some(CatalogCommand::Templates),
+                ..
+            } => parsed(output).map(Self::rental_templates),
             Command::Provider {
                 command: ProviderCommand::Hosts { retired },
             } => parsed(output).map(|hosts| Self::provider_hosts(hosts, *retired, Utc::now())),
@@ -6226,6 +6230,32 @@ impl Summary {
                         "minimum_disk": pretty::binary_size(image.minimum_disk_bytes),
                         "minimum_memory": pretty::binary_size(image.minimum_memory_bytes),
                         "cpu_level": format!("x86-64-v{}", image.x86_64_level.unwrap_or(1)),
+                    })
+                })
+                .collect(),
+            next_cursor: None,
+            note: None,
+        }
+    }
+
+    fn rental_templates(templates: Vec<ghostrack_client_api::website::RentalTemplateView>) -> Self {
+        Self {
+            columns: vec![
+                "slug",
+                "display_name",
+                "kind",
+                "minimum_memory",
+                "minimum_disk",
+            ],
+            rows: templates
+                .into_iter()
+                .map(|template| {
+                    json!({
+                        "slug": template.slug,
+                        "display_name": template.display_name,
+                        "kind": template.kind,
+                        "minimum_memory": pretty::binary_size(template.minimum_memory_bytes),
+                        "minimum_disk": pretty::binary_size(template.minimum_disk_bytes),
                     })
                 })
                 .collect(),
@@ -32700,6 +32730,44 @@ mod tests {
         assert_eq!(lines[1][0], "debian-13");
         assert_eq!(lines[1][lines[1].len() - 3..], ["256", "MiB", "x86-64-v1"]);
         assert_eq!(lines[2][lines[2].len() - 3..], ["512", "MiB", "x86-64-v3"]);
+    }
+
+    #[tokio::test]
+    async fn the_rental_templates_show_guest_resource_minimums() {
+        let templates = json!([
+            {"slug": "radicle-node", "display_name": "Radicle Node", "kind": "container",
+             "stock_image": "nixos-26.11", "guest_ports": [8776],
+             "minimum_memory_bytes": 2_u64 << 30, "minimum_disk_bytes": 16_u64 << 30},
+            {"slug": "legacy", "display_name": "Legacy", "kind": "container",
+             "guest_ports": []},
+        ]);
+        let (url, received) = canned_server(vec![(200, templates.to_string())]).await;
+        let cli =
+            Cli::try_parse_from(["ghost", "--api-url", &url, "catalog", "templates"]).unwrap();
+        let output = execute(&cli).await.unwrap();
+        assert_eq!(output[0], templates[0]);
+        assert_eq!(output[1]["minimum_memory_bytes"], 0);
+        assert_eq!(output[1]["minimum_disk_bytes"], 0);
+        assert_eq!(request_lines(&received), ["GET /v1/catalog/templates"]);
+        let text = render_result(&cli, &output, Terminal::plain());
+        let lines = words(&text);
+        assert_eq!(
+            lines[0],
+            [
+                "SLUG",
+                "DISPLAY_NAME",
+                "KIND",
+                "MINIMUM_MEMORY",
+                "MINIMUM_DISK"
+            ],
+            "{text}"
+        );
+        assert_eq!(lines[1][4..], ["2", "GiB", "16", "GiB"], "{text}");
+        for flag in ["--json", "--compact"] {
+            let cli = Cli::try_parse_from(["ghost", flag, "catalog", "templates"]).unwrap();
+            let rendered = render_result(&cli, &output, Terminal::plain());
+            assert_eq!(serde_json::from_str::<Value>(&rendered).unwrap(), output);
+        }
     }
 
     /// The VM images are listed with the x86-64 level a host's CPU must
