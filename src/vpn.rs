@@ -471,7 +471,7 @@ pub(crate) fn config_text(key: &DeviceKey, view: &VpnConnectionView) -> Result<Z
 }
 
 /// Validate a concrete address of a public VPN unit before using it in a
-/// WireGuard address or a shell command. The assigned /80 is always routed
+/// `WireGuard` address or a shell command. The assigned /80 is always routed
 /// to the peer, whose device address is installed as a /128.
 fn public_ipv6_address(value: &str) -> Option<Ipv6Addr> {
     let (address, length) = value.split_once('/')?;
