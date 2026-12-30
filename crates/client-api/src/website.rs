@@ -3006,8 +3006,9 @@ pub struct OfferingView {
     /// `raid`; the drives behind it are not listed.
     #[serde(default)]
     pub hardware_raid_levels: Vec<String>,
-    /// The root pool's drives of the first host in `host_ids`. Every host
-    /// behind this offering has drives of the same classes
+    /// The first contributing host's root pool drives, or the selected
+    /// host's when filtered by `host_id`. Every host behind this offering
+    /// has drives of the same classes
     /// ([`StorageDeviceInventory::class`]), as many, and the same RAID
     /// levels; their models and sizes may differ, and
     /// `host_storage_devices` lists each host's.
