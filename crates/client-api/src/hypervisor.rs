@@ -950,14 +950,14 @@ pub fn storage_media_label(rotational: bool, interface: Option<&str>) -> &'stati
     }
 }
 
-/// The known media classes of one pool, joined by `/` in display order.
+/// The media classes of one pool, without interface names, joined by `/`.
 #[must_use]
 pub fn drive_kinds(devices: &[StorageDeviceInventory]) -> Option<String> {
-    drive_kinds_with_interface(devices, common_storage_interface(devices), "/")
+    drive_kinds_with_interface(devices, None, "/")
 }
 
 /// The known media classes of a pool or offering with an explicit common
-/// interface. A grouped offering supplies the interface of all its pools.
+/// interface. Summaries omit the interface, inventory shows it per drive.
 #[must_use]
 pub fn drive_kinds_with_interface(
     devices: &[StorageDeviceInventory],
@@ -1319,8 +1319,8 @@ mod io_limits_tests {
     #[test]
     fn verified_raid_media_changes_display_and_preserves_io_budgets() {
         for (rotational, class, label) in [
-            (false, StorageClass::Ssd, "SATA SSD"),
-            (true, StorageClass::Hdd, "SATA HDD"),
+            (false, StorageClass::Ssd, "SSD"),
+            (true, StorageClass::Hdd, "HDD"),
         ] {
             let opaque = dev("raid", rotational);
             let verified = StorageDeviceInventory {
@@ -1386,7 +1386,7 @@ mod io_limits_tests {
             ..devices[0].clone()
         }];
         assert_eq!(sas[0].class(), StorageClass::Ssd);
-        assert_eq!(drive_kinds(&sas).as_deref(), Some("SAS SSD"));
+        assert_eq!(drive_kinds(&sas).as_deref(), Some("SSD"));
     }
 
     #[test]

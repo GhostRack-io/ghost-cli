@@ -3363,14 +3363,10 @@ impl OfferingView {
         .map(str::to_owned);
     }
 
-    /// Root disk media words using the offering's common interface.
+    /// Root disk media classes for summaries, without interface names.
     #[must_use]
     pub fn drive_kinds(&self, separator: &str) -> Option<String> {
-        crate::hypervisor::drive_kinds_with_interface(
-            &self.storage_devices,
-            self.storage_interface.as_deref(),
-            separator,
-        )
+        crate::hypervisor::drive_kinds_with_interface(&self.storage_devices, None, separator)
     }
 
     /// A current exact paid quote for the requested address and any pinned host.
