@@ -7,7 +7,7 @@ use ghostrack_client_api::root_disk::{
     align_root_disk_up, maximum_root_disk, minimum_root_disk, root_disk_argument,
     root_disk_multiple, root_disk_step,
 };
-use ghostrack_client_api::website::{InstanceUpgradeView, OfferingView};
+use ghostrack_client_api::website::{ContainerRuntime, InstanceUpgradeView, OfferingView};
 use uuid::Uuid;
 
 use crate::{pretty, typed_refusal};
@@ -106,6 +106,7 @@ pub(crate) fn rental_disk(
     offering: &OfferingView,
     size: DiskSize,
     host: Option<Uuid>,
+    runtime: ContainerRuntime,
     keyed_submission: bool,
 ) -> Result<RentalDisk> {
     let bytes = within_range(
@@ -114,9 +115,10 @@ pub(crate) fn rental_disk(
         None,
         root_disk_step(offering.root_storage_backend),
     )?;
-    let largest = offering.largest_root_disk(host);
+    let largest = offering.root_disk_max_for(runtime, host);
     let adjustment = offering.root_disk_adjustment(bytes);
-    if keyed_submission || (bytes <= largest && adjustment.is_some()) {
+    if keyed_submission || (largest.is_some_and(|largest| bytes <= largest) && adjustment.is_some())
+    {
         Ok(RentalDisk { bytes, adjustment })
     } else {
         Err(typed_refusal(
@@ -124,7 +126,7 @@ pub(crate) fn rental_disk(
             format!(
                 "no host of this offering has room for a {} root disk now; the largest is {}",
                 pretty::root_disk_size(bytes),
-                pretty::root_disk_size(largest)
+                pretty::root_disk_size(largest.unwrap_or_default())
             ),
         ))
     }
