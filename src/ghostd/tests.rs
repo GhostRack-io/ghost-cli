@@ -454,12 +454,12 @@ fn instance_addresses_are_validated() {
 /// is the platform's.
 #[test]
 fn a_container_of_the_renters_image_has_no_ssh() {
-    use ghostrack_client_api::website::{ContainerInstanceView, InstanceKind};
+    use ghostrack_client_api::website::{ContainerInstanceView, ContainerRuntime, InstanceKind};
     let mut instance = instance_fixture();
     instance.public_ipv4 = Some("203.0.113.7".to_owned());
     instance.kind = InstanceKind::Container;
     let container = |image: &str, stock_image: Option<&str>| ContainerInstanceView {
-        runtime: Default::default(),
+        runtime: ContainerRuntime::Linux,
         image: image.to_owned(),
         image_digest: None,
         image_unknown: false,
