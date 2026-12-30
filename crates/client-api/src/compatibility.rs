@@ -539,6 +539,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn managed_container_runtime_metadata_is_additive() {
+        use crate::website::{
+            BackupContainerView, ContainerImageView, ContainerInstanceView, ContainerRuntime,
+            OfferingFilters,
+        };
+
+        let mut pin = serde_json::json!({"image": "example.invalid/container:latest"});
+        let old: ContainerInstanceView = serde_json::from_value(pin.clone()).unwrap();
+        assert_eq!(old.runtime, ContainerRuntime::Linux);
+        pin["runtime"] = serde_json::json!("future_runtime");
+        let future: ContainerInstanceView = serde_json::from_value(pin.clone()).unwrap();
+        assert_eq!(future.runtime, ContainerRuntime::Unknown);
+        assert!(!future.runtime.linux_controls());
+        pin["runtime"] = serde_json::json!("free_bsd");
+        let backup: BackupContainerView = serde_json::from_value(pin).unwrap();
+        assert_eq!(backup.runtime, ContainerRuntime::FreeBsd);
+        let image: ContainerImageView = serde_json::from_value(serde_json::json!({
+            "slug": "debian-13", "display_name": "Debian 13",
+            "reference": "example.invalid/container:latest", "init_system": "systemd",
+            "minimum_memory_bytes": 512u64 << 20, "x86_64_level": 1
+        }))
+        .unwrap();
+        assert_eq!(image.runtime, ContainerRuntime::Linux);
+        let filters = OfferingFilters {
+            stock_image: Some("freebsd-15.2".to_owned()),
+            ..OfferingFilters::default()
+        };
+        assert_eq!(
+            serde_urlencoded::to_string(filters).unwrap(),
+            "stock_image=freebsd-15.2"
+        );
+    }
+
     /// A VPN tier's setup fee is additive (item 280): an offer from an
     /// older backend decodes without it, as none, and with it as given.
     #[test]

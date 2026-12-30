@@ -606,6 +606,9 @@ struct OfferingFilters {
     /// `--for-backup`, the backup's kind).
     #[arg(long, value_enum)]
     kind: Option<KindChoice>,
+    /// Only offerings that take this published stock container image.
+    #[arg(long, value_parser = parse_stock_image, conflicts_with = "for_backup")]
+    stock_image: Option<String>,
     /// Only this location, a slug from `ghost catalog locations`.
     #[arg(long)]
     location: Option<String>,
@@ -18575,6 +18578,24 @@ impl OfferingFilters {
             (_, Some(kind)) => kind,
             (requested, None) => requested.unwrap_or(KindChoice::Any),
         };
+        let kind = if self.stock_image.is_some() {
+            anyhow::ensure!(
+                kind != KindChoice::Vm,
+                "--stock-image requires --kind container"
+            );
+            KindChoice::Container
+        } else {
+            kind
+        };
+        if backup
+            .and_then(|backup| backup.container.as_ref())
+            .is_some_and(|container| !container.runtime.linux_controls())
+        {
+            anyhow::ensure!(
+                self.ip == IpChoice::Shared,
+                "managed backups require --ip shared"
+            );
+        }
         let mut url = reqwest::Url::parse("https://api.ghostrack.io/").expect("static URL");
         let mut query = url.query_pairs_mut();
         for (name, value) in [
@@ -18584,6 +18605,7 @@ impl OfferingFilters {
             // lists only a VM's offerings where a request names none, as
             // releases of before ask.
             ("kind", Some(wire_name(kind))),
+            ("stock_image", self.stock_image.clone()),
             ("location", self.location.clone()),
             ("country", self.country.clone()),
             ("continent", self.continent.clone()),
