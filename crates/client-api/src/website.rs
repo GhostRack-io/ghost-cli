@@ -6689,8 +6689,9 @@ pub struct GuestInitializationView {
     pub reported_at: DateTime<Utc>,
 }
 
-/// How long after the guest's boot with an access reset's part the view
-/// waits for its report before it says the guest reported nothing.
+/// How long the view waits for an access-reset report after the recorded
+/// boot, or after successful job completion when no boot was recorded.
+/// A failed or cancelled job without a recorded boot uses its request time.
 pub const ACCESS_RESET_REPORT_WAIT_SECONDS: i64 = 10 * 60;
 
 /// The latest reset of an instance's SSH access (`ResetInstanceAccess`).
@@ -6701,7 +6702,7 @@ pub struct AccessResetView {
     /// Whether the reset stops the guest's firewall for its boot.
     pub firewall: bool,
     pub state: AccessResetState,
-    /// When the guest booted with the reset's part; absent until then.
+    /// The recorded guest boot time, when the host provided one.
     #[serde(default)]
     pub booted_at: Option<DateTime<Utc>>,
     /// What each part of the reset did, as the guest reported it; absent
@@ -6717,14 +6718,13 @@ pub struct AccessResetView {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccessResetState {
-    /// Requested, or booted and not reported yet.
+    /// The request is still in progress or within the report wait period.
     Pending,
     /// The guest reported what the reset did.
     Reported,
-    /// The guest reported nothing within
-    /// [`ACCESS_RESET_REPORT_WAIT_SECONDS`] of its boot (or of the request,
-    /// when its host could not boot it): it has no cloud-init, has it
-    /// turned off, or never reached its userspace.
+    /// No guest report arrived within [`ACCESS_RESET_REPORT_WAIT_SECONDS`]
+    /// of the recorded boot, successful job completion, or request time for
+    /// a failed or cancelled job without a boot timestamp.
     NotReached,
     /// A variant of a newer release, which this one does not know.
     #[serde(other)]
