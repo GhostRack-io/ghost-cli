@@ -190,14 +190,10 @@ fn duration_parser() -> clap::builder::RangedU64ValueParser<u64> {
 }
 
 fn parse_image(image: &str) -> Result<String, String> {
-    if (1..=80).contains(&image.len())
-        && image
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-    {
+    if ghostrack_client_api::website::is_stock_image_slug(image) {
         Ok(image.to_owned())
     } else {
-        Err("use an image slug of lowercase letters, digits and hyphens".to_owned())
+        Err("use an image slug of lowercase letters, digits, dots and hyphens".to_owned())
     }
 }
 
@@ -932,6 +928,16 @@ mod tests {
 
   Creation: $0.01 once"
         );
+    }
+
+    #[test]
+    fn a_builder_image_slug_takes_dots() {
+        for slug in ["ubuntu-22.04", "debian-13", "ghostrack-renter-builder"] {
+            assert_eq!(parse_image(slug).as_deref(), Ok(slug));
+        }
+        for refused in ["", "Ubuntu-22.04", "ubuntu:22.04", "a/b"] {
+            assert!(parse_image(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]
