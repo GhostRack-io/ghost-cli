@@ -44,7 +44,7 @@ fn check_invalid_key(key: &OsStr, diagnostic: &str) {
 fn build_key_with_header_control_characters_is_not_disclosed() {
     check_invalid_key(
         OsStr::new("ghb_fixture_secret\r\n"),
-        "GHOST_BUILD_KEY must contain a Build key beginning with ghb_",
+        "GHOST_BUILD_KEY must contain an app key beginning with ghb_, ghd_ or gha_",
     );
 }
 
@@ -63,7 +63,7 @@ fn non_utf8_build_key_is_not_disclosed() {
 fn empty_build_key_does_not_fall_back_to_a_seed() {
     check_invalid_key(
         OsStr::new(""),
-        "GHOST_BUILD_KEY must contain a Build key beginning with ghb_",
+        "GHOST_BUILD_KEY must contain an app key beginning with ghb_, ghd_ or gha_",
     );
 }
 
@@ -453,7 +453,7 @@ exit 37
         cli.env("PATH", format!("{}:/usr/bin:/bin", config.display()))
             .env(
                 "GHOST_BUILD_KEY",
-                "ghb_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq",
+                "gha_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq",
             )
             .args(["builder", "connect", LEASE_ID]);
         let reply = json!({"host":"203.0.113.42", "port":46022, "host_key":HOST_KEY});
@@ -461,7 +461,7 @@ exit 37
         assert_eq!(received.target, route);
         assert_eq!(
             received.headers["authorization"],
-            "Bearer ghb_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq"
+            "Bearer gha_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq"
         );
         assert_eq!(output.status.code(), Some(37), "{output:?}");
         Ok(())

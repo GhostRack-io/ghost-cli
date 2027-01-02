@@ -1,4 +1,4 @@
-//! Temporary builders use the saved account key or an explicit Build key for
+//! Temporary builders use the saved account key or an explicit app key for
 //! the lease API. OpenSSH connects directly to the pinned guest.
 
 use std::{
@@ -66,7 +66,7 @@ pub(crate) enum BuilderCommand {
         #[command(flatten)]
         filter: LeaseFilterArgs,
     },
-    /// List leases for your account key or selected Build key.
+    /// List leases for your account key or selected app key.
     List {
         /// Maximum leases to return.
         #[arg(long, value_parser = clap::value_parser!(u16).range(1..=200))]
@@ -234,13 +234,8 @@ impl BuilderCredential {
             Err(std::env::VarError::NotUnicode(_)) => bail!("GHOST_BUILD_KEY must be valid UTF-8"),
         };
         ensure!(
-            secret.strip_prefix("ghb_").is_some_and(|encoded| {
-                encoded.len() == 43
-                    && encoded
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-            }),
-            "GHOST_BUILD_KEY must contain a Build key beginning with ghb_"
+            crate::app_key_format(&secret),
+            "GHOST_BUILD_KEY must contain an app key beginning with ghb_, ghd_ or gha_"
         );
         let bearer = Zeroizing::new(format!("Bearer {}", *secret));
         let mut authorization = HeaderValue::from_str(&bearer)
@@ -409,7 +404,7 @@ impl BuilderApi {
         let BuilderCredential::BuildKey(authorization) = &self.credential else {
             return false;
         };
-        let bearer = authorization.to_str().expect("ASCII Build key");
+        let bearer = authorization.to_str().expect("ASCII app key");
         text.contains(&bearer["Bearer ".len()..])
     }
 
@@ -693,7 +688,7 @@ pub(crate) async fn execute(cli: &Cli, command: &BuilderCommand) -> Result<Value
 }
 
 /// The request that asks for `args`' lease of `seconds`, and the providers it
-/// names. An alias is found in the public catalog: a Build key signs no
+/// names. An alias is found in the public catalog: an app key signs no
 /// account request.
 async fn lease_body(cli: &Cli, args: &LeaseArgs, seconds: u64) -> Result<(Vec<u8>, Vec<Uuid>)> {
     let image = match (args.kind, args.image.as_deref()) {

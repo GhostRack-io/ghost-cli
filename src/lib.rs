@@ -213,11 +213,26 @@ pub struct Cli {
     command: Command,
 }
 
+/// Whether `secret` has the form of an app key, which covers builders
+/// (`ghb_`), Nix (`ghd_`) or another set of apps (`gha_`): the prefix and 43
+/// base64url characters. Which apps it covers, only the API knows.
+fn app_key_format(secret: &str) -> bool {
+    ["ghb_", "ghd_", "gha_"]
+        .iter()
+        .find_map(|prefix| secret.strip_prefix(prefix))
+        .is_some_and(|encoded| {
+            encoded.len() == 43
+                && encoded
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        })
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Start and use a temporary builder.
     #[command(
-        long_about = "Start and use a temporary builder with your saved account key. Set GHOST_BUILD_KEY to use a scoped Build key."
+        long_about = "Start and use a temporary builder with your saved account key. Set GHOST_BUILD_KEY to use a scoped app key."
     )]
     Builder {
         #[command(subcommand)]

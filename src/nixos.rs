@@ -35,7 +35,7 @@ pub(crate) const DEPLOY_KEY_ENV: &str = "GHOST_DEPLOY_KEY";
 
 /// The help line of the commands a Deploy key runs.
 const DEPLOY_KEY_HELP: &str =
-    "With GHOST_DEPLOY_KEY set, it uses that Deploy key instead of the account key.";
+    "With GHOST_DEPLOY_KEY set, it uses that app key instead of the account key.";
 
 #[derive(Subcommand)]
 pub(crate) enum NixosCommand {
@@ -51,7 +51,7 @@ pub(crate) enum NixosCommand {
     /// generation.
     #[command(after_help = DEPLOY_KEY_HELP)]
     Deploy {
-        /// Instance ID or name. With a Deploy key, use the ID.
+        /// Instance ID or name. With an app key, use the ID.
         #[arg(value_name = "INSTANCE", value_parser = parse_instance_reference)]
         instance: InstanceReference,
         #[command(flatten)]
@@ -286,8 +286,7 @@ async fn active(api: &ApiClient, instance: Uuid) -> Result<Active> {
     Ok(serde_json::from_value(value)?)
 }
 
-/// The Deploy key in `GHOST_DEPLOY_KEY`, if set: `ghd_` and 43 base64url
-/// characters.
+/// The app key in `GHOST_DEPLOY_KEY`, if set.
 fn deploy_key() -> Result<Option<Zeroizing<String>>> {
     let secret = match std::env::var(DEPLOY_KEY_ENV) {
         Ok(secret) => Zeroizing::new(secret),
@@ -297,19 +296,10 @@ fn deploy_key() -> Result<Option<Zeroizing<String>>> {
         }
     };
     ensure!(
-        valid_deploy_key(&secret),
-        "{DEPLOY_KEY_ENV} must be a Deploy key: ghd_ followed by 43 characters"
+        crate::app_key_format(&secret),
+        "{DEPLOY_KEY_ENV} must be an app key: ghb_, ghd_ or gha_ followed by 43 characters"
     );
     Ok(Some(secret))
-}
-
-fn valid_deploy_key(secret: &str) -> bool {
-    secret.strip_prefix("ghd_").is_some_and(|encoded| {
-        encoded.len() == 43
-            && encoded
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    })
 }
 
 /// The client `command` runs with: with `GHOST_DEPLOY_KEY` set, a command a
@@ -1095,17 +1085,23 @@ mod tests {
     }
 
     #[test]
-    fn a_deploy_key_is_ghd_and_43_base64url_characters() {
-        assert!(valid_deploy_key(a_deploy_key().as_str()));
+    fn an_app_key_is_its_prefix_and_43_base64url_characters() {
+        use crate::app_key_format;
+
+        assert!(app_key_format(a_deploy_key().as_str()));
+        for prefix in ["ghb_", "ghd_", "gha_"] {
+            assert!(app_key_format(&format!("{prefix}{}", "A".repeat(43))));
+        }
         for wrong in [
             String::new(),
             "ghd_".to_owned(),
-            format!("ghb_{}", "A".repeat(43)),
+            format!("ghc_{}", "A".repeat(43)),
+            format!("gha_{}", "A".repeat(42)),
             format!("ghd_{}", "A".repeat(42)),
             format!("ghd_{}", "A".repeat(44)),
             format!("ghd_{}+", "A".repeat(42)),
         ] {
-            assert!(!valid_deploy_key(&wrong), "{wrong}");
+            assert!(!app_key_format(&wrong), "{wrong}");
         }
     }
 
